@@ -72,7 +72,10 @@ test('lookup travels through a loopback CONNECT tunnel with fixed HTTPS identity
         assert.equal(options.rejectUnauthorized, true);
         assert.deepEqual(options.ALPNProtocols, ['http/1.1']);
     });
-    assert.deepEqual(await probe(proxy), {
+    const { latencyMs, ...geo } = await probe(proxy);
+    assert.equal(typeof latencyMs, 'number');
+    assert.ok(Number.isInteger(latencyMs) && latencyMs >= 0);
+    assert.deepEqual(geo, {
         ip: EXIT.ip,
         country: EXIT.country,
         countryCode: EXIT.country_code,
@@ -231,7 +234,10 @@ test('supports zh-CN/en-US locales, extracts timezone/coords, and falls back to 
     assert.deepEqual(tlsHosts, ['ipwho.is', 'ipinfo.io']);
     assert.match(requestedPaths[0], /lang=en HTTP\/1\.1$/);
     assert.match(requestedPaths[1], /^GET \/json HTTP\/1\.1$/);
-    assert.deepEqual(result, {
+    const { latencyMs: jpLatency, ...jpGeo } = result;
+    assert.equal(typeof jpLatency, 'number');
+    assert.ok(Number.isInteger(jpLatency) && jpLatency >= 0);
+    assert.deepEqual(jpGeo, {
         ip: '198.51.100.42',
         country: 'JP',
         countryCode: 'JP',
@@ -241,7 +247,10 @@ test('supports zh-CN/en-US locales, extracts timezone/coords, and falls back to 
 
     const boliviaResult = await probe(proxy, { locale: 'zh-CN' });
     assert.match(requestedPaths[2], /lang=zh-CN HTTP\/1\.1$/);
-    assert.deepEqual(boliviaResult, {
+    const { latencyMs: boLatency, ...boGeo } = boliviaResult;
+    assert.equal(typeof boLatency, 'number');
+    assert.ok(Number.isInteger(boLatency) && boLatency >= 0);
+    assert.deepEqual(boGeo, {
         ip: '198.51.100.77',
         country: 'BO',
         countryCode: 'BO',
@@ -362,4 +371,115 @@ test('dual-stack probe prefers IPv4 display with aligned geo and preserves IPv6,
     const explicitV6 = await probe(proxy, { locale: 'zh-CN', ipVersion: 'ipv6' });
     assert.equal(explicitV6.ip, '2001:db8:c:f::2');
     assert.deepEqual(seenTargets, ['ipwho.is:443']);
+});
+
+test('latencyMs measures only a single post-TLS RTT, excluding handshake, body tail, fallback retry, and dual-stack follow-ups', async (t) => {
+    let clock = 1000;
+    let mode = 'normal';
+
+    const proxy = await proxyFixture(t, (request, socket) => {
+        // Simulate slow CONNECT / outer proxy setup (must be excluded from latencyMs)
+        clock += 250;
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        socket.once('data', (chunk) => {
+            const firstLine = chunk.toString('utf8').split('\r\n')[0];
+            if (mode === 'normal') {
+                // Single post-TLS RTT until response headers arrive: 85ms
+                clock += 85;
+                const body = JSON.stringify(EXIT);
+                socket.write(
+                    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n`,
+                );
+                // Slow body delivery after response headers must NOT inflate RTT
+                setTimeout(() => {
+                    clock += 180;
+                    socket.end(body);
+                }, 10);
+                return;
+            }
+            if (mode === 'fallback') {
+                if (request.url === 'ipwho.is:443') {
+                    clock += 500;
+                    socket.end(
+                        'HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+                    );
+                    return;
+                }
+                clock += 62;
+                const body = JSON.stringify({
+                    ip: '198.51.100.42',
+                    country: 'US',
+                    region: 'California',
+                    city: 'San Jose',
+                });
+                socket.end(
+                    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+                );
+                return;
+            }
+            if (mode === 'dual') {
+                if (request.url === 'ipwho.is:443') {
+                    const isGeoFollowUp = firstLine.startsWith('GET /203.0.113.99?');
+                    clock += isGeoFollowUp ? 300 : 54;
+                    const payload = isGeoFollowUp
+                        ? {
+                              success: true,
+                              ip: '203.0.113.99',
+                              country: '美国',
+                              country_code: 'US',
+                              region: '加利福尼亚州',
+                              city: '圣何塞',
+                          }
+                        : {
+                              success: true,
+                              ip: '2001:db8:c:f::2',
+                              country: '美国',
+                              country_code: 'US',
+                              region: '加利福尼亚州',
+                              city: '圣何塞',
+                          };
+                    const body = JSON.stringify(payload);
+                    socket.end(
+                        `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+                    );
+                    return;
+                }
+                if (request.url === 'api.ipify.org:443') {
+                    clock += 400;
+                    const body = JSON.stringify({ ip: '203.0.113.99' });
+                    socket.end(
+                        `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+                    );
+                    return;
+                }
+            }
+            socket.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+        });
+    });
+
+    const probe = createProxyExitProbe({
+        now: () => clock,
+        connectTls(options, callback) {
+            // Simulate slow outer+inner TLS handshake (400ms, must be excluded)
+            queueMicrotask(() => {
+                clock += 400;
+                callback();
+            });
+            return options.socket;
+        },
+    });
+
+    const normalResult = await probe(proxy);
+    assert.equal(normalResult.latencyMs, 85);
+
+    mode = 'fallback';
+    const fallbackResult = await probe(proxy);
+    assert.equal(fallbackResult.ip, '198.51.100.42');
+    assert.equal(fallbackResult.latencyMs, 62);
+
+    mode = 'dual';
+    const dualResult = await probe(proxy, { ipVersion: 'dual' });
+    assert.equal(dualResult.ip, '203.0.113.99');
+    assert.equal(dualResult.ipv6, '2001:db8:c:f::2');
+    assert.equal(dualResult.latencyMs, 54);
 });

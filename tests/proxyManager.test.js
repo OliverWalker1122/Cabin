@@ -858,3 +858,43 @@ test('unified paste mode auto-detects single-line, share URI, Clash YAML, and JS
     assert.equal(seenProbeIpVersion, 'ipv6');
     await manager.closeAll();
 });
+
+test('refreshExitInfo prefers single-RTT latencyMs reported by exitProbe over total wall-clock duration', async () => {
+    const { manager } = fixture();
+    let now = 500_000;
+    let probeReturnsLatency = true;
+    manager.now = () => now;
+    manager.exitProbe = async () => {
+        // Simulate total wall-clock elapsed (handshakes + API) = 909ms
+        now += 909;
+        return probeReturnsLatency
+            ? {
+                  ip: '198.51.100.88',
+                  country: '美国',
+                  city: '圣何塞',
+                  latencyMs: 156,
+              }
+            : {
+                  ip: '198.51.100.88',
+                  country: '美国',
+                  city: '圣何塞',
+              };
+    };
+
+    const saved = await manager.save(simpleInput());
+    await manager.ensureStarted(saved.id);
+    const first = await manager.refreshExitInfo(saved.id);
+    assert.equal(first.latencyMs, 156);
+    assert.ok(
+        manager
+            .getLogs(saved.id)
+            .some((entry) => entry.message.includes('198.51.100.88 (156ms)')),
+    );
+
+    // Legacy / mock probes omitting latencyMs fall back to wall-clock duration
+    probeReturnsLatency = false;
+    now += 20_000;
+    const second = await manager.refreshExitInfo(saved.id);
+    assert.equal(second.latencyMs, 909);
+    await manager.closeAll();
+});

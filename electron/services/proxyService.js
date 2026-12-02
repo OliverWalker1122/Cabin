@@ -1111,7 +1111,12 @@ export class ProxyService {
             .then((result) => {
                 if (isCurrent() && result) {
                     const finishedAt = this.now();
-                    const latencyMs = Math.max(0, finishedAt - startedAt);
+                    const latencyMs =
+                        typeof result.latencyMs === 'number' &&
+                        Number.isFinite(result.latencyMs) &&
+                        result.latencyMs >= 0
+                            ? Math.round(result.latencyMs)
+                            : Math.max(0, finishedAt - startedAt);
                     runtime.exitInfo = {
                         ...result,
                         latencyMs,
