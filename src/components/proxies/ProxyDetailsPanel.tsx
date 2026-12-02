@@ -295,9 +295,10 @@ const ProxyDetailsPanel: React.FC<ProxyDetailsPanelProps> = ({
                         </h3>
                         {isBuiltin && (
                             <Badge
-                                size="extra-small"
-                                appearance="tint"
-                                color="informative"
+                                size="small"
+                                appearance="outline"
+                                color="brand"
+                                style={{ flexShrink: 0 }}
                             >
                                 {t('内置', 'Built-in')}
                             </Badge>

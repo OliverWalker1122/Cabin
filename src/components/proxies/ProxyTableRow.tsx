@@ -178,9 +178,10 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
                         <span>{displayName}</span>
                         {isBuiltin && (
                             <Badge
-                                size="extra-small"
-                                appearance="tint"
-                                color="informative"
+                                size="small"
+                                appearance="outline"
+                                color="brand"
+                                style={{ flexShrink: 0 }}
                             >
                                 {t('内置', 'Built-in')}
                             </Badge>
