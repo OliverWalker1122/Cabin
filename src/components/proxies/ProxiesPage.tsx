@@ -89,7 +89,8 @@ const ProxiesPage: React.FC<ProxiesPageProps> = ({
     });
 
     const [removal, setRemoval] = useState<string[] | null>(null);
-    const visibleSelected = ctrl.filtered.filter(p => ctrl.selectedProxyIds.has(p.id)).length;
+    const selectableFiltered = ctrl.filtered.filter((p) => !p.isBuiltin);
+    const visibleSelected = selectableFiltered.filter(p => ctrl.selectedProxyIds.has(p.id)).length;
     const hiddenSelected = ctrl.activeSelectedProxyIds.length - visibleSelected;
     const hasSelection = ctrl.activeSelectedProxyIds.length > 0;
     const checkTargets = hasSelection ? proxies.filter((p) => ctrl.selectedProxyIds.has(p.id)) : ctrl.filtered;
@@ -340,18 +341,22 @@ const ProxiesPage: React.FC<ProxiesPageProps> = ({
                                     >
                                         <Checkbox
                                             style={{ marginLeft: '-2px' }}
+                                            disabled={
+                                                selectableFiltered.length === 0
+                                            }
                                             checked={
-                                                ctrl.filtered.length > 0 &&
-                                                ctrl.filtered.every((p) =>
+                                                selectableFiltered.length > 0 &&
+                                                selectableFiltered.every((p) =>
                                                     ctrl.selectedProxyIds.has(
                                                         p.id,
                                                     ),
                                                 )
                                                     ? true
-                                                    : ctrl.filtered.some((p) =>
-                                                            ctrl.selectedProxyIds.has(
-                                                                p.id,
-                                                            ),
+                                                    : selectableFiltered.some(
+                                                            (p) =>
+                                                                ctrl.selectedProxyIds.has(
+                                                                    p.id,
+                                                                ),
                                                         )
                                                       ? 'mixed'
                                                       : false
@@ -565,6 +570,8 @@ const ProxiesPage: React.FC<ProxiesPageProps> = ({
                 onSwitchMode={ctrl.switchEditorMode}
                 onSubmit={ctrl.saveProxy}
                 onClose={ctrl.closeEditor}
+                onTransferToBatch={ctrl.transferPasteToBatch}
+                onAddCustomDirect={ctrl.openNewDirectEditor}
                 formError={ctrl.formError}
                 busy={ctrl.busy}
                 coreInfo={coreInfo}

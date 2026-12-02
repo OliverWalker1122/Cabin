@@ -40,6 +40,7 @@ import { useNotification } from '../../contexts/NotificationContext';
 import { getToneStyle } from '../../theme/semanticColors';
 import { translateBackendMessage, useI18n } from '../../i18n';
 import { kernelApi } from '../../services';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import InfoTip from '../common/InfoTip';
 import {
     cleanIpcError,
@@ -1685,7 +1686,7 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     managedProxies.map((proxy) => (
                                         <option key={proxy.id} value={proxy.id}>
                                             {t('代理：', 'Proxy: ')}
-                                            {proxy.name}
+                                            {formatProxyDisplayName(proxy, t)}
                                         </option>
                                     ))}
                             </Select>

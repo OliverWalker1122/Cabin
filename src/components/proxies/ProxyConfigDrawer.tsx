@@ -24,6 +24,7 @@ import {
 } from '@fluentui/react-icons';
 import { ManagedProxy, ProxyConfigView } from '../../types';
 import { useI18n } from '../../i18n';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 
 interface ProxyConfigDrawerProps {
     proxyId: string | null;
@@ -129,7 +130,7 @@ const ProxyConfigDrawer: React.FC<ProxyConfigDrawerProps> = ({
                         >
                             {proxies.map((proxy) => (
                                 <option key={proxy.id} value={proxy.id}>
-                                    {proxy.name}
+                                    {formatProxyDisplayName(proxy, t)}
                                 </option>
                             ))}
                         </Select>

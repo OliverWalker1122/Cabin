@@ -334,9 +334,12 @@ export interface HumanTypingResult {
 }
 
 // 预加载API类型定义
+export type ProxyIpVersion = 'dual' | 'ipv4' | 'ipv6';
+
 export interface ProxyExitInfo {
     status: 'idle' | 'checking' | 'ready' | 'error';
     ip?: string;
+    ipv6?: string;
     country?: string;
     countryCode?: string;
     region?: string;
@@ -383,6 +386,7 @@ export interface NetworkInterfaceOption {
 export interface ManagedProxy {
     id: string;
     name: string;
+    isBuiltin?: boolean;
     protocol: string;
     mode: 'simple' | 'json' | 'direct';
     coreVersion?: string;
@@ -391,7 +395,9 @@ export interface ManagedProxy {
     username: string;
     hasPassword: boolean;
     interfaceName?: string;
+    activeInterfaceName?: string;
     dnsPreset?: DirectDnsPreset;
+    ipVersion?: ProxyIpVersion;
     preferIpv4?: boolean;
     status: 'running' | 'stopped' | 'error';
     localAddress?: string;
@@ -409,6 +415,7 @@ export interface SimpleProxyInput {
     port: number;
     username: string;
     password?: string;
+    ipVersion?: ProxyIpVersion;
     rotationUrl?: string;
 }
 
@@ -418,6 +425,7 @@ export interface DirectProxyInput {
     mode: 'direct';
     interfaceName: string;
     dnsPreset?: DirectDnsPreset;
+    ipVersion?: ProxyIpVersion;
     preferIpv4?: boolean;
 }
 
@@ -427,8 +435,9 @@ export type ProxyInput =
     | {
           id?: string;
           name: string;
-          mode: 'json' | 'yaml';
+          mode: 'paste' | 'json' | 'yaml';
           config: string;
+          ipVersion?: ProxyIpVersion;
           rotationUrl?: string;
       }
     | {
@@ -436,6 +445,7 @@ export type ProxyInput =
           name: string;
           mode: 'line';
           line: string;
+          ipVersion?: ProxyIpVersion;
           rotationUrl?: string;
       };
 
@@ -564,7 +574,8 @@ export type OptionalEnvColumn =
 
 export interface ProxyEditorState {
     id?: string;
-    mode: 'line' | 'simple' | 'direct' | 'json' | 'yaml';
+    isBuiltin?: boolean;
+    mode: 'paste' | 'simple' | 'direct';
     name: string;
     protocol: SimpleProxyInput['protocol'];
     host: string;
@@ -578,6 +589,7 @@ export interface ProxyEditorState {
     rotationUrl: string;
     interfaceName: string;
     dnsPreset: DirectDnsPreset;
+    ipVersion: ProxyIpVersion;
     preferIpv4: boolean;
 }
 
@@ -689,10 +701,12 @@ export interface ElectronAPI {
             asJson?: boolean,
         ) => Promise<{
             mode: 'simple' | 'json' | 'direct';
+            isBuiltin?: boolean;
             config?: string;
             rotationUrl?: string;
             interfaceName?: string;
             dnsPreset?: DirectDnsPreset;
+            ipVersion?: ProxyIpVersion;
             preferIpv4?: boolean;
         }>;
         getConfig: (id: string, reveal?: boolean) => Promise<ProxyConfigView>;

@@ -33,6 +33,7 @@ import { environmentApi } from '../../services';
 import { useNotification } from '../../contexts/NotificationContext';
 import { useDetailsKeyboard } from '../../hooks/useDetailsKeyboard';
 import { tr, useI18n } from '../../i18n';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import TagEditor from '../common/TagEditor';
 import InfoTip from '../common/InfoTip';
 import {
@@ -634,7 +635,12 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
                         </option>
                         {managedProxies.map((item) => (
                             <option key={item.id} value={item.id}>
-                                {item.name} ({item.protocol.toUpperCase()})
+                                {item.isBuiltin
+                                    ? t(
+                                          '本机直连（绕过系统 TUN）',
+                                          'Direct (Bypass TUN)',
+                                      )
+                                    : `${formatProxyDisplayName(item, t)} (${item.protocol.toUpperCase()})`}
                             </option>
                         ))}
                     </Select>

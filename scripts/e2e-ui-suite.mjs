@@ -667,7 +667,7 @@ async function verifyPageControls(cdp, desktopPage) {
             await inspect(page);
             if (page === '环境') await inspectDialog('新建环境');
             if (page === '代理') {
-                await inspectDialog('添加代理', [['手动表单', 'input[type="number"]'], ['JSON', 'textarea[rows="14"]'], ['YAML', 'textarea[rows="14"]']]);
+                await inspectDialog('添加代理', [['手动填写', 'input[type="number"]'], ['粘贴配置', 'textarea[rows="11"]']]);
                 await inspectDialog('批量导入');
             }
             continue;
@@ -1509,7 +1509,7 @@ async function main() {
         await cdp.eval(`window.__e2e.clickExact('关闭', '[role="dialog"] button')`);
         await sleep(250);
 
-        const listedTargets = await waitUntil(() => cdp.eval(`window.__e2e.bodyText().includes('检测筛选结果 2 项')`));
+        const listedTargets = await waitUntil(() => cdp.eval(`window.__e2e.bodyText().includes('检测筛选结果 3 项') && window.__e2e.bodyText().includes('本机直连')`));
         await cdp.eval(`document.querySelector('main tbody input[type="checkbox"]')?.click()`);
         const checkedTargets = await waitUntil(() => cdp.eval(`window.__e2e.bodyText().includes('检测所选 1 项') && window.__e2e.bodyText().includes('将启动 1 项')`));
         if (checkedTargets) await captureUiFixture(cdp, 'proxy-selection');
@@ -1518,13 +1518,13 @@ async function main() {
 
         await cdp.eval(`window.__e2e.clickExact('添加代理', 'main button')`);
         await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[role="dialog"] [role="tablist"]'))`));
-        await cdp.eval(`window.__e2e.clickExact('手动表单', '[role="dialog"] [role="tab"]')`);
+        await cdp.eval(`window.__e2e.clickExact('手动填写', '[role="dialog"] [role="tab"]')`);
         await cdp.eval(`(() => {
             const port = document.querySelector('[role="dialog"] input[type="number"]');
             if (port) window.__e2e.setReactValue(port, '19080');
         })()`);
-        await cdp.eval(`window.__e2e.clickExact('JSON', '[role="dialog"] [role="tab"]')`);
-        await cdp.eval(`window.__e2e.clickExact('手动表单', '[role="dialog"] [role="tab"]')`);
+        await cdp.eval(`window.__e2e.clickExact('粘贴配置', '[role="dialog"] [role="tab"]')`);
+        await cdp.eval(`window.__e2e.clickExact('手动填写', '[role="dialog"] [role="tab"]')`);
         const modeDraftKept = await cdp.eval(`document.querySelector('[role="dialog"] input[type="number"]')?.value === '19080'`);
         record('UX-03', '代理编辑切换配置方式后保留原输入', modeDraftKept);
         await cdp.eval(`window.__e2e.clickExact('取消', '[role="dialog"] button')`);
@@ -2951,7 +2951,8 @@ async function main() {
                     return r.width >= 14 && r.height >= 14 && r.left >= cellRect.left - 0.5 && r.right <= cellRect.right + 0.5;
                 };
                 const hdrOk = measureCb(table.querySelector('thead th:first-child'));
-                const row = table.querySelector('tbody tr:not([aria-hidden="true"])');
+                const rows = Array.from(table.querySelectorAll('tbody tr:not([aria-hidden="true"])'));
+                const row = rows.find((r) => r.querySelector('input[type="checkbox"]')) || rows[0];
                 const rowOk = measureCb(row.firstElementChild);
                 const actionTd = row.lastElementChild;
                 const tdRect = actionTd.getBoundingClientRect();
@@ -3975,12 +3976,10 @@ async function main() {
                 await cdp.eval(`document.querySelector('nav button[aria-label="代理"]')?.click()`);
                 await waitUntil(() => cdp.eval(`Boolean(document.querySelector('table[aria-label="代理列表"]'))`), 5000);
 
-                // 1) Open '添加代理' drawer -> test all 3 tabs -> create Simple HTTP proxy with Rotation URL
+                // 1) Open '添加代理' drawer -> test 2 tabs (粘贴配置 / 手动填写) -> create Simple HTTP proxy with Rotation URL
                 await cdp.eval(`window.__e2e.clickExact('添加代理', 'main button')`);
                 await waitUntil(() => cdp.eval(`window.__e2e.bodyText().includes('配置方式')`), 4000);
-                await cdp.eval(`window.__e2e.clickExact('JSON', '[role="tab"]')`);
-                await sleep(100);
-                await cdp.eval(`window.__e2e.clickExact('手动表单', '[role="tab"]')`);
+                await cdp.eval(`window.__e2e.clickExact('手动填写', '[role="tab"]')`);
                 await waitUntil(() => cdp.eval(`Boolean(document.querySelector('input[placeholder*="proxy.example.com"]'))`), 3000);
                 await cdp.eval(`(() => {
                     const nameIn = document.querySelector('input[placeholder*="美国住宅"], input[placeholder*="US Residential"]');
@@ -4080,13 +4079,11 @@ async function main() {
                     6000,
                 );
 
-                // 6) Create a Clash YAML proxy via YAML tab (verifying auto-filled proxy name + sing-box validation) and delete it
+                // 6) Create a Clash YAML proxy via unified 粘贴配置 tab (verifying auto-detection badge + auto-filled name + IPv4 option + sing-box validation) and delete it
                 await cdp.eval(`window.__e2e.clickExact('添加代理', 'main button')`);
-                await waitUntil(() => cdp.eval(`window.__e2e.bodyText().includes('配置方式')`), 4000);
-                await cdp.eval(`window.__e2e.clickExact('YAML', '[role="tab"]')`);
-                await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[role="dialog"] textarea[rows="14"]'))`), 3000);
+                await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[role="dialog"] textarea[rows="11"]'))`), 4000);
                 await cdp.eval(`(() => {
-                    const ta = document.querySelector('[role="dialog"] textarea[rows="14"]');
+                    const ta = document.querySelector('[role="dialog"] textarea[rows="11"]');
                     if (ta) {
                         window.__e2e.setReactValue(ta, [
                             '- name: UI_Clash_YAML_VLESS',
@@ -4100,7 +4097,7 @@ async function main() {
                     }
                 })()`);
                 const yamlNameAutoFilled = await waitUntil(
-                    () => cdp.eval(`document.querySelector('input[placeholder*="美国住宅"], input[placeholder*="US Residential"]')?.value === 'UI_Clash_YAML_VLESS'`),
+                    () => cdp.eval(`document.querySelector('input[placeholder*="美国住宅"], input[placeholder*="US Residential"]')?.value === 'UI_Clash_YAML_VLESS' && window.__e2e.bodyText().includes('已识别：Clash YAML')`),
                     3000,
                 );
                 await cdp.eval(`window.__e2e.clickExact('校验并保存', 'button')`);
@@ -4118,7 +4115,29 @@ async function main() {
                     () => cdp.eval(`!window.__e2e.bodyText().includes('UI_Clash_YAML_VLESS')`),
                     6000,
                 );
-                proxyEditAndBatchDeleteOk = Boolean(editedOk && batchDeletedOk && yamlNameAutoFilled && yamlSavedOk && yamlDeletedOk);
+
+                // 7) Verify built-in Direct row is pinned and opens its dedicated settings drawer without tabs
+                await cdp.eval(`(() => {
+                    const row = Array.from(document.querySelectorAll('table[aria-label="代理列表"] tbody tr:not([aria-hidden="true"])')).find(r => (r.innerText || '').includes('本机直连'));
+                    row?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+                })()`);
+                await waitUntil(() => cdp.eval(`Boolean(document.querySelector('aside[aria-label="代理详情"]'))`), 3000);
+                await cdp.eval(`window.__e2e.clickExact('设置', 'aside[aria-label="代理详情"] button')`);
+                await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[role="dialog"]'))`), 4000);
+                await cdp.eval(`window.__e2e.clickExact('高级选项', '[role="dialog"] button')`);
+                const builtinDirectDrawerOk = await waitUntil(
+                    () => cdp.eval(`(() => {
+                        const dlg = document.querySelector('[role="dialog"]');
+                        const t = dlg?.innerText || '';
+                        return Boolean(dlg && !dlg.querySelector('[role="tablist"]') && t.includes('本机直连设置') && t.includes('出口 IP 协议') && t.includes('加密 DNS（DoH）') && t.includes('新增指定网卡直连'));
+                    })()`),
+                    4000,
+                );
+                await cdp.eval(`window.__e2e.clickExact('取消', '[role="dialog"] button')`);
+                await waitUntil(() => cdp.eval(`!document.querySelector('[role="dialog"]')`), 3000);
+                await cdp.eval(`document.querySelector('aside[aria-label="代理详情"] button[aria-label="关闭详情面板"]')?.click()`);
+
+                proxyEditAndBatchDeleteOk = Boolean(editedOk && batchDeletedOk && yamlNameAutoFilled && yamlSavedOk && yamlDeletedOk && builtinDirectDrawerOk);
             } catch (err18) {
                 e2e18Error = err18 instanceof Error ? err18.message : String(err18);
             }
@@ -4272,7 +4291,7 @@ async function main() {
 
             record(
                 'E2E-18',
-                '代理管理全 UI 覆盖（三模式编辑抽屉 + 换 IP 链接 / 搜索排序 / 详情面板 / 完整配置脱敏与显示切换 / 编辑与批量删除）',
+                '代理管理全 UI 覆盖（两标签编辑抽屉 + 内置直连设置 + 换 IP 链接 / 搜索排序 / 详情面板 / 完整配置脱敏与显示切换 / 编辑与批量删除）',
                 Boolean(
                     proxyEditorCreateOk &&
                         proxySearchFilterSortOk &&

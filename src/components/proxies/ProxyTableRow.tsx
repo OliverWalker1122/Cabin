@@ -31,6 +31,10 @@ import {
 import type { ChromeEnvironment, ManagedProxy } from '../../types';
 import { useI18n } from '../../i18n';
 import { getProtocolStyle } from '../../theme/semanticColors';
+import {
+    formatIpVersionLabel,
+    formatProxyDisplayName,
+} from '../../utils/proxyEditor';
 import ProxyExitInfo from './ProxyExitInfo';
 import InfoTip from '../common/InfoTip';
 import type { ProxiesStyles } from './proxiesStyles';
@@ -104,8 +108,21 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
     const inUse = inUseCount > 0;
     const running = proxy.status === 'running';
     const isDirect = proxy.protocol.toLowerCase() === 'direct';
+    const isBuiltin = Boolean(proxy.isBuiltin);
+    const displayName = formatProxyDisplayName(proxy, t);
     const protocolLabel = formatProtocolLabel(proxy.protocol, isEn);
-    const directAdapter = proxy.interfaceName || proxy.host;
+    const directAdapter =
+        proxy.interfaceName === 'auto'
+            ? proxy.activeInterfaceName
+                ? isEn
+                    ? `Auto (${proxy.activeInterfaceName})`
+                    : `自动（${proxy.activeInterfaceName}）`
+                : t('自动选择网卡', 'Auto adapter')
+            : proxy.interfaceName || proxy.host;
+    const ipStackSuffix =
+        !isDirect && proxy.ipVersion && proxy.ipVersion !== 'dual'
+            ? ` · ${formatIpVersionLabel(proxy.ipVersion, t)}`
+            : '';
 
     return (
         <tr
@@ -130,21 +147,44 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
                 }}
                 onClick={(event) => event.stopPropagation()}
             >
-                <Checkbox
-                    checked={checked}
-                    style={{ marginLeft: '-2px' }}
-                    aria-label={
-                        isEn
-                            ? `Select proxy ${proxy.name}`
-                            : `选择代理 ${proxy.name}`
-                    }
-                    onChange={onToggleChecked}
-                />
+                {!isBuiltin && (
+                    <Checkbox
+                        checked={checked}
+                        style={{ marginLeft: '-2px' }}
+                        aria-label={
+                            isEn
+                                ? `Select proxy ${displayName}`
+                                : `选择代理 ${displayName}`
+                        }
+                        onChange={onToggleChecked}
+                    />
+                )}
             </td>
             <td className={styles.td}>
                 <div className={styles.nameTextWrap}>
-                    <span className={styles.namePrimary} title={proxy.name}>
-                        {proxy.name}
+                    <span
+                        className={styles.namePrimary}
+                        title={displayName}
+                        style={
+                            isBuiltin
+                                ? {
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '6px',
+                                  }
+                                : undefined
+                        }
+                    >
+                        <span>{displayName}</span>
+                        {isBuiltin && (
+                            <Badge
+                                size="extra-small"
+                                appearance="tint"
+                                color="informative"
+                            >
+                                {t('内置', 'Built-in')}
+                            </Badge>
+                        )}
                     </span>
                     <span
                         className={styles.nameSub}
@@ -189,8 +229,8 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
                             {isDirect && directAdapter
                                 ? ` · ${directAdapter}`
                                 : proxy.host && proxy.port
-                                  ? ` · ${proxy.host}:${proxy.port}`
-                                  : ''}
+                                  ? ` · ${proxy.host}:${proxy.port}${ipStackSuffix}`
+                                  : ipStackSuffix}
                         </span>
                         {narrowWindow && assigned.length > 1 && (
                             <Tooltip
@@ -364,8 +404,8 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
                                 icon={<MoreHorizontalRegular />}
                                 aria-label={
                                     isEn
-                                        ? `More actions for ${proxy.name}`
-                                        : `更多操作 ${proxy.name}`
+                                        ? `More actions for ${displayName}`
+                                        : `更多操作 ${displayName}`
                                 }
                             />
                         </MenuTrigger>
@@ -400,7 +440,9 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
                                     disabled={!!busy || running || inUse}
                                     onClick={onEdit}
                                 >
-                                    {t('编辑代理', 'Edit')}
+                                    {isBuiltin
+                                        ? t('直连设置', 'Direct Settings')
+                                        : t('编辑代理', 'Edit')}
                                 </MenuItem>
                                 <MenuItem
                                     icon={<LinkRegular />}
@@ -433,19 +475,25 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
                                 >
                                     {t('完整配置', 'Full Config')}
                                 </MenuItem>
-                                <MenuDivider />
-                                <MenuItem
-                                    icon={<DeleteRegular />}
-                                    style={{
-                                        color: tokens.colorPaletteRedForeground1,
-                                    }}
-                                    disabled={
-                                        !!busy || running || assigned.length > 0
-                                    }
-                                    onClick={onDelete}
-                                >
-                                    {t('删除代理', 'Delete')}
-                                </MenuItem>
+                                {!isBuiltin && (
+                                    <>
+                                        <MenuDivider />
+                                        <MenuItem
+                                            icon={<DeleteRegular />}
+                                            style={{
+                                                color: tokens.colorPaletteRedForeground1,
+                                            }}
+                                            disabled={
+                                                !!busy ||
+                                                running ||
+                                                assigned.length > 0
+                                            }
+                                            onClick={onDelete}
+                                        >
+                                            {t('删除代理', 'Delete')}
+                                        </MenuItem>
+                                    </>
+                                )}
                             </MenuList>
                         </MenuPopover>
                     </Menu>

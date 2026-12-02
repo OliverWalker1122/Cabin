@@ -1,3 +1,5 @@
+import { BUILTIN_DIRECT_PROXY_ID } from '../domain/singboxConfig.js';
+
 export function registerProxyIpc({ ipcMain, integration, validateId }) {
     const manager = integration.proxyManager;
     ipcMain.handle('proxies:list', () => manager.list());
@@ -64,6 +66,9 @@ export function registerProxyIpc({ ipcMain, integration, validateId }) {
             let failedCount = 0;
             const remainingIds = [];
             for (const validId of new Set(ids.map(id => validateId(id)))) {
+                if (validId === BUILTIN_DIRECT_PROXY_ID) {
+                    continue;
+                }
                 try {
                     await integration.assertProxyUnused(validId, true);
                     await manager.remove(validId);

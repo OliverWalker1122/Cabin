@@ -5,6 +5,8 @@ import {
     normalizeAndRankNetworkInterfaces,
 } from '../electron/domain/networkInterfacePolicy.js';
 import {
+    AUTO_DIRECT_INTERFACE,
+    BUILTIN_DIRECT_PROXY_ID,
     buildSingboxConfig,
     directProxyToConfig,
     isExplicitDirectProxyConfig,
@@ -85,8 +87,28 @@ test('L0 directProxyToConfig builds interface-bound DoH direct config while keep
     assert.deepEqual(spec, {
         interfaceName: '以太网',
         dnsPreset: 'alidns',
+        ipVersion: 'ipv4',
         preferIpv4: true,
     });
+
+    const autoSpec = normalizeDirectProxySpec(
+        {
+            interfaceName: AUTO_DIRECT_INTERFACE,
+            dnsPreset: 'cloudflare',
+            ipVersion: 'ipv6',
+        },
+        { allowAutoInterface: true },
+    );
+    assert.deepEqual(autoSpec, {
+        interfaceName: AUTO_DIRECT_INTERFACE,
+        dnsPreset: 'cloudflare',
+        ipVersion: 'ipv6',
+        preferIpv4: false,
+    });
+    assert.throws(
+        () => directProxyToConfig(autoSpec),
+        /直连配置缺少具体的物理网卡名称/,
+    );
 
     const fragment = directProxyToConfig(spec);
     assert.equal(isExplicitDirectProxyConfig(fragment), true);
@@ -99,6 +121,18 @@ test('L0 directProxyToConfig builds interface-bound DoH direct config while keep
     assert.equal(fragment.outbounds[0].domain_resolver.strategy, 'ipv4_only');
     assert.deepEqual(fragment.route.rules, [
         { ip_cidr: ['::/0'], action: 'reject' },
+    ]);
+
+    const ipv6Fragment = directProxyToConfig({
+        interfaceName: '以太网',
+        dnsPreset: 'cloudflare',
+        ipVersion: 'ipv6',
+    });
+    assert.equal(isExplicitDirectProxyConfig(ipv6Fragment), true);
+    assert.equal(ipv6Fragment.dns.strategy, 'ipv6_only');
+    assert.equal(ipv6Fragment.outbounds[0].domain_resolver.strategy, 'ipv6_only');
+    assert.deepEqual(ipv6Fragment.route.rules, [
+        { ip_cidr: ['0.0.0.0/0'], action: 'reject' },
     ]);
 
     const dualStackFragment = directProxyToConfig({
@@ -249,8 +283,12 @@ test('L2 ProxyService saves direct adapter outbound, fails closed if adapter is 
     });
     const restored = restoreService.importProxiesFromBackup(exported);
     assert.equal(restored.restoredCount, 1);
-    assert.equal(restoreService.list()[0].mode, 'direct');
-    assert.equal(restoreService.list()[0].interfaceName, '以太网');
+    const restoredCustom = restoreService
+        .list()
+        .find((item) => item.id === saved.id);
+    assert.ok(restoredCustom);
+    assert.equal(restoredCustom.mode, 'direct');
+    assert.equal(restoredCustom.interfaceName, '以太网');
 
     // Pre-launch Fail-Closed when adapter is offline
     adapterOnline = false;
@@ -270,9 +308,157 @@ test('L2 ProxyService saves direct adapter outbound, fails closed if adapter is 
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(stopCalls, 1);
     assert.equal(service.isRunning(saved.id), false);
-    const afterDrop = service.list()[0];
+    const afterDrop = service.list().find((item) => item.id === saved.id);
     assert.equal(afterDrop.status, 'error');
     assert.match(afterDrop.lastError || '', /绑定的直连网卡「以太网」已断开或更换/);
+
+    await service.closeAll();
+});
+
+test('L2 Built-in Direct proxy is always pinned, undeletable, resolves auto physical NIC Fail-Closed, and persists settings', async () => {
+    let availableNics = [
+        {
+            name: 'Mihomo',
+            isPhysical: false,
+            isUp: true,
+            hasIpv4: true,
+            recommended: false,
+        },
+        {
+            name: '以太网',
+            isPhysical: true,
+            isUp: true,
+            hasIpv4: true,
+            hasIpv6: false,
+            recommended: true,
+        },
+        {
+            name: 'WLAN',
+            isPhysical: true,
+            isUp: true,
+            hasIpv4: true,
+            hasIpv6: true,
+            recommended: false,
+        },
+    ];
+    let ethOnline = true;
+    const startedConfigs = [];
+    let stopCalls = 0;
+
+    const fakeCore = {
+        getInfo: () => ({ version: '1.14.4', available: true }),
+        check: async () => {},
+        start: async (cfg, { onExit }) => {
+            startedConfigs.push(cfg);
+            return {
+                stop: async () => {
+                    stopCalls += 1;
+                    onExit?.({ unexpected: false });
+                },
+            };
+        },
+    };
+
+    const store = createMemoryStore();
+    const secretStorage = createFakeSecretStorage();
+    const service = new ProxyService({
+        store,
+        secretStorage,
+        core: fakeCore,
+        exitProbe: async () => ({
+            ip: '198.51.100.88',
+            countryCode: 'CN',
+            timezone: 'Asia/Shanghai',
+        }),
+        listNetworkInterfaces: async () => availableNics,
+        isInterfaceAvailable: (name) =>
+            (name === '以太网' && ethOnline) || name === 'WLAN',
+        directWatchIntervalMs: 30,
+    });
+
+    // Always pinned at top with default auto + ipv4 + alidns
+    const initial = service.list()[0];
+    assert.equal(initial.id, BUILTIN_DIRECT_PROXY_ID);
+    assert.equal(initial.isBuiltin, true);
+    assert.equal(initial.mode, 'direct');
+    assert.equal(initial.interfaceName, AUTO_DIRECT_INTERFACE);
+    assert.equal(initial.ipVersion, 'ipv4');
+    assert.equal(initial.dnsPreset, 'alidns');
+
+    // Built-in direct cannot be deleted
+    await assert.rejects(
+        () => service.remove(BUILTIN_DIRECT_PROXY_ID),
+        /内置本机直连不可删除/,
+    );
+
+    // Start in 'auto' mode resolves recommended physical NIC (never TUN) and watches it Fail-Closed
+    const addr = await service.ensureStarted(BUILTIN_DIRECT_PROXY_ID);
+    assert.match(addr, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(startedConfigs[0].outbounds[0].bind_interface, '以太网');
+    assert.equal(startedConfigs[0].dns.servers[0].bind_interface, '以太网');
+    const runningSummary = service.list()[0];
+    assert.equal(runningSummary.status, 'running');
+    assert.equal(runningSummary.activeInterfaceName, '以太网');
+
+    // Mid-session disconnect on resolved physical NIC stops Fail-Closed
+    ethOnline = false;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(stopCalls, 1);
+    assert.equal(service.isRunning(BUILTIN_DIRECT_PROXY_ID), false);
+    assert.equal(service.list()[0].status, 'error');
+    assert.match(
+        service.list()[0].lastError || '',
+        /绑定的直连网卡「以太网」已断开或更换/,
+    );
+
+    // No physical NIC available -> Fail-Closed refusal (never falls back to TUN 'Mihomo')
+    availableNics = [
+        {
+            name: 'Mihomo',
+            isPhysical: false,
+            isUp: true,
+            hasIpv4: true,
+            recommended: false,
+        },
+    ];
+    await assert.rejects(
+        () => service.ensureStarted(BUILTIN_DIRECT_PROXY_ID),
+        /未检测到可用的在线物理网卡/,
+    );
+
+    // Save customized settings (locked WLAN + cloudflare + dual) and verify reload & backup round-trip
+    const updated = await service.save({
+        id: BUILTIN_DIRECT_PROXY_ID,
+        name: '本机直连',
+        mode: 'direct',
+        interfaceName: 'WLAN',
+        dnsPreset: 'cloudflare',
+        ipVersion: 'dual',
+    });
+    assert.equal(updated.isBuiltin, true);
+    assert.equal(updated.interfaceName, 'WLAN');
+    assert.equal(updated.dnsPreset, 'cloudflare');
+    assert.equal(updated.ipVersion, 'dual');
+    const editor = service.getEditor(BUILTIN_DIRECT_PROXY_ID);
+    assert.equal(editor.isBuiltin, true);
+    assert.equal(editor.interfaceName, 'WLAN');
+    assert.equal(editor.ipVersion, 'dual');
+
+    const reloaded = new ProxyService({ store, secretStorage, core: fakeCore });
+    assert.equal(reloaded.list()[0].interfaceName, 'WLAN');
+    assert.equal(reloaded.list()[0].dnsPreset, 'cloudflare');
+    assert.equal(reloaded.list()[0].ipVersion, 'dual');
+
+    const backup = service.exportDecryptedProxiesForBackup();
+    const restoredService = new ProxyService({
+        store: createMemoryStore(),
+        secretStorage,
+        core: fakeCore,
+    });
+    restoredService.importProxiesFromBackup(backup);
+    assert.equal(restoredService.list()[0].interfaceName, 'WLAN');
+    assert.equal(restoredService.list()[0].dnsPreset, 'cloudflare');
+    assert.equal(restoredService.list()[0].ipVersion, 'dual');
 
     await service.closeAll();
 });

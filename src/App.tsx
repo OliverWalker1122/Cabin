@@ -37,6 +37,7 @@ import RenameGroupDialog from './components/environments/RenameGroupDialog';
 import LaunchGuardDialog from './components/environments/LaunchGuardDialog';
 import EnvironmentHealthDialog from './components/environments/EnvironmentHealthDialog';
 import { useI18n } from './i18n';
+import { formatProxyDisplayName } from './utils/proxyEditor';
 
 interface NavigationTarget {
     section: NavSection;
@@ -444,9 +445,13 @@ const AppShell: React.FC = () => {
                         : lifecycle.selectedProxy.status === 'error'
                           ? t('启动异常', 'Start error')
                           : t('未启动', 'Stopped');
+                const displayName = formatProxyDisplayName(
+                    lifecycle.selectedProxy,
+                    t,
+                );
                 return isEn
-                    ? `Current proxy: ${lifecycle.selectedProxy.name} · ${status}`
-                    : `当前代理： ${lifecycle.selectedProxy.name} · ${status}`;
+                    ? `Current proxy: ${displayName} · ${status}`
+                    : `当前代理： ${displayName} · ${status}`;
             }
             const running = lifecycle.managedProxies.filter(
                 (p) => p.status === 'running',

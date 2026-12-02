@@ -38,6 +38,7 @@ import type {
 import { formatMemoryBytes } from '../../hooks/useEnvironmentsWorkspace';
 import { useI18n } from '../../i18n';
 import { getGroupStyle } from '../../theme/semanticColors';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import type { EnvironmentsStyles } from './environmentsStyles';
 
 export interface EnvironmentTableRowProps {
@@ -109,16 +110,21 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
 
     const proxyDisplay = env.proxyId
         ? boundProxy
-            ? boundProxy.name
+            ? formatProxyDisplayName(boundProxy, t)
             : t('代理已失效', 'Proxy Missing')
         : env.proxyLabel || env.proxy || t('全局默认', 'Global Default');
+    const boundProtocolLabel = boundProxy
+        ? boundProxy.protocol === 'direct'
+            ? t('直连', 'Direct')
+            : boundProxy.protocol.toUpperCase()
+        : '';
     const proxySub = env.proxyId
         ? boundProxy
             ? boundProxy.status === 'running'
-                ? `${boundProxy.protocol.toUpperCase()} · ${t('本地服务已启动', 'Running')}`
+                ? `${boundProtocolLabel} · ${t('本地服务已启动', 'Running')}`
                 : boundProxy.status === 'error'
-                  ? `${boundProxy.protocol.toUpperCase()} · ${t('启动异常', 'Error')}`
-                  : `${boundProxy.protocol.toUpperCase()} · ${t('按需启动', 'On demand')}`
+                  ? `${boundProtocolLabel} · ${t('启动异常', 'Error')}`
+                  : `${boundProtocolLabel} · ${t('按需启动', 'On demand')}`
             : t('请重新分配', 'Reassign required')
         : env.proxy
           ? t('手动代理', 'Manual proxy')

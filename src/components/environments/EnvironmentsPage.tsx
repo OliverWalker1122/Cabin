@@ -30,6 +30,7 @@ import {
     useEnvironmentsWorkspace,
 } from '../../hooks/useEnvironmentsWorkspace';
 import { useI18n } from '../../i18n';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import { useSavedTableValue } from '../../hooks/useTableWorkspace';
 import FavoriteCards from './FavoriteCards';
 import ColumnResizeHandle from '../common/ColumnResizeHandle';
@@ -382,7 +383,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                                 })
                                             }
                                         >
-                                            {proxy.name}
+                                            {formatProxyDisplayName(proxy, t)}
                                         </MenuItem>
                                     ))}
                                 </MenuList>
@@ -439,7 +440,9 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                         <ZeroStateOnboardingCard
                             hasAnyBrowserEngine={hasAnyBrowserEngine}
                             hasPrivacyKernel={hasFingerprintKernel}
-                            proxyCount={managedProxies.length}
+                            proxyCount={
+                                managedProxies.filter((p) => !p.isBuiltin).length
+                            }
                             onOpenComponents={onNavigateComponents}
                             onOpenProxies={onNavigateProxies}
                             onCreateProfile={onCreateClick}

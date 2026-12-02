@@ -7,12 +7,36 @@ import { isValidIanaTimeZone } from '../domain/proxyGeo.js';
 const PRIMARY_HOST = 'ipwho.is';
 const FALLBACK_HOST = 'ipinfo.io';
 const FALLBACK_PATH = '/json';
+const IPV4_ONLY_TARGETS = [
+    { host: 'api.ipify.org', path: '/?format=json', kind: 'json' },
+    { host: 'ipv4.icanhazip.com', path: '/', kind: 'text' },
+];
 const MAX_RESPONSE_BYTES = 32 * 1024;
 const RETRYABLE_UPSTREAM_STATUS = new Set([429, 500, 502, 503, 504]);
 
-function buildPrimaryPath(locale = 'en-US') {
+function buildPrimaryPath(locale = 'en-US', targetIp = '') {
     const lang = locale === 'zh-CN' ? 'zh-CN' : 'en';
-    return `/?fields=success,ip,country,country_code,region,city,timezone,latitude,longitude&lang=${lang}`;
+    const prefix = targetIp ? `/${encodeURIComponent(targetIp)}` : '/';
+    return `${prefix}?fields=success,ip,country,country_code,region,city,timezone,latitude,longitude&lang=${lang}`;
+}
+
+function parseIpv4Json(value) {
+    if (!value || typeof value !== 'object' || typeof value.ip !== 'string') {
+        throw probeError();
+    }
+    const ip = value.ip.trim();
+    if (net.isIP(ip) !== 4) {
+        throw probeError();
+    }
+    return ip;
+}
+
+function parseIpv4Text(rawText) {
+    const ip = String(rawText || '').trim();
+    if (net.isIP(ip) !== 4) {
+        throw probeError();
+    }
+    return ip;
 }
 
 function probeError(aborted = false) {
@@ -156,7 +180,7 @@ function validateLoopbackProxyAddress(localAddress) {
 
 function probeSingleTarget(
     proxyPort,
-    { host, path, parse, connectTls, signal, timeoutMs },
+    { host, path, parse, rawBody = false, connectTls, signal, timeoutMs },
 ) {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
@@ -273,13 +297,10 @@ function probeSingleTarget(
                     lookupResponse.on('end', () => {
                         if (settled) return;
                         try {
+                            const text = Buffer.concat(chunks).toString('utf8');
                             finish(
                                 null,
-                                parse(
-                                    JSON.parse(
-                                        Buffer.concat(chunks).toString('utf8'),
-                                    ),
-                                ),
+                                parse(rawBody ? text : JSON.parse(text)),
                             );
                         } catch (parseErr) {
                             fail(Boolean(parseErr?.retryable));
@@ -303,9 +324,33 @@ function probeSingleTarget(
  * connectTls is injectable solely for isolated transport tests.
  */
 export function createProxyExitProbe({ connectTls = tls.connect } = {}) {
+    async function probeIpv4Only(proxyPort, { signal, timeoutMs }) {
+        const startedAt = Date.now();
+        for (const target of IPV4_ONLY_TARGETS) {
+            const remainingMs = timeoutMs - (Date.now() - startedAt);
+            if (signal?.aborted || remainingMs <= 400) return '';
+            try {
+                const ip = await probeSingleTarget(proxyPort, {
+                    host: target.host,
+                    path: target.path,
+                    rawBody: target.kind === 'text',
+                    parse:
+                        target.kind === 'text' ? parseIpv4Text : parseIpv4Json,
+                    connectTls,
+                    signal,
+                    timeoutMs: remainingMs,
+                });
+                if (net.isIP(ip) === 4) return ip;
+            } catch {
+                // Try next IPv4-only endpoint or fall back to IPv6 result
+            }
+        }
+        return '';
+    }
+
     return async function probeProxyExit(
         localAddress,
-        { signal, timeoutMs = 12000, locale = 'en-US' } = {},
+        { signal, timeoutMs = 12000, locale = 'en-US', ipVersion = 'dual' } = {},
     ) {
         const proxyPort = validateLoopbackProxyAddress(localAddress);
         if (signal?.aborted) {
@@ -313,8 +358,9 @@ export function createProxyExitProbe({ connectTls = tls.connect } = {}) {
         }
 
         const startedAt = Date.now();
+        let primaryResult;
         try {
-            return await probeSingleTarget(proxyPort, {
+            primaryResult = await probeSingleTarget(proxyPort, {
                 host: PRIMARY_HOST,
                 path: buildPrimaryPath(locale),
                 parse: parseExitInfo,
@@ -331,7 +377,7 @@ export function createProxyExitProbe({ connectTls = tls.connect } = {}) {
                 remainingMs > 500
             ) {
                 try {
-                    return await probeSingleTarget(proxyPort, {
+                    primaryResult = await probeSingleTarget(proxyPort, {
                         host: FALLBACK_HOST,
                         path: FALLBACK_PATH,
                         parse: parseFallbackIpInfo,
@@ -342,9 +388,59 @@ export function createProxyExitProbe({ connectTls = tls.connect } = {}) {
                 } catch (fallbackFailure) {
                     throw fallbackFailure?.error || probeError(false);
                 }
+            } else {
+                throw primaryFailure?.error || probeError(false);
             }
-            throw primaryFailure?.error || probeError(false);
         }
+
+        // If the dual-stack lookup returned IPv6 while the user did not lock IPv6-only,
+        // probe an IPv4-only endpoint over the same loopback CONNECT tunnel so the main
+        // display shows IPv4 while preserving the detected IPv6 for transparency.
+        if (
+            primaryResult &&
+            net.isIP(primaryResult.ip) === 6 &&
+            ipVersion !== 'ipv6' &&
+            !signal?.aborted
+        ) {
+            const detectedIpv6 = primaryResult.ip;
+            const remainingForIpv4 = timeoutMs - (Date.now() - startedAt);
+            if (remainingForIpv4 > 600) {
+                const ipv4 = await probeIpv4Only(proxyPort, {
+                    signal,
+                    timeoutMs: remainingForIpv4,
+                });
+                if (ipv4) {
+                    const remainingForGeo =
+                        timeoutMs - (Date.now() - startedAt);
+                    if (remainingForGeo > 600 && !signal?.aborted) {
+                        try {
+                            const ipv4Geo = await probeSingleTarget(proxyPort, {
+                                host: PRIMARY_HOST,
+                                path: buildPrimaryPath(locale, ipv4),
+                                parse: parseExitInfo,
+                                connectTls,
+                                signal,
+                                timeoutMs: remainingForGeo,
+                            });
+                            return {
+                                ...ipv4Geo,
+                                ip: ipv4,
+                                ipv6: detectedIpv6,
+                            };
+                        } catch {
+                            // Fall back to primary geolocation with resolved IPv4
+                        }
+                    }
+                    return {
+                        ...primaryResult,
+                        ip: ipv4,
+                        ipv6: detectedIpv6,
+                    };
+                }
+            }
+        }
+
+        return primaryResult;
     };
 }
 

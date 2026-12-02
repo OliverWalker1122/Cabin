@@ -23,6 +23,7 @@ import {
     type LogLevelFilter,
     type LogScope,
 } from '../../utils/logWorkspace';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 
 export type { LogScope, LogLevelFilter };
 
@@ -595,11 +596,16 @@ const LogDockPanel: React.FC<LogDockPanelProps> = ({
                                 {t('固定：代理已移除', 'Pinned: Removed')}
                             </option>
                         )}
-                        {proxies.map((proxy) => (
-                            <option key={proxy.id} value={proxy.id}>
-                                {isEn ? `Pinned: ${proxy.name}` : `固定：${proxy.name}`}
-                            </option>
-                        ))}
+                        {proxies.map((proxy) => {
+                            const displayName = formatProxyDisplayName(proxy, t);
+                            return (
+                                <option key={proxy.id} value={proxy.id}>
+                                    {isEn
+                                        ? `Pinned: ${displayName}`
+                                        : `固定：${displayName}`}
+                                </option>
+                            );
+                        })}
                     </Select>
                     <Select
                         size="small"

@@ -10,6 +10,19 @@ const SIMPLE_PROTOCOLS = new Set(['http', 'https', 'socks5']);
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const REDACTED = '[已隐藏]';
 
+export const BUILTIN_DIRECT_PROXY_ID = '00000000-0000-4000-8000-00000000d1ec';
+export const AUTO_DIRECT_INTERFACE = 'auto';
+export const PROXY_IP_VERSIONS = Object.freeze(['dual', 'ipv4', 'ipv6']);
+
+export function normalizeProxyIpVersion(value, fallback = 'dual') {
+    const safeFallback = PROXY_IP_VERSIONS.includes(fallback)
+        ? fallback
+        : 'dual';
+    if (typeof value !== 'string') return safeFallback;
+    const normalized = value.trim().toLowerCase();
+    return PROXY_IP_VERSIONS.includes(normalized) ? normalized : safeFallback;
+}
+
 export const DIRECT_DNS_PRESETS = Object.freeze({
     alidns: Object.freeze({
         id: 'alidns',
@@ -456,32 +469,69 @@ export function validateDirectInterfaceName(value) {
     return name;
 }
 
-export function normalizeDirectProxySpec(input) {
+export function normalizeDirectProxySpec(
+    input,
+    { allowAutoInterface = false } = {},
+) {
     if (!isObject(input)) {
         throw new Error('直连配置无效');
     }
-    const interfaceName = validateDirectInterfaceName(input.interfaceName);
+    const rawIface =
+        typeof input.interfaceName === 'string'
+            ? input.interfaceName.trim()
+            : '';
+    const isAuto =
+        allowAutoInterface &&
+        (!rawIface || rawIface.toLowerCase() === AUTO_DIRECT_INTERFACE);
+    const interfaceName = isAuto
+        ? AUTO_DIRECT_INTERFACE
+        : validateDirectInterfaceName(input.interfaceName);
     const rawPreset =
-        typeof input.dnsPreset === 'string' ? input.dnsPreset.trim().toLowerCase() : 'alidns';
+        typeof input.dnsPreset === 'string'
+            ? input.dnsPreset.trim().toLowerCase()
+            : 'alidns';
     const dnsPreset = Object.prototype.hasOwnProperty.call(
         DIRECT_DNS_PRESETS,
         rawPreset,
     )
         ? rawPreset
         : 'alidns';
-    const preferIpv4 = input.preferIpv4 !== false;
+    const ipVersion =
+        typeof input.ipVersion === 'string' &&
+        PROXY_IP_VERSIONS.includes(input.ipVersion.trim().toLowerCase())
+            ? normalizeProxyIpVersion(input.ipVersion, 'ipv4')
+            : input.preferIpv4 === false
+              ? 'dual'
+              : 'ipv4';
     return {
         interfaceName,
         dnsPreset,
-        preferIpv4,
+        ipVersion,
+        preferIpv4: ipVersion === 'ipv4',
     };
 }
 
 export function directProxyToConfig(input) {
-    const { interfaceName, dnsPreset, preferIpv4 } =
-        normalizeDirectProxySpec(input);
+    const { interfaceName, dnsPreset, ipVersion } = normalizeDirectProxySpec(
+        input,
+        { allowAutoInterface: false },
+    );
+    if (interfaceName.toLowerCase() === AUTO_DIRECT_INTERFACE) {
+        throw new Error('直连配置缺少具体的物理网卡名称');
+    }
     const preset = DIRECT_DNS_PRESETS[dnsPreset];
-    const strategy = preferIpv4 ? 'ipv4_only' : 'prefer_ipv4';
+    const strategy =
+        ipVersion === 'ipv4'
+            ? 'ipv4_only'
+            : ipVersion === 'ipv6'
+              ? 'ipv6_only'
+              : 'prefer_ipv4';
+    const rejectCidr =
+        ipVersion === 'ipv4'
+            ? '::/0'
+            : ipVersion === 'ipv6'
+              ? '0.0.0.0/0'
+              : '';
     return {
         dns: {
             servers: [
@@ -507,9 +557,9 @@ export function directProxyToConfig(input) {
             },
         ],
         route: {
-            ...(preferIpv4
+            ...(rejectCidr
                 ? {
-                      rules: [{ ip_cidr: ['::/0'], action: 'reject' }],
+                      rules: [{ ip_cidr: [rejectCidr], action: 'reject' }],
                   }
                 : {}),
             final: 'direct',
@@ -528,7 +578,7 @@ function isValidDirectRouteRules(rules) {
             rule.action === 'reject' &&
             Array.isArray(rule.ip_cidr) &&
             rule.ip_cidr.length === 1 &&
-            rule.ip_cidr[0] === '::/0',
+            (rule.ip_cidr[0] === '::/0' || rule.ip_cidr[0] === '0.0.0.0/0'),
     );
 }
 
@@ -616,6 +666,28 @@ export function buildSingboxConfig(input, port, options = {}) {
     if (spec.route.default_domain_resolver === undefined) {
         servers.push({ type: 'local', tag: bootstrapTag });
     }
+    const ipVersion = normalizeProxyIpVersion(options?.ipVersion, 'dual');
+    let routeRules;
+    if (ipVersion === 'ipv4' || ipVersion === 'ipv6') {
+        let remoteDohTag = 'multichrome-remote-doh';
+        while (servers.some((server) => server?.tag === remoteDohTag))
+            remoteDohTag += '-ip';
+        servers.push({
+            type: 'https',
+            tag: remoteDohTag,
+            server:
+                ipVersion === 'ipv6' ? '2606:4700:4700::1111' : '1.1.1.1',
+            path: '/dns-query',
+            detour: spec.route.final,
+        });
+        const rejectCidr = ipVersion === 'ipv4' ? '::/0' : '0.0.0.0/0';
+        const strategy = ipVersion === 'ipv4' ? 'ipv4_only' : 'ipv6_only';
+        routeRules = [
+            { ip_cidr: [rejectCidr], action: 'reject' },
+            { action: 'resolve', server: remoteDohTag, strategy },
+            { ip_cidr: [rejectCidr], action: 'reject' },
+        ];
+    }
     return {
         log: { level: 'info', timestamp: true },
         dns: { ...dns, servers },
@@ -629,7 +701,11 @@ export function buildSingboxConfig(input, port, options = {}) {
         ],
         outbounds: spec.outbounds.map(withSafeDialDefaults),
         ...(spec.endpoints ? { endpoints: spec.endpoints } : {}),
-        route: { ...spec.route, default_domain_resolver: defaultResolver },
+        route: {
+            ...(routeRules ? { rules: routeRules } : {}),
+            ...spec.route,
+            default_domain_resolver: defaultResolver,
+        },
     };
 }
 

@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+    Badge,
     Button,
     Checkbox,
     DrawerBody,
@@ -9,6 +10,7 @@ import {
     Field,
     Input,
     MessageBar,
+    MessageBarActions,
     MessageBarBody,
     OverlayDrawer,
     Select,
@@ -20,7 +22,9 @@ import {
     tokens,
 } from '@fluentui/react-components';
 import {
+    AddRegular,
     ArrowClockwiseRegular,
+    ArrowImportRegular,
     ChevronDownRegular,
     ChevronRightRegular,
     DismissRegular,
@@ -30,13 +34,18 @@ import {
     NetworkInterfaceOption,
     ProxyCoreInfo,
     ProxyEditorState,
+    ProxyIpVersion,
     SimpleProxyInput,
 } from '../../types';
 import {
     PROXY_JSON_EXAMPLE,
+    PROXY_PASTE_PLACEHOLDER,
+    PROXY_PASTE_PLACEHOLDER_EN,
     PROXY_YAML_EXAMPLE,
     createEmptyProxyEditor,
+    detectPasteProxyFormat,
     extractSuggestedProxyName,
+    formatIpVersionLabel,
 } from '../../utils/proxyEditor';
 import { useI18n } from '../../i18n';
 import InfoTip from '../common/InfoTip';
@@ -50,6 +59,8 @@ interface ProxyEditorDrawerProps {
     onSwitchMode: (mode: ProxyEditorState['mode']) => Promise<void>;
     onSubmit: (event: React.FormEvent) => Promise<void>;
     onClose: () => void;
+    onTransferToBatch?: (text: string) => void;
+    onAddCustomDirect?: () => void;
     formError: string;
     busy: string;
     coreInfo: ProxyCoreInfo | null;
@@ -79,9 +90,24 @@ const useStyles = makeStyles({
         lineHeight: '1.55',
         color: tokens.colorNeutralForeground3,
     },
-    jsonInput: {
+    codeInput: {
         fontFamily: tokens.fontFamilyMonospace,
         fontSize: 'var(--mc-font-size-meta)',
+    },
+    detectRow: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '8px',
+        marginTop: '6px',
+        minHeight: '22px',
+    },
+    advancedPanel: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+        marginTop: '8px',
+        paddingLeft: '4px',
     },
     footer: {
         display: 'flex',
@@ -100,6 +126,8 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
     onSwitchMode,
     onSubmit,
     onClose,
+    onTransferToBatch,
+    onAddCustomDirect,
     formError,
     busy,
     coreInfo,
@@ -112,30 +140,86 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
     const formRef = useRef<HTMLFormElement>(null);
     const errorRef = useRef<HTMLDivElement>(null);
     const nameTouchedRef = useRef(false);
-    const [directAdvancedOpen, setDirectAdvancedOpen] = useState(false);
+    const [advancedOpen, setAdvancedOpen] = useState(false);
     const [showVirtualInterfaces, setShowVirtualInterfaces] = useState(false);
+
     const editorOpen = editor !== null;
     const editorId = editor?.id;
+    const editorMode = editor?.mode;
+    const editorIsBuiltin = Boolean(editor?.isBuiltin);
+
     useEffect(() => {
         if (formError) errorRef.current?.focus();
     }, [formError]);
+
     useEffect(() => {
         if (!editorOpen) {
-            setDirectAdvancedOpen(false);
+            setAdvancedOpen(false);
             setShowVirtualInterfaces(false);
             nameTouchedRef.current = false;
         } else {
-            nameTouchedRef.current = Boolean(editorId);
+            nameTouchedRef.current = Boolean(editorId || editorIsBuiltin);
+            setAdvancedOpen(
+                editorMode !== 'direct' &&
+                    Boolean(editor?.ipVersion && editor.ipVersion !== 'dual'),
+            );
         }
-    }, [editorOpen, editorId]);
+    }, [editorOpen, editorId, editorIsBuiltin, editorMode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const pasteDetection = useMemo(
+        () =>
+            editor?.mode === 'paste'
+                ? detectPasteProxyFormat(editor.config)
+                : { kind: 'empty' as const },
+        [editor?.mode, editor?.config],
+    );
+
+    const detectedBadgeText = useMemo(() => {
+        if (pasteDetection.kind === 'empty' || pasteDetection.kind === 'batch') {
+            return '';
+        }
+        const proto = pasteDetection.protocol
+            ? ` · ${pasteDetection.protocol}`
+            : '';
+        if (pasteDetection.kind === 'clash-yaml') {
+            return t(`已识别：Clash YAML${proto}`, `Detected: Clash YAML${proto}`);
+        }
+        if (pasteDetection.kind === 'clash-json') {
+            return t(`已识别：Clash JSON${proto}`, `Detected: Clash JSON${proto}`);
+        }
+        if (pasteDetection.kind === 'singbox-json') {
+            return t(
+                `已识别：sing-box JSON${proto}`,
+                `Detected: sing-box JSON${proto}`,
+            );
+        }
+        if (pasteDetection.kind === 'uri') {
+            return t(
+                `已识别：${pasteDetection.protocol || ''} 分享链接`.replace(
+                    '： ',
+                    '：',
+                ),
+                `Detected: ${pasteDetection.protocol || ''} share URI`.replace(
+                    ':  ',
+                    ': ',
+                ),
+            );
+        }
+        if (pasteDetection.kind === 'simple') {
+            return t(
+                `已识别：${pasteDetection.protocol || 'HTTP'} 代理地址`,
+                `Detected: ${pasteDetection.protocol || 'HTTP'} proxy line`,
+            );
+        }
+        return '';
+    }, [pasteDetection, t]);
 
     const applySuggestedName = (
         nextEditor: ProxyEditorState,
         text: string,
-        mode: 'line' | 'json' | 'yaml',
     ): ProxyEditorState => {
         if (!nextEditor.id && !nameTouchedRef.current) {
-            const suggested = extractSuggestedProxyName(text, mode);
+            const suggested = extractSuggestedProxyName(text, 'paste');
             if (suggested) {
                 return { ...nextEditor, name: suggested };
             }
@@ -149,7 +233,19 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
     const savedMissingInterface =
         editor?.mode === 'direct' &&
         editor.interfaceName &&
+        editor.interfaceName !== 'auto' &&
         !visibleInterfaces.some((item) => item.name === editor.interfaceName);
+
+    const drawerTitle =
+        editor?.mode === 'direct'
+            ? editor.isBuiltin
+                ? t('本机直连设置', 'Direct Connection Settings')
+                : editor.id
+                  ? t('编辑直连代理', 'Edit Direct Proxy')
+                  : t('新增指定网卡直连', 'Add Adapter-Bound Direct')
+            : editor?.id
+              ? t('编辑代理配置', 'Edit Proxy')
+              : t('添加代理', 'Add Proxy');
 
     return (
         <OverlayDrawer
@@ -173,9 +269,7 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                         />
                     }
                 >
-                    {editor?.id
-                        ? t('编辑代理配置', 'Edit Proxy')
-                        : t('添加代理', 'Add Proxy')}
+                    {drawerTitle}
                 </DrawerHeaderTitle>
             </DrawerHeader>
 
@@ -198,7 +292,12 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                         )}
 
                         {formError && (
-                            <MessageBar ref={errorRef} tabIndex={-1} intent="error" layout="multiline">
+                            <MessageBar
+                                ref={errorRef}
+                                tabIndex={-1}
+                                intent="error"
+                                layout="multiline"
+                            >
                                 <MessageBarBody>
                                     {isEn
                                         ? `${formError} (Your unsaved input is preserved — adjust and retry.)`
@@ -207,71 +306,33 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                             </MessageBar>
                         )}
 
-                        <Field label={t('代理名称', 'Proxy Name')} required>
-                            <Input
-                                required
-                                maxLength={80}
-                                value={editor.name}
-                                placeholder={t(
-                                    '例如：美国住宅、香港专线',
-                                    'e.g., US Residential, HK Direct',
-                                )}
-                                autoComplete="off"
-                                onChange={(_, data) => {
-                                    nameTouchedRef.current = true;
-                                    onChange({ ...editor, name: data.value });
-                                }}
-                            />
-                        </Field>
-
-                        <Field
-                            label={
-                                <span
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '5px',
+                        {!editor.isBuiltin && (
+                            <Field label={t('代理名称', 'Proxy Name')} required>
+                                <Input
+                                    required
+                                    maxLength={80}
+                                    value={editor.name}
+                                    placeholder={
+                                        editor.mode === 'direct'
+                                            ? t(
+                                                  '例如：电信宽带、联通直连',
+                                                  'e.g., Fiber Direct, USB Modem',
+                                              )
+                                            : t(
+                                                  '例如：美国住宅、香港专线',
+                                                  'e.g., US Residential, HK Direct',
+                                              )
+                                    }
+                                    autoComplete="off"
+                                    onChange={(_, data) => {
+                                        nameTouchedRef.current = true;
+                                        onChange({ ...editor, name: data.value });
                                     }}
-                                >
-                                    {t('配置方式', 'Input Mode')}
-                                    <InfoTip
-                                        content={t(
-                                            '切换方式会保留本次输入，保存时仅使用当前方式。',
-                                            'Switching modes keeps your draft in this editor. Only the active mode is saved.',
-                                        )}
-                                    />
-                                </span>
-                            }
-                        >
-                            <TabList
-                                aria-label={t('代理配置方式', 'Proxy input mode')}
-                                size="small"
-                                selectedValue={editor.mode}
-                                onTabSelect={(_, data) =>
-                                    void onSwitchMode(
-                                        data.value as ProxyEditorState['mode'],
-                                    )
-                                }
-                            >
-                                <Tab value="line" disabled={!!busy}>
-                                    {t('一行代理', 'Single Line')}
-                                </Tab>
-                                <Tab value="simple" disabled={!!busy}>
-                                    {t('手动表单', 'Manual Form')}
-                                </Tab>
-                                <Tab value="direct" disabled={!!busy}>
-                                    {t('直连', 'Direct')}
-                                </Tab>
-                                <Tab value="json" disabled={!!busy}>
-                                    JSON
-                                </Tab>
-                                <Tab value="yaml" disabled={!!busy}>
-                                    YAML
-                                </Tab>
-                            </TabList>
-                        </Field>
+                                />
+                            </Field>
+                        )}
 
-                        {editor.mode === 'line' && (
+                        {editor.mode !== 'direct' && (
                             <Field
                                 label={
                                     <span
@@ -281,51 +342,161 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                             gap: '5px',
                                         }}
                                     >
-                                        {t('代理地址', 'Proxy Line')}
+                                        {t('配置方式', 'Input Mode')}
                                         <InfoTip
                                             content={t(
-                                                '支持 http://、https://、socks5://、服务器:端口(:用户名:密码)，vless://、vmess://、trojan://、ss://、hy2://、tuic:// 分享链接，以及单行 Clash YAML 节点（- {name: ...}）；高级协议自动转为 sing-box 配置并加密保存',
-                                                'Supports http://, https://, socks5://, host:port(:user:pass), vless://, vmess://, trojan://, ss://, hy2://, tuic:// share URIs, and single-line Clash YAML nodes (- {name: ...}); auto-converted to encrypted sing-box config.',
+                                                '粘贴配置会自动识别主流协议链接、Clash YAML 与 sing-box JSON；切换方式会保留草稿，保存时仅使用当前方式。',
+                                                'Paste Config auto-detects share URIs, Clash YAML, and sing-box JSON. Switching modes keeps your draft and saves only the active mode.',
+                                            )}
+                                        />
+                                    </span>
+                                }
+                            >
+                                <TabList
+                                    aria-label={t('代理配置方式', 'Proxy input mode')}
+                                    size="small"
+                                    selectedValue={editor.mode}
+                                    onTabSelect={(_, data) =>
+                                        void onSwitchMode(
+                                            data.value as ProxyEditorState['mode'],
+                                        )
+                                    }
+                                >
+                                    <Tab value="paste" disabled={!!busy}>
+                                        {t('粘贴配置', 'Paste Config')}
+                                    </Tab>
+                                    <Tab value="simple" disabled={!!busy}>
+                                        {t('手动填写', 'Manual Form')}
+                                    </Tab>
+                                </TabList>
+                            </Field>
+                        )}
+
+                        {editor.mode === 'paste' && (
+                            <Field
+                                label={
+                                    <span
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                        }}
+                                    >
+                                        {t('代理配置', 'Proxy Config')}
+                                        <InfoTip
+                                            content={t(
+                                                '自动识别 http://、https://、socks5://、主机:端口(:账号:密码)，vless://、vmess://、trojan://、ss://、hy2://、tuic:// 分享链接，以及 Clash、Mihomo YAML（块格式或单行流式）与 sing-box JSON；保存前自动校验并加密存储',
+                                                'Auto-detects http://, https://, socks5://, host:port(:user:pass), vless://, vmess://, trojan://, ss://, hy2://, tuic:// share URIs, plus Clash and Mihomo YAML (block or flow) and sing-box JSON; validated and encrypted locally.',
                                             )}
                                         />
                                     </span>
                                 }
                                 required
                             >
-                                <Input
+                                <Textarea
                                     required
-                                    value={editor.line}
-                                    placeholder={t(
-                                        'http://用户名:密码@服务器:端口',
-                                        'http://user:pass@host:port',
-                                    )}
-                                    autoComplete="off"
-                                    spellCheck={false}
+                                    rows={11}
+                                    resize="vertical"
+                                    textarea={{
+                                        className: styles.codeInput,
+                                        spellCheck: false,
+                                    }}
+                                    value={editor.config}
+                                    placeholder={
+                                        isEn
+                                            ? PROXY_PASTE_PLACEHOLDER_EN
+                                            : PROXY_PASTE_PLACEHOLDER
+                                    }
                                     onChange={(_, data) =>
                                         onChange(
                                             applySuggestedName(
                                                 {
                                                     ...editor,
-                                                    line: data.value,
+                                                    config: data.value,
                                                 },
                                                 data.value,
-                                                'line',
                                             ),
                                         )
                                     }
                                 />
+
+                                {pasteDetection.kind === 'batch' && (
+                                    <MessageBar
+                                        intent="info"
+                                        layout="multiline"
+                                        style={{ marginTop: '8px' }}
+                                    >
+                                        <MessageBarBody>
+                                            {isEn
+                                                ? `Detected ${pasteDetection.count || 'multiple'} proxy entries. Use Batch Import to add them all at once.`
+                                                : `检测到 ${pasteDetection.count || '多'} 条代理配置，可直接转到「批量导入」一次导入。`}
+                                        </MessageBarBody>
+                                        {onTransferToBatch && (
+                                            <MessageBarActions>
+                                                <Button
+                                                    size="small"
+                                                    appearance="primary"
+                                                    icon={<ArrowImportRegular />}
+                                                    disabled={!!busy}
+                                                    onClick={() =>
+                                                        onTransferToBatch(
+                                                            editor.config,
+                                                        )
+                                                    }
+                                                >
+                                                    {t(
+                                                        '转到批量导入',
+                                                        'Batch Import',
+                                                    )}
+                                                </Button>
+                                            </MessageBarActions>
+                                        )}
+                                    </MessageBar>
+                                )}
+
+                                {detectedBadgeText && (
+                                    <div className={styles.detectRow}>
+                                        <Badge
+                                            size="small"
+                                            appearance="tint"
+                                            color="informative"
+                                        >
+                                            {detectedBadgeText}
+                                        </Badge>
+                                    </div>
+                                )}
                             </Field>
                         )}
 
                         {editor.mode === 'simple' && (
                             <>
-                                <Field label={t('协议', 'Protocol')} required>
+                                <Field
+                                    label={
+                                        <span
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                            }}
+                                        >
+                                            {t('协议', 'Protocol')}
+                                            <InfoTip
+                                                content={t(
+                                                    '适合分字段填写 HTTP、HTTPS 或 SOCKS5 代理（密码含特殊字符时无需手动转义）；VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC 请直接切到「粘贴配置」导入。',
+                                                    'Best for entering HTTP, HTTPS, or SOCKS5 fields separately without URL-escaping passwords. For VLESS, VMess, Trojan, Shadowsocks, Hysteria2, or TUIC, use Paste Config.',
+                                                )}
+                                            />
+                                        </span>
+                                    }
+                                    required
+                                >
                                     <Select
                                         value={editor.protocol}
                                         onChange={(_, data) =>
                                             onChange({
                                                 ...editor,
-                                                protocol: data.value as SimpleProxyInput['protocol'],
+                                                protocol:
+                                                    data.value as SimpleProxyInput['protocol'],
                                             })
                                         }
                                     >
@@ -347,7 +518,10 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                             autoComplete="off"
                                             spellCheck={false}
                                             onChange={(_, data) =>
-                                                onChange({ ...editor, host: data.value })
+                                                onChange({
+                                                    ...editor,
+                                                    host: data.value,
+                                                })
                                             }
                                         />
                                     </Field>
@@ -361,7 +535,10 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                             value={editor.port}
                                             placeholder="8080"
                                             onChange={(_, data) =>
-                                                onChange({ ...editor, port: data.value })
+                                                onChange({
+                                                    ...editor,
+                                                    port: data.value,
+                                                })
                                             }
                                         />
                                     </Field>
@@ -374,7 +551,10 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                         autoComplete="off"
                                         spellCheck={false}
                                         onChange={(_, data) =>
-                                            onChange({ ...editor, username: data.value })
+                                            onChange({
+                                                ...editor,
+                                                username: data.value,
+                                            })
                                         }
                                     />
                                 </Field>
@@ -394,7 +574,10 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                         }
                                         autoComplete="new-password"
                                         onChange={(_, data) =>
-                                            onChange({ ...editor, password: data.value })
+                                            onChange({
+                                                ...editor,
+                                                password: data.value,
+                                            })
                                         }
                                     />
                                 </Field>
@@ -409,7 +592,9 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                         onChange={(_, data) =>
                                             onChange({
                                                 ...editor,
-                                                clearCredentials: Boolean(data.checked),
+                                                clearCredentials: Boolean(
+                                                    data.checked,
+                                                ),
                                                 password: '',
                                             })
                                         }
@@ -432,8 +617,8 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                             {t('绑定网卡', 'Bound Network Adapter')}
                                             <InfoTip
                                                 content={t(
-                                                    '直接绑定所选物理网卡出网，绕过系统 TUN 代理并使用绑定的加密 DNS（DoH）解析域名，确保整页与第三方风控出口一致。若该网卡断开或更换，对应环境会自动阻断连接，不会回退到系统 TUN。',
-                                                    'Binds outbound traffic directly to the selected physical adapter, bypassing system TUN proxies with adapter-bound encrypted DNS (DoH) for exit consistency. If the adapter disconnects or changes, traffic fails closed without falling back to system TUN.',
+                                                    '直接绑定所选物理网卡出网，绕过系统 TUN 代理并使用绑定的加密 DNS（DoH）解析域名；自动模式会在启动时锁定当下在线的推荐物理网卡。运行期间若该网卡断开或更换，会自动阻断连接，不会回退到系统 TUN。',
+                                                    'Binds outbound traffic directly to a physical adapter to bypass system TUN proxies with adapter-bound DoH. Auto mode locks the active physical adapter at launch. Disconnects fail closed without falling back to TUN.',
                                                 )}
                                             />
                                         </span>
@@ -448,7 +633,7 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                         }}
                                     >
                                         <Select
-                                            required
+                                            required={!editor.isBuiltin}
                                             style={{ flex: 1 }}
                                             value={editor.interfaceName}
                                             disabled={!!busy}
@@ -459,17 +644,26 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                                 })
                                             }
                                         >
-                                            <option value="">
-                                                {loadingInterfaces
-                                                    ? t(
-                                                          '正在读取本机网卡…',
-                                                          'Detecting network adapters…',
-                                                      )
-                                                    : t(
-                                                          '请选择物理网卡',
-                                                          'Select a physical adapter',
-                                                      )}
-                                            </option>
+                                            {editor.isBuiltin ? (
+                                                <option value="auto">
+                                                    {t(
+                                                        '自动选择推荐物理网卡（推荐）',
+                                                        'Auto-select recommended physical adapter (Recommended)',
+                                                    )}
+                                                </option>
+                                            ) : (
+                                                <option value="">
+                                                    {loadingInterfaces
+                                                        ? t(
+                                                              '正在读取本机网卡…',
+                                                              'Detecting network adapters…',
+                                                          )
+                                                        : t(
+                                                              '请选择物理网卡',
+                                                              'Select a physical adapter',
+                                                          )}
+                                                </option>
+                                            )}
                                             {savedMissingInterface && (
                                                 <option
                                                     value={editor.interfaceName}
@@ -537,8 +731,9 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                     <Button
                                         appearance="transparent"
                                         size="small"
+                                        aria-expanded={advancedOpen}
                                         icon={
-                                            directAdvancedOpen ? (
+                                            advancedOpen ? (
                                                 <ChevronDownRegular />
                                             ) : (
                                                 <ChevronRightRegular />
@@ -546,22 +741,74 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                         }
                                         style={{ paddingLeft: 0 }}
                                         onClick={() =>
-                                            setDirectAdvancedOpen((v) => !v)
+                                            setAdvancedOpen((v) => !v)
                                         }
                                     >
                                         {t('高级选项', 'Advanced Options')}
                                     </Button>
 
-                                    {directAdvancedOpen && (
-                                        <div
-                                            style={{
-                                                display: 'flex',
-                                                flexDirection: 'column',
-                                                gap: '10px',
-                                                marginTop: '8px',
-                                                paddingLeft: '4px',
-                                            }}
-                                        >
+                                    {advancedOpen && (
+                                        <div className={styles.advancedPanel}>
+                                            <Field
+                                                label={
+                                                    <span
+                                                        style={{
+                                                            display:
+                                                                'inline-flex',
+                                                            alignItems:
+                                                                'center',
+                                                            gap: '5px',
+                                                        }}
+                                                    >
+                                                        {t(
+                                                            '出口 IP 协议',
+                                                            'Outbound IP Stack',
+                                                        )}
+                                                        <InfoTip
+                                                            content={t(
+                                                                '直连默认仅使用 IPv4 以防止暴露家庭宽带的公网 IPv6；可按需切换为双栈或仅 IPv6。',
+                                                                'Direct defaults to IPv4-only to avoid exposing a public IPv6 address; switch to dual-stack or IPv6-only if needed.',
+                                                            )}
+                                                        />
+                                                    </span>
+                                                }
+                                            >
+                                                <Select
+                                                    value={editor.ipVersion}
+                                                    disabled={!!busy}
+                                                    onChange={(_, data) => {
+                                                        const nextIp =
+                                                            data.value as ProxyIpVersion;
+                                                        onChange({
+                                                            ...editor,
+                                                            ipVersion: nextIp,
+                                                            preferIpv4:
+                                                                nextIp ===
+                                                                'ipv4',
+                                                        });
+                                                    }}
+                                                >
+                                                    <option value="ipv4">
+                                                        {t(
+                                                            '仅 IPv4（推荐，屏蔽 IPv6 出口）',
+                                                            'IPv4 Only (Recommended, block IPv6)',
+                                                        )}
+                                                    </option>
+                                                    <option value="dual">
+                                                        {t(
+                                                            '双栈（优先 IPv4）',
+                                                            'Dual-stack (Prefer IPv4)',
+                                                        )}
+                                                    </option>
+                                                    <option value="ipv6">
+                                                        {t(
+                                                            '仅 IPv6（屏蔽 IPv4 出口）',
+                                                            'IPv6 Only (Block IPv4)',
+                                                        )}
+                                                    </option>
+                                                </Select>
+                                            </Field>
+
                                             <Field
                                                 label={
                                                     <span
@@ -619,23 +866,6 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                             </Field>
 
                                             <Checkbox
-                                                checked={editor.preferIpv4}
-                                                disabled={!!busy}
-                                                label={t(
-                                                    '仅使用 IPv4（屏蔽 IPv6 出口，防止暴露公网 IPv6）',
-                                                    'IPv4 only (block IPv6 outbound to avoid public IPv6 exposure)',
-                                                )}
-                                                onChange={(_, data) =>
-                                                    onChange({
-                                                        ...editor,
-                                                        preferIpv4: Boolean(
-                                                            data.checked,
-                                                        ),
-                                                    })
-                                                }
-                                            />
-
-                                            <Checkbox
                                                 checked={showVirtualInterfaces}
                                                 disabled={!!busy}
                                                 label={t(
@@ -651,104 +881,29 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                         </div>
                                     )}
                                 </div>
+
+                                {editor.isBuiltin && onAddCustomDirect && (
+                                    <div
+                                        style={{
+                                            paddingTop: '4px',
+                                            borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+                                        }}
+                                    >
+                                        <Button
+                                            appearance="subtle"
+                                            size="small"
+                                            icon={<AddRegular />}
+                                            disabled={!!busy}
+                                            onClick={onAddCustomDirect}
+                                        >
+                                            {t(
+                                                '新增指定网卡直连',
+                                                'Add another adapter-bound direct',
+                                            )}
+                                        </Button>
+                                    </div>
+                                )}
                             </>
-                        )}
-
-                        {editor.mode === 'json' && (
-                            <Field
-                                label={
-                                    <span
-                                        style={{
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '5px',
-                                        }}
-                                    >
-                                        {t('代理配置 (JSON)', 'Proxy Config (JSON)')}
-                                        <InfoTip
-                                            content={t(
-                                                '支持 sing-box 出口对象或配置片段，也支持直接粘贴 Clash、Mihomo 节点 JSON 或 YAML（自动转为 sing-box 配置）；保存前自动校验并加密存储',
-                                                'Accepts a sing-box outbound or snippet, or a Clash and Mihomo proxy in JSON or YAML (auto-converted to sing-box); validated and encrypted locally before saving.',
-                                            )}
-                                        />
-                                    </span>
-                                }
-                                required
-                            >
-                                <Textarea
-                                    required
-                                    rows={14}
-                                    resize="vertical"
-                                    textarea={{
-                                        className: styles.jsonInput,
-                                        spellCheck: false,
-                                    }}
-                                    value={editor.config}
-                                    placeholder={PROXY_JSON_EXAMPLE}
-                                    onChange={(_, data) =>
-                                        onChange(
-                                            applySuggestedName(
-                                                {
-                                                    ...editor,
-                                                    config: data.value,
-                                                },
-                                                data.value,
-                                                'json',
-                                            ),
-                                        )
-                                    }
-                                />
-                            </Field>
-                        )}
-
-                        {editor.mode === 'yaml' && (
-                            <Field
-                                label={
-                                    <span
-                                        style={{
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '5px',
-                                        }}
-                                    >
-                                        {t(
-                                            '代理配置 (Clash YAML)',
-                                            'Proxy Config (Clash YAML)',
-                                        )}
-                                        <InfoTip
-                                            content={t(
-                                                '直接粘贴 Clash 或 Mihomo 节点 YAML（支持块格式、单行 {name: ...} 及单节点 proxies 片段，覆盖 VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、HTTP、HTTPS 与 SOCKS5）；保存前自动转换为 sing-box 配置并校验加密存储',
-                                                'Paste a Clash or Mihomo proxy node in YAML (supports block YAML, single-line {name: ...}, and single-node proxies snippets for VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, HTTP, HTTPS, and SOCKS5); auto-converted to sing-box, validated, and stored encrypted.',
-                                            )}
-                                        />
-                                    </span>
-                                }
-                                required
-                            >
-                                <Textarea
-                                    required
-                                    rows={14}
-                                    resize="vertical"
-                                    textarea={{
-                                        className: styles.jsonInput,
-                                        spellCheck: false,
-                                    }}
-                                    value={editor.config}
-                                    placeholder={PROXY_YAML_EXAMPLE}
-                                    onChange={(_, data) =>
-                                        onChange(
-                                            applySuggestedName(
-                                                {
-                                                    ...editor,
-                                                    config: data.value,
-                                                },
-                                                data.value,
-                                                'yaml',
-                                            ),
-                                        )
-                                    }
-                                />
-                            </Field>
                         )}
 
                         <p className={styles.help}>
@@ -764,42 +919,145 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                         </p>
 
                         {editor.mode !== 'direct' && (
-                            <Field
-                                label={
-                                    <span
+                            <>
+                                <Field
+                                    label={
+                                        <span
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                            }}
+                                        >
+                                            {t(
+                                                '换 IP 链接（可选）',
+                                                'Rotation URL (Optional)',
+                                            )}
+                                            <InfoTip
+                                                content={t(
+                                                    '填写移动或轮换住宅代理供应商提供的换 IP API 链接，可在代理详情一键触发并刷新出口信息',
+                                                    'Optional provider webhook URL for 4G mobile or rotating residential proxies to rotate exit IP on demand.',
+                                                )}
+                                            />
+                                        </span>
+                                    }
+                                >
+                                    <Input
+                                        type="url"
+                                        value={editor.rotationUrl}
+                                        placeholder="https://api.provider.example/rotate?token=..."
+                                        autoComplete="off"
+                                        spellCheck={false}
+                                        onChange={(_, data) =>
+                                            onChange({
+                                                ...editor,
+                                                rotationUrl: data.value,
+                                            })
+                                        }
+                                    />
+                                </Field>
+
+                                <div>
+                                    <div
                                         style={{
-                                            display: 'inline-flex',
+                                            display: 'flex',
                                             alignItems: 'center',
-                                            gap: '5px',
+                                            gap: '8px',
                                         }}
                                     >
-                                        {t(
-                                            '换 IP 链接（可选）',
-                                            'Rotation URL (Optional)',
+                                        <Button
+                                            appearance="transparent"
+                                            size="small"
+                                            aria-expanded={advancedOpen}
+                                            icon={
+                                                advancedOpen ? (
+                                                    <ChevronDownRegular />
+                                                ) : (
+                                                    <ChevronRightRegular />
+                                                )
+                                            }
+                                            style={{ paddingLeft: 0 }}
+                                            onClick={() =>
+                                                setAdvancedOpen((v) => !v)
+                                            }
+                                        >
+                                            {t('高级选项', 'Advanced Options')}
+                                        </Button>
+                                        {editor.ipVersion !== 'dual' && (
+                                            <Badge
+                                                size="small"
+                                                appearance="tint"
+                                                color="informative"
+                                            >
+                                                {formatIpVersionLabel(
+                                                    editor.ipVersion,
+                                                    t,
+                                                )}
+                                            </Badge>
                                         )}
-                                        <InfoTip
-                                            content={t(
-                                                '填写移动或轮换住宅代理供应商提供的换 IP API 链接，可在代理详情一键触发并刷新出口信息',
-                                                'Optional provider webhook URL for 4G mobile or rotating residential proxies to rotate exit IP on demand.',
-                                            )}
-                                        />
-                                    </span>
-                                }
-                            >
-                                <Input
-                                    type="url"
-                                    value={editor.rotationUrl}
-                                    placeholder="https://api.provider.example/rotate?token=..."
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                    onChange={(_, data) =>
-                                        onChange({
-                                            ...editor,
-                                            rotationUrl: data.value,
-                                        })
-                                    }
-                                />
-                            </Field>
+                                    </div>
+
+                                    {advancedOpen && (
+                                        <div className={styles.advancedPanel}>
+                                            <Field
+                                                label={
+                                                    <span
+                                                        style={{
+                                                            display:
+                                                                'inline-flex',
+                                                            alignItems:
+                                                                'center',
+                                                            gap: '5px',
+                                                        }}
+                                                    >
+                                                        {t(
+                                                            '出口 IP 协议',
+                                                            'Outbound IP Stack',
+                                                        )}
+                                                        <InfoTip
+                                                            content={t(
+                                                                '默认「双栈」将域名直接交给代理节点解析，兼容节点自带分流；选择「仅 IPv4」或「仅 IPv6」时，会通过代理隧道内的加密 DoH 解析对应协议记录并阻断另一协议（无本地 DNS 泄露）。',
+                                                                'Default Dual-stack forwards hostnames directly to the proxy server. IPv4 Only or IPv6 Only resolves via encrypted DoH inside the proxy tunnel (no local DNS leak) and blocks the other IP family.',
+                                                            )}
+                                                        />
+                                                    </span>
+                                                }
+                                            >
+                                                <Select
+                                                    value={editor.ipVersion}
+                                                    disabled={!!busy}
+                                                    onChange={(_, data) =>
+                                                        onChange({
+                                                            ...editor,
+                                                            ipVersion:
+                                                                data.value as ProxyIpVersion,
+                                                        })
+                                                    }
+                                                >
+                                                    <option value="dual">
+                                                        {t(
+                                                            '双栈（默认，跟随节点）',
+                                                            'Dual-stack (Default)',
+                                                        )}
+                                                    </option>
+                                                    <option value="ipv4">
+                                                        {t(
+                                                            '仅 IPv4（屏蔽 IPv6 出口）',
+                                                            'IPv4 Only (Block IPv6)',
+                                                        )}
+                                                    </option>
+                                                    <option value="ipv6">
+                                                        {t(
+                                                            '仅 IPv6（屏蔽 IPv4 出口）',
+                                                            'IPv6 Only (Block IPv4)',
+                                                        )}
+                                                    </option>
+                                                </Select>
+                                            </Field>
+                                        </div>
+                                    )}
+                                </div>
+                            </>
                         )}
                     </form>
                 )}
@@ -813,7 +1071,11 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                             : t('保存前自动校验配置', 'Auto-validated before saving')}
                     </span>
                     <div style={{ display: 'flex', gap: '8px' }}>
-                        <Button appearance="secondary" disabled={!!busy} onClick={onClose}>
+                        <Button
+                            appearance="secondary"
+                            disabled={!!busy}
+                            onClick={onClose}
+                        >
                             {t('取消', 'Cancel')}
                         </Button>
                         <Button

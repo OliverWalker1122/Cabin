@@ -147,10 +147,15 @@ export function useProxiesController({
             : byStatus.filter((proxy) =>
                   [
                       proxy.name,
+                      proxy.isBuiltin ? '本机直连' : '',
+                      proxy.isBuiltin ? 'Direct (Bypass TUN)' : '',
                       proxy.protocol,
                       proxy.host,
+                      proxy.interfaceName,
+                      proxy.activeInterfaceName,
                       proxy.localAddress,
                       proxy.exitInfo?.ip,
+                      proxy.exitInfo?.ipv6,
                       proxy.exitInfo?.country,
                       proxy.exitInfo?.city,
                   ]
@@ -159,6 +164,9 @@ export function useProxiesController({
               );
         if (sortBy === 'original') return matched;
         return [...matched].sort((a, b) => {
+            if (Boolean(a.isBuiltin) !== Boolean(b.isBuiltin)) {
+                return a.isBuiltin ? -1 : 1;
+            }
             if (sortBy === 'status') {
                 const order = { running: 0, error: 1, stopped: 2 };
                 const difference = order[a.status] - order[b.status];
@@ -370,11 +378,26 @@ export function useProxiesController({
         setBusy(`edit:${proxy.id}`);
         try {
             const details = await proxyApi.getEditor(proxy.id);
+            const isBuiltin = Boolean(proxy.isBuiltin || details.isBuiltin);
+            const resolvedIpVersion =
+                details.ipVersion ||
+                proxy.ipVersion ||
+                (details.mode === 'direct'
+                    ? details.preferIpv4 === false
+                        ? 'dual'
+                        : 'ipv4'
+                    : 'dual');
             setEditor({
                 ...createEmptyProxyEditor(),
                 id: proxy.id,
+                isBuiltin,
                 name: proxy.name,
-                mode: details.mode,
+                mode:
+                    details.mode === 'direct'
+                        ? 'direct'
+                        : details.mode === 'json'
+                          ? 'paste'
+                          : 'simple',
                 protocol:
                     proxy.protocol === 'https' || proxy.protocol === 'socks5'
                         ? proxy.protocol
@@ -386,10 +409,12 @@ export function useProxiesController({
                 config: details.config || '',
                 rotationUrl: details.rotationUrl || '',
                 interfaceName:
-                    details.interfaceName || proxy.interfaceName || '',
+                    details.interfaceName ||
+                    proxy.interfaceName ||
+                    (isBuiltin ? 'auto' : ''),
                 dnsPreset: details.dnsPreset || proxy.dnsPreset || 'alidns',
-                preferIpv4:
-                    details.preferIpv4 ?? proxy.preferIpv4 ?? true,
+                ipVersion: resolvedIpVersion,
+                preferIpv4: resolvedIpVersion === 'ipv4',
             });
             if (details.mode === 'direct') {
                 void refreshNetworkInterfaces(false);
@@ -401,24 +426,46 @@ export function useProxiesController({
         }
     };
 
+    const openNewDirectEditor = () => {
+        if (busy) return;
+        modeDrafts.current = {};
+        setFormError('');
+        setEditor({
+            ...createEmptyProxyEditor(),
+            mode: 'direct',
+            isBuiltin: false,
+            interfaceName: '',
+            dnsPreset: 'alidns',
+            ipVersion: 'ipv4',
+            preferIpv4: true,
+        });
+        void refreshNetworkInterfaces(true);
+    };
+
+    const transferPasteToBatch = (text: string) => {
+        closeEditor();
+        setBatchResult(null);
+        setBatchText(text);
+        setBatchImportOpen(true);
+    };
+
     const switchEditorMode = async (mode: ProxyEditorState['mode']) => {
-        if (!editor || busy || editor.mode === mode) return;
+        if (!editor || busy || editor.mode === mode || editor.mode === 'direct')
+            return;
+        if (mode === 'direct') return;
         setFormError('');
         modeDrafts.current[editor.mode] = editor;
         const cached = modeDrafts.current[mode];
         const next: ProxyEditorState = {
             ...(cached || createEmptyProxyEditor()),
             id: editor.id,
+            isBuiltin: editor.isBuiltin,
             name: editor.name,
             rotationUrl: editor.rotationUrl,
+            ipVersion: editor.ipVersion,
             mode,
         };
-        if (mode === 'direct') {
-            setEditor(next);
-            void refreshNetworkInterfaces(!next.interfaceName);
-            return;
-        }
-        if (cached || mode !== 'json' || !editor.id) {
+        if (cached || mode !== 'paste' || !editor.id) {
             setEditor(next);
             return;
         }
@@ -428,6 +475,7 @@ export function useProxiesController({
             setEditor({
                 ...next,
                 config: details.config || '',
+                ipVersion: details.ipVersion || editor.ipVersion,
                 rotationUrl: details.rotationUrl || editor.rotationUrl,
             });
         } catch (error) {
@@ -448,20 +496,30 @@ export function useProxiesController({
             id: editor.id,
             name: editor.name.trim(),
             rotationUrl: editor.rotationUrl.trim(),
+            ipVersion: editor.ipVersion,
         };
         if (editor.mode === 'direct') {
             input = {
                 id: editor.id,
-                name: editor.name.trim(),
+                name: editor.isBuiltin
+                    ? isEn
+                        ? 'Direct (Bypass TUN)'
+                        : '本机直连'
+                    : editor.name.trim(),
                 mode: 'direct',
-                interfaceName: editor.interfaceName.trim(),
+                interfaceName:
+                    editor.interfaceName.trim() ||
+                    (editor.isBuiltin ? 'auto' : ''),
                 dnsPreset: editor.dnsPreset,
-                preferIpv4: editor.preferIpv4,
+                ipVersion: editor.ipVersion,
+                preferIpv4: editor.ipVersion === 'ipv4',
             };
-        } else if (editor.mode === 'line') {
-            input = { ...identity, mode: 'line', line: editor.line.trim() };
-        } else if (editor.mode === 'json' || editor.mode === 'yaml') {
-            input = { ...identity, mode: editor.mode, config: editor.config };
+        } else if (editor.mode === 'paste') {
+            input = {
+                ...identity,
+                mode: 'paste',
+                config: editor.config,
+            };
         } else {
             input = {
                 ...identity,
@@ -601,8 +659,10 @@ export function useProxiesController({
     };
 
     const activeSelectedProxyIds = useMemo(() => {
-        const existing = new Set(proxies.map((p) => p.id));
-        return Array.from(selectedProxyIds).filter((id) => existing.has(id));
+        const selectable = new Set(
+            proxies.filter((p) => !p.isBuiltin).map((p) => p.id),
+        );
+        return Array.from(selectedProxyIds).filter((id) => selectable.has(id));
     }, [selectedProxyIds, proxies]);
 
     const toggleSelectProxyId = (id: string) => {
@@ -615,7 +675,9 @@ export function useProxiesController({
     };
 
     const toggleSelectAllFilteredProxies = () => {
-        const filteredIds = filtered.map((p) => p.id);
+        const filteredIds = filtered
+            .filter((p) => !p.isBuiltin)
+            .map((p) => p.id);
         const allChecked =
             filteredIds.length > 0 &&
             filteredIds.every((id) => selectedProxyIds.has(id));
@@ -703,6 +765,8 @@ export function useProxiesController({
         refreshNetworkInterfaces,
         formError,
         openEditor,
+        openNewDirectEditor,
+        transferPasteToBatch,
         switchEditorMode,
         saveProxy,
         configProxyId,

@@ -14,9 +14,12 @@ import {
 } from '../repositories/proxyRepository.js';
 import { validateProxyRotationUrl } from '../domain/proxyRotationPolicy.js';
 import {
+    AUTO_DIRECT_INTERFACE,
+    BUILTIN_DIRECT_PROXY_ID,
     parseProxyLine,
     simpleProxyToConfig,
     normalizeDirectProxySpec,
+    normalizeProxyIpVersion,
     directProxyToConfig,
     normalizeProxyConfig,
     buildSingboxConfig,
@@ -53,6 +56,7 @@ const SAFE_START_ERROR_PATTERNS = [
     /^无法启动 sing-box 核心/,
     /^所选直连网卡/,
     /^绑定的直连网卡/,
+    /^未检测到可用的在线物理网卡/,
 ];
 
 export function resolveSafeStartError(error) {
@@ -211,14 +215,76 @@ export class ProxyService {
         }
     }
 
+    isBuiltinDirect(id) {
+        return id === BUILTIN_DIRECT_PROXY_ID;
+    }
+
+    builtinDirectName() {
+        return this.getLocale?.() === 'en-US'
+            ? 'Direct (Bypass TUN)'
+            : '本机直连';
+    }
+
+    builtinDirectRecord() {
+        return {
+            id: BUILTIN_DIRECT_PROXY_ID,
+            name: this.builtinDirectName(),
+            isBuiltin: true,
+        };
+    }
+
     find(id) {
+        if (this.isBuiltinDirect(id)) {
+            return this.builtinDirectRecord();
+        }
         return this.repository.find(id);
     }
 
     summary(record) {
         const runtime = this.runtimes.get(record.id);
+        if (this.isBuiltinDirect(record.id)) {
+            const directSpec = this.repository.getBuiltinDirectSpec();
+            const activeIface = runtime?.resolvedInterfaceName || '';
+            const displayHost =
+                activeIface ||
+                (directSpec.interfaceName === AUTO_DIRECT_INTERFACE
+                    ? ''
+                    : directSpec.interfaceName);
+            return {
+                id: BUILTIN_DIRECT_PROXY_ID,
+                name: this.builtinDirectName(),
+                isBuiltin: true,
+                mode: 'direct',
+                protocol: 'direct',
+                host: displayHost,
+                port: 0,
+                username: '',
+                hasPassword: false,
+                interfaceName: directSpec.interfaceName,
+                ...(activeIface ? { activeInterfaceName: activeIface } : {}),
+                dnsPreset: directSpec.dnsPreset,
+                ipVersion: directSpec.ipVersion,
+                preferIpv4: directSpec.ipVersion === 'ipv4',
+                status: runtime?.handle
+                    ? 'running'
+                    : runtime?.lastError
+                      ? 'error'
+                      : 'stopped',
+                localAddress: runtime?.handle ? runtime.localAddress : undefined,
+                lastError: runtime?.lastError,
+                hasRotationUrl: false,
+                exitInfo: { ...(runtime?.exitInfo || { status: 'idle' }) },
+            };
+        }
         const { meta, credentialError } =
             this.repository.resolveSummaryMetadata(record);
+        const resolvedIpVersion =
+            meta?.ipVersion ||
+            (meta?.mode === 'direct'
+                ? meta?.preferIpv4 === false
+                    ? 'dual'
+                    : 'ipv4'
+                : 'dual');
         return {
             id: record.id,
             name: record.name,
@@ -230,6 +296,7 @@ export class ProxyService {
             hasPassword: Boolean(meta?.hasPassword),
             ...(meta?.interfaceName ? { interfaceName: meta.interfaceName } : {}),
             ...(meta?.dnsPreset ? { dnsPreset: meta.dnsPreset } : {}),
+            ipVersion: resolvedIpVersion,
             ...(typeof meta?.preferIpv4 === 'boolean'
                 ? { preferIpv4: meta.preferIpv4 }
                 : {}),
@@ -250,7 +317,12 @@ export class ProxyService {
     }
 
     list() {
-        return this.repository.getRecords().map((record) => this.summary(record));
+        return [
+            this.summary(this.builtinDirectRecord()),
+            ...this.repository
+                .getRecords()
+                .map((record) => this.summary(record)),
+        ];
     }
 
     async listNetworkInterfaces() {
@@ -265,39 +337,93 @@ export class ProxyService {
     }
 
     getEditor(id, asJson = false) {
+        if (this.isBuiltinDirect(id)) {
+            const direct = this.repository.getBuiltinDirectSpec();
+            return {
+                mode: 'direct',
+                isBuiltin: true,
+                interfaceName: direct.interfaceName,
+                dnsPreset: direct.dnsPreset,
+                ipVersion: direct.ipVersion,
+                preferIpv4: direct.ipVersion === 'ipv4',
+                rotationUrl: '',
+            };
+        }
         const data = this.repository.decodePayload(this.find(id));
         const rotationUrl = data.rotationUrl || '';
         if (data.mode === 'direct' && !asJson) {
+            const ipVersion = normalizeProxyIpVersion(
+                data.direct?.ipVersion,
+                data.direct?.preferIpv4 === false ? 'dual' : 'ipv4',
+            );
             return {
                 mode: 'direct',
                 interfaceName: data.direct?.interfaceName || '',
                 dnsPreset: data.direct?.dnsPreset || 'alidns',
-                preferIpv4: data.direct?.preferIpv4 !== false,
+                ipVersion,
+                preferIpv4: ipVersion === 'ipv4',
                 rotationUrl,
             };
         }
+        const ipVersion = normalizeProxyIpVersion(data.ipVersion, 'dual');
         return data.mode === 'json' || asJson
             ? {
                   mode: 'json',
                   config: JSON.stringify(data.config, null, 2),
+                  ipVersion,
                   rotationUrl,
               }
-            : { mode: 'simple', rotationUrl };
+            : { mode: 'simple', ipVersion, rotationUrl };
     }
 
     getConfig(id, reveal = false) {
         const record = this.find(id);
         const runtime = this.runtimes.get(id);
+        if (this.isBuiltinDirect(id)) {
+            const directSpec = this.repository.getBuiltinDirectSpec();
+            const previewInterface =
+                runtime?.resolvedInterfaceName ||
+                (directSpec.interfaceName === AUTO_DIRECT_INTERFACE
+                    ? 'auto-physical-interface'
+                    : directSpec.interfaceName);
+            const config =
+                runtime?.handle && runtime.config
+                    ? runtime.config
+                    : buildSingboxConfig(
+                          directProxyToConfig({
+                              ...directSpec,
+                              interfaceName: previewInterface,
+                          }),
+                          runtime?.port || 0,
+                          { allowDirect: true },
+                      );
+            return {
+                json: JSON.stringify(
+                    reveal ? config : redactConfig(config),
+                    null,
+                    2,
+                ),
+                redacted: !reveal,
+                running: Boolean(runtime?.handle),
+                sourcePath: this.repository.sourcePath,
+                coreVersion: this.core.getInfo().version,
+            };
+        }
         const decoded = this.repository.decodePayload(record);
         const effectiveSpec =
             decoded.mode === 'direct' && decoded.direct
                 ? directProxyToConfig(decoded.direct)
                 : decoded.config;
+        const ipVersion =
+            decoded.mode === 'direct'
+                ? undefined
+                : normalizeProxyIpVersion(decoded.ipVersion, 'dual');
         const config =
             runtime?.handle && runtime.config
                 ? runtime.config
                 : buildSingboxConfig(effectiveSpec, runtime?.port || 0, {
                       allowDirect: decoded.mode === 'direct',
+                      ipVersion,
                   });
         return {
             json: JSON.stringify(
@@ -326,18 +452,116 @@ export class ProxyService {
         }
     }
 
+    parseUnifiedPasteInput(rawConfig) {
+        const text = typeof rawConfig === 'string' ? rawConfig.trim() : '';
+        if (!text) {
+            throw new Error(
+                '请粘贴代理链接、Clash YAML 或 sing-box JSON 配置',
+            );
+        }
+        const isSingleLine = !text.includes('\n') && !text.includes('\r');
+        if (isSingleLine) {
+            if (isAdvancedProxyUri(text)) {
+                const parsed = parseProxyUriToOutbound(text);
+                return {
+                    mode: 'json',
+                    config: normalizeProxyConfig(parsed.config),
+                };
+            }
+            if (
+                isSingleLineClashFlow(text) ||
+                text.startsWith('{') ||
+                text.startsWith('[')
+            ) {
+                return {
+                    mode: 'json',
+                    config: normalizeProxyConfig(text),
+                };
+            }
+            try {
+                const simple = parseProxyLine(text);
+                return {
+                    mode: 'simple',
+                    simple,
+                    config: simpleProxyToConfig(simple),
+                };
+            } catch (lineError) {
+                try {
+                    return {
+                        mode: 'json',
+                        config: normalizeProxyConfig(text),
+                    };
+                } catch {
+                    throw lineError;
+                }
+            }
+        }
+        return {
+            mode: 'json',
+            config: normalizeProxyConfig(text),
+        };
+    }
+
     async save(input) {
         if (this.closed) throw new Error('代理服务正在退出');
         if (!input || typeof input !== 'object' || Array.isArray(input))
             throw new Error('代理配置无效');
+
+        if (this.isBuiltinDirect(input.id)) {
+            this.assertStopped(BUILTIN_DIRECT_PROXY_ID);
+            const direct = normalizeDirectProxySpec(
+                {
+                    interfaceName: input.interfaceName,
+                    dnsPreset: input.dnsPreset,
+                    ipVersion: input.ipVersion,
+                    preferIpv4: input.preferIpv4,
+                },
+                { allowAutoInterface: true },
+            );
+            const previewInterface =
+                direct.interfaceName === AUTO_DIRECT_INTERFACE
+                    ? 'auto-physical-interface'
+                    : direct.interfaceName;
+            await this.core.check(
+                buildSingboxConfig(
+                    directProxyToConfig({
+                        ...direct,
+                        interfaceName: previewInterface,
+                    }),
+                    0,
+                    { allowDirect: true },
+                ),
+            );
+            if (this.closed) throw new Error('代理服务正在退出');
+            this.assertStopped(BUILTIN_DIRECT_PROXY_ID);
+            this.repository.saveBuiltinDirectSpec(direct);
+            this.runtimes.delete(BUILTIN_DIRECT_PROXY_ID);
+            this.addLog(
+                BUILTIN_DIRECT_PROXY_ID,
+                'info',
+                '本机直连配置校验通过并已保存',
+            );
+            this.notifyChange('state', BUILTIN_DIRECT_PROXY_ID);
+            return this.summary(this.builtinDirectRecord());
+        }
+
         const previous = input.id ? this.find(input.id) : undefined;
         if (previous) this.assertStopped(previous.id);
         const name = validateName(input.name);
+        let previousDecoded;
+        if (previous) {
+            try {
+                previousDecoded = this.repository.decodePayload(previous);
+            } catch {
+                previousDecoded = undefined;
+            }
+        }
         let data;
         if (input.mode === 'direct') {
             const direct = normalizeDirectProxySpec({
                 interfaceName: input.interfaceName,
                 dnsPreset: input.dnsPreset,
+                ipVersion: input.ipVersion,
                 preferIpv4: input.preferIpv4,
             });
             data = {
@@ -345,6 +569,8 @@ export class ProxyService {
                 direct,
                 config: directProxyToConfig(direct),
             };
+        } else if (input.mode === 'paste') {
+            data = this.parseUnifiedPasteInput(input.config);
         } else if (input.mode === 'json' || input.mode === 'yaml') {
             data = { mode: 'json', config: normalizeProxyConfig(input.config) };
         } else if (input.mode === 'line' && isAdvancedProxyUri(input.line)) {
@@ -367,7 +593,7 @@ export class ProxyService {
                     throw new Error('代理输入方式无效');
                 const oldSimple =
                     input.password === undefined && previous
-                        ? this.repository.decodePayload(previous).simple
+                        ? previousDecoded?.simple
                         : undefined;
                 simple = {
                     protocol: input.protocol,
@@ -385,15 +611,20 @@ export class ProxyService {
         }
         if (!this.repository.encryptionAvailable())
             throw new Error('系统安全存储不可用，无法保存代理配置');
-        let previousRotationUrl = '';
-        if (input.rotationUrl === undefined && previous) {
-            try {
-                previousRotationUrl =
-                    this.repository.decodePayload(previous).rotationUrl || '';
-            } catch {
-                previousRotationUrl = '';
+        if (data.mode !== 'direct') {
+            const ipVersion = normalizeProxyIpVersion(
+                input.ipVersion !== undefined
+                    ? input.ipVersion
+                    : previousDecoded?.ipVersion,
+                'dual',
+            );
+            if (ipVersion !== 'dual') {
+                data.ipVersion = ipVersion;
+            } else {
+                delete data.ipVersion;
             }
         }
+        const previousRotationUrl = previousDecoded?.rotationUrl || '';
         const rotationUrl =
             data.mode === 'direct'
                 ? ''
@@ -408,6 +639,10 @@ export class ProxyService {
         await this.core.check(
             buildSingboxConfig(data.config, 0, {
                 allowDirect: data.mode === 'direct',
+                ipVersion:
+                    data.mode === 'direct'
+                        ? undefined
+                        : normalizeProxyIpVersion(data.ipVersion, 'dual'),
             }),
         );
         if (this.closed) throw new Error('代理服务正在退出');
@@ -585,6 +820,9 @@ export class ProxyService {
     }
 
     async remove(id) {
+        if (this.isBuiltinDirect(id)) {
+            throw new Error('内置本机直连不可删除');
+        }
         this.find(id);
         this.assertStopped(id);
         this.repository.removeRecord(id);
@@ -616,7 +854,9 @@ export class ProxyService {
             (persistAudit || level === 'error' || level === 'warn')
         ) {
             try {
-                const record = this.repository?.findById?.(proxyId) || null;
+                const record = this.isBuiltinDirect(proxyId)
+                    ? this.builtinDirectRecord()
+                    : this.repository?.findById?.(proxyId) || null;
                 this.onAuditEvent({
                     time,
                     level: level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'info',
@@ -647,6 +887,9 @@ export class ProxyService {
 
     async rotateProxyIp(id) {
         if (this.closed) throw new Error('代理服务正在退出');
+        if (this.isBuiltinDirect(id)) {
+            throw new Error('此代理尚未配置换 IP 链接');
+        }
         const record = this.find(id);
         const data = this.repository.decodePayload(record);
         const rotationUrl = data.rotationUrl
@@ -671,11 +914,21 @@ export class ProxyService {
     }
 
     exportDecryptedProxiesForBackup() {
-        return this.repository.getRecords().map((record) => ({
+        const list = this.repository.getRecords().map((record) => ({
             id: record.id,
             name: record.name,
             data: this.repository.decodePayload(record),
         }));
+        const customBuiltin = this.repository.store.get('builtinDirect', null);
+        if (customBuiltin && typeof customBuiltin === 'object') {
+            const direct = this.repository.getBuiltinDirectSpec();
+            list.push({
+                id: BUILTIN_DIRECT_PROXY_ID,
+                name: this.builtinDirectName(),
+                data: { mode: 'direct', direct },
+            });
+        }
+        return list;
     }
 
     importProxiesFromBackup(items) {
@@ -691,12 +944,21 @@ export class ProxyService {
         const newRecords = [];
         const newMetaEntries = [];
         let skippedCount = 0;
+        let builtinRestored = false;
 
         for (const item of items) {
             const id =
                 typeof item?.id === 'string' && item.id.trim()
                     ? item.id.trim()
                     : randomUUID();
+            if (this.isBuiltinDirect(id)) {
+                const rawDirect = item?.data?.direct;
+                if (rawDirect && typeof rawDirect === 'object') {
+                    this.repository.saveBuiltinDirectSpec(rawDirect);
+                    builtinRestored = true;
+                }
+                continue;
+            }
             if (existingIds.has(id)) {
                 skippedCount += 1;
                 continue;
@@ -717,6 +979,10 @@ export class ProxyService {
                 };
             } else {
                 const config = normalizeProxyConfig(rawData.config);
+                const ipVersion = normalizeProxyIpVersion(
+                    rawData.ipVersion,
+                    'dual',
+                );
                 normalizedData = {
                     mode:
                         rawData.mode === 'simple' && rawData.simple
@@ -724,6 +990,7 @@ export class ProxyService {
                             : 'json',
                     ...(rawData.simple ? { simple: rawData.simple } : {}),
                     config,
+                    ...(ipVersion !== 'dual' ? { ipVersion } : {}),
                     ...(rawData.rotationUrl
                         ? {
                               rotationUrl: validateProxyRotationUrl(
@@ -752,6 +1019,8 @@ export class ProxyService {
         if (newRecords.length > 0) {
             this.repository.appendBatch(newRecords, newMetaEntries);
             this.notifyChange('state');
+        } else if (builtinRestored) {
+            this.notifyChange('state', BUILTIN_DIRECT_PROXY_ID);
         }
         return { restoredCount: newRecords.length, skippedCount };
     }
@@ -791,9 +1060,16 @@ export class ProxyService {
             Boolean(runtime.handle) &&
             !runtime.stopping &&
             !this.closed;
-        const probeOptions = this.getLocale
-            ? { signal: controller.signal, locale: this.getLocale() }
-            : { signal: controller.signal };
+        const record = this.find(id);
+        const ipVersion = this.isBuiltinDirect(id)
+            ? this.repository.getBuiltinDirectSpec().ipVersion
+            : this.repository.resolveSummaryMetadata(record).meta?.ipVersion ||
+              'dual';
+        const probeOptions = {
+            signal: controller.signal,
+            ...(this.getLocale ? { locale: this.getLocale() } : {}),
+            ipVersion,
+        };
         const pending = Promise.resolve()
             .then(() => {
                 if (!isCurrent()) return null;
@@ -1042,32 +1318,75 @@ export class ProxyService {
     async start(record, runtime) {
         let exited = false;
         try {
-            const decoded = this.repository.decodePayload(record);
-            const isDirect = decoded.mode === 'direct';
-            const boundInterface = isDirect
-                ? decoded.direct?.interfaceName ||
-                  decoded.config?.outbounds?.[0]?.bind_interface ||
-                  ''
-                : '';
+            const isBuiltin = this.isBuiltinDirect(record.id);
+            let isDirect = false;
+            let boundInterface = '';
+            let effectiveSpec;
+            let ipVersion;
 
-            if (isDirect) {
-                if (
-                    !boundInterface ||
-                    !this.isInterfaceAvailable(boundInterface)
-                ) {
-                    throw new Error(
-                        `所选直连网卡「${boundInterface || '未知'}」当前不可用或已断开，已阻断启动以防止回退到系统 TUN`,
-                    );
+            if (isBuiltin) {
+                isDirect = true;
+                const directSpec = this.repository.getBuiltinDirectSpec();
+                if (directSpec.interfaceName === AUTO_DIRECT_INTERFACE) {
+                    const interfaces = await this.listNetworkInterfacesImpl();
+                    const chosen =
+                        (Array.isArray(interfaces) ? interfaces : []).find(
+                            (item) => item?.recommended,
+                        ) ||
+                        (Array.isArray(interfaces) ? interfaces : []).find(
+                            (item) => item?.isPhysical && item?.isUp,
+                        );
+                    if (!chosen?.name) {
+                        throw new Error(
+                            '未检测到可用的在线物理网卡，已阻断直连启动以防止回退到系统 TUN',
+                        );
+                    }
+                    boundInterface = chosen.name;
+                } else {
+                    boundInterface = directSpec.interfaceName;
+                    if (!this.isInterfaceAvailable(boundInterface)) {
+                        throw new Error(
+                            `所选直连网卡「${boundInterface}」当前不可用或已断开，已阻断启动以防止回退到系统 TUN`,
+                        );
+                    }
                 }
+                runtime.resolvedInterfaceName = boundInterface;
+                effectiveSpec = directProxyToConfig({
+                    ...directSpec,
+                    interfaceName: boundInterface,
+                });
+            } else {
+                const decoded = this.repository.decodePayload(record);
+                isDirect = decoded.mode === 'direct';
+                boundInterface = isDirect
+                    ? decoded.direct?.interfaceName ||
+                      decoded.config?.outbounds?.[0]?.bind_interface ||
+                      ''
+                    : '';
+
+                if (isDirect) {
+                    if (
+                        !boundInterface ||
+                        !this.isInterfaceAvailable(boundInterface)
+                    ) {
+                        throw new Error(
+                            `所选直连网卡「${boundInterface || '未知'}」当前不可用或已断开，已阻断启动以防止回退到系统 TUN`,
+                        );
+                    }
+                }
+                effectiveSpec =
+                    isDirect && decoded.direct
+                        ? directProxyToConfig(decoded.direct)
+                        : decoded.config;
+                ipVersion = isDirect
+                    ? undefined
+                    : normalizeProxyIpVersion(decoded.ipVersion, 'dual');
             }
 
             runtime.port = await reserveEphemeralLoopbackPort();
-            const effectiveSpec =
-                isDirect && decoded.direct
-                    ? directProxyToConfig(decoded.direct)
-                    : decoded.config;
             runtime.config = buildSingboxConfig(effectiveSpec, runtime.port, {
                 allowDirect: isDirect,
+                ipVersion,
             });
             runtime.disconnectReason = null;
             await this.core.check(runtime.config);
@@ -1091,6 +1410,7 @@ export class ProxyService {
                     this.cancelExitProbe(runtime);
                     runtime.handle = null;
                     runtime.localAddress = undefined;
+                    runtime.resolvedInterfaceName = undefined;
                     runtime.config = null;
                     runtime.startedAt = 0;
                     runtime.lastActiveAt = 0;
@@ -1151,6 +1471,7 @@ export class ProxyService {
             return runtime.localAddress;
         } catch (error) {
             this.clearInterfaceWatcher(runtime);
+            runtime.resolvedInterfaceName = undefined;
             runtime.config = null;
             runtime.lastError = resolveSafeStartError(error);
             this.addLog(record.id, 'error', runtime.lastError);
@@ -1184,6 +1505,7 @@ export class ProxyService {
                 await runtime.handle.stop();
                 runtime.handle = null;
                 runtime.localAddress = undefined;
+                runtime.resolvedInterfaceName = undefined;
                 runtime.config = null;
                 runtime.startedAt = 0;
                 runtime.lastActiveAt = 0;
@@ -1202,9 +1524,13 @@ export class ProxyService {
 
     async closeAll() {
         this.closed = true;
-        await Promise.all(
-            this.repository.getRecords().map((record) => this.stop(record.id)),
-        );
+        const ids = [
+            ...(this.runtimes.has(BUILTIN_DIRECT_PROXY_ID)
+                ? [BUILTIN_DIRECT_PROXY_ID]
+                : []),
+            ...this.repository.getRecords().map((record) => record.id),
+        ];
+        await Promise.all(ids.map((id) => this.stop(id)));
         this.repository.clearCache();
     }
 }

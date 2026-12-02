@@ -66,7 +66,7 @@ interface LogTargetInput {
     scope: string;
     selectedEnvironment: { proxyId?: string } | null;
     selectedProxyId: string | null;
-    proxies: { id: string; name: string }[];
+    proxies: { id: string; name: string; isBuiltin?: boolean }[];
     locale?: 'zh-CN' | 'en-US';
 }
 
@@ -94,12 +94,17 @@ export function resolveLogTarget(input: LogTargetInput): LogTarget {
         : scope;
     const proxy = proxies.find((item) => item.id === proxyId);
     if (proxy) {
+        const displayName = proxy.isBuiltin
+            ? isEn
+                ? 'Direct (Bypass TUN)'
+                : '本机直连'
+            : proxy.name;
         return {
             kind: 'proxy',
             proxyId: proxy.id,
             label: isEn
-                ? `${following ? 'Follow Selected' : 'Pinned'}: ${proxy.name}`
-                : `${following ? '跟随所选' : '固定'}：${proxy.name}`,
+                ? `${following ? 'Follow Selected' : 'Pinned'}: ${displayName}`
+                : `${following ? '跟随所选' : '固定'}：${displayName}`,
         };
     }
 

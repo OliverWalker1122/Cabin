@@ -1,7 +1,19 @@
 import path from 'node:path';
-import { simpleProxyToConfig } from '../domain/singboxConfig.js';
+import {
+    AUTO_DIRECT_INTERFACE,
+    normalizeDirectProxySpec,
+    normalizeProxyIpVersion,
+    simpleProxyToConfig,
+} from '../domain/singboxConfig.js';
 import { buildProxyEndpointKey } from '../domain/proxyBatch.js';
 import { buildOutboundEndpointKey } from '../domain/proxyUriParser.js';
+
+export const DEFAULT_BUILTIN_DIRECT_SPEC = Object.freeze({
+    interfaceName: AUTO_DIRECT_INTERFACE,
+    dnsPreset: 'alidns',
+    ipVersion: 'ipv4',
+    preferIpv4: true,
+});
 
 export function buildRecordCacheToken(record) {
     if (record.payload) return `v2:${record.payload}`;
@@ -13,6 +25,10 @@ export function extractSummaryMetadata(data) {
         const main = (data?.config?.outbounds || [])[0];
         const interfaceName =
             data?.direct?.interfaceName || main?.bind_interface || '';
+        const ipVersion = normalizeProxyIpVersion(
+            data?.direct?.ipVersion,
+            data?.direct?.preferIpv4 === false ? 'dual' : 'ipv4',
+        );
         return {
             mode: 'direct',
             protocol: 'direct',
@@ -22,7 +38,8 @@ export function extractSummaryMetadata(data) {
             hasPassword: false,
             interfaceName,
             dnsPreset: data?.direct?.dnsPreset || 'alidns',
-            preferIpv4: data?.direct?.preferIpv4 !== false,
+            ipVersion,
+            preferIpv4: ipVersion === 'ipv4',
             endpointKey: interfaceName ? `direct:${interfaceName}` : '',
             hasRotationUrl: false,
         };
@@ -40,6 +57,7 @@ export function extractSummaryMetadata(data) {
         port: simple?.port || main?.server_port || 0,
         username: simple?.username || '',
         hasPassword: data?.mode === 'json' ? true : Boolean(simple?.password),
+        ipVersion: normalizeProxyIpVersion(data?.ipVersion, 'dual'),
         endpointKey: simple
             ? buildProxyEndpointKey(simple)
             : buildOutboundEndpointKey(main),
@@ -197,5 +215,31 @@ export class ProxyRepository {
 
     clearCache() {
         this.summaryCache.clear();
+    }
+
+    getBuiltinDirectSpec() {
+        const saved = this.store.get('builtinDirect', null);
+        if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+            return { ...DEFAULT_BUILTIN_DIRECT_SPEC };
+        }
+        try {
+            return normalizeDirectProxySpec(saved, {
+                allowAutoInterface: true,
+            });
+        } catch {
+            return { ...DEFAULT_BUILTIN_DIRECT_SPEC };
+        }
+    }
+
+    saveBuiltinDirectSpec(spec) {
+        const normalized = normalizeDirectProxySpec(spec, {
+            allowAutoInterface: true,
+        });
+        try {
+            this.store.set('builtinDirect', normalized);
+            return normalized;
+        } catch {
+            throw new Error('本机直连配置保存失败');
+        }
     }
 }

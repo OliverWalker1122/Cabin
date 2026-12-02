@@ -252,3 +252,114 @@ test('supports zh-CN/en-US locales, extracts timezone/coords, and falls back to 
         longitude: -68.15,
     });
 });
+
+test('dual-stack probe prefers IPv4 display with aligned geo and preserves IPv6, while gracefully handling IPv6-only or explicit ipv6 mode', async (t) => {
+    const seenTargets = [];
+    let failIpify = false;
+    let failAllIpv4 = false;
+    const proxy = await proxyFixture(t, (request, socket) => {
+        seenTargets.push(request.url);
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        socket.once('data', (chunk) => {
+            const firstLine = chunk.toString('utf8').split('\r\n')[0];
+            if (request.url === 'ipwho.is:443') {
+                const isIpv4Lookup = firstLine.startsWith('GET /203.0.113.99?');
+                const payload = isIpv4Lookup
+                    ? {
+                          success: true,
+                          ip: '203.0.113.99',
+                          country: '香港',
+                          country_code: 'HK',
+                          region: '香港',
+                          city: '香港',
+                          timezone: { id: 'Asia/Hong_Kong' },
+                          latitude: 22.3193,
+                          longitude: 114.1694,
+                      }
+                    : {
+                          success: true,
+                          ip: '2001:db8:c:f::2',
+                          country: '香港',
+                          country_code: 'HK',
+                          region: '香港',
+                          city: '香港',
+                          timezone: { id: 'Asia/Hong_Kong' },
+                      };
+                const body = JSON.stringify(payload);
+                socket.end(
+                    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+                );
+                return;
+            }
+            if (request.url === 'api.ipify.org:443') {
+                if (failIpify || failAllIpv4) {
+                    socket.end(
+                        'HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+                    );
+                    return;
+                }
+                const body = JSON.stringify({ ip: '203.0.113.99' });
+                socket.end(
+                    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+                );
+                return;
+            }
+            if (request.url === 'ipv4.icanhazip.com:443') {
+                if (failAllIpv4) {
+                    socket.end(
+                        'HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+                    );
+                    return;
+                }
+                const body = '203.0.113.99\n';
+                socket.end(
+                    `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+                );
+                return;
+            }
+            socket.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+        });
+    });
+
+    const probe = plaintextTlsFixture();
+
+    // 1. Dual-stack: ipwho.is returns IPv6 -> resolves IPv4 via api.ipify.org + geo via ipwho.is/<ipv4> + keeps ipv6
+    const dualResult = await probe(proxy, { locale: 'zh-CN', ipVersion: 'dual' });
+    assert.equal(dualResult.ip, '203.0.113.99');
+    assert.equal(dualResult.ipv6, '2001:db8:c:f::2');
+    assert.equal(dualResult.countryCode, 'HK');
+    assert.equal(dualResult.timezone, 'Asia/Hong_Kong');
+    assert.deepEqual(seenTargets, [
+        'ipwho.is:443',
+        'api.ipify.org:443',
+        'ipwho.is:443',
+    ]);
+
+    // 2. Fallback from api.ipify.org to ipv4.icanhazip.com
+    seenTargets.length = 0;
+    failIpify = true;
+    const fallbackResult = await probe(proxy, { locale: 'zh-CN' });
+    assert.equal(fallbackResult.ip, '203.0.113.99');
+    assert.equal(fallbackResult.ipv6, '2001:db8:c:f::2');
+    assert.deepEqual(seenTargets, [
+        'ipwho.is:443',
+        'api.ipify.org:443',
+        'ipv4.icanhazip.com:443',
+        'ipwho.is:443',
+    ]);
+
+    // 3. IPv6-only proxy (both IPv4 endpoints unavailable): gracefully falls back to IPv6
+    seenTargets.length = 0;
+    failAllIpv4 = true;
+    const v6OnlyResult = await probe(proxy, { locale: 'zh-CN', ipVersion: 'dual' });
+    assert.equal(v6OnlyResult.ip, '2001:db8:c:f::2');
+    assert.equal(v6OnlyResult.ipv6, undefined);
+
+    // 4. Explicit ipVersion: 'ipv6' skips IPv4 secondary probe completely
+    seenTargets.length = 0;
+    failAllIpv4 = false;
+    failIpify = false;
+    const explicitV6 = await probe(proxy, { locale: 'zh-CN', ipVersion: 'ipv6' });
+    assert.equal(explicitV6.ip, '2001:db8:c:f::2');
+    assert.deepEqual(seenTargets, ['ipwho.is:443']);
+});

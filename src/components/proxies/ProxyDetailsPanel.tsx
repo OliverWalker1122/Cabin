@@ -23,6 +23,10 @@ import {
 import { ChromeEnvironment, ManagedProxy } from '../../types';
 import { useNotification } from '../../contexts/NotificationContext';
 import { useDetailsKeyboard } from '../../hooks/useDetailsKeyboard';
+import {
+    formatIpVersionLabel,
+    formatProxyDisplayName,
+} from '../../utils/proxyEditor';
 import ProxyExitInfo from './ProxyExitInfo';
 import InfoTip from '../common/InfoTip';
 import { useI18n } from '../../i18n';
@@ -231,7 +235,16 @@ const ProxyDetailsPanel: React.FC<ProxyDetailsPanelProps> = ({
 
     const running = proxy.status === 'running';
     const isDirect = proxy.protocol.toLowerCase() === 'direct';
-    const directAdapter = proxy.interfaceName || proxy.host;
+    const isBuiltin = Boolean(proxy.isBuiltin);
+    const displayName = formatProxyDisplayName(proxy, t);
+    const directAdapter =
+        proxy.interfaceName === 'auto'
+            ? proxy.activeInterfaceName
+                ? isEn
+                    ? `Auto (${proxy.activeInterfaceName})`
+                    : `自动（当前：${proxy.activeInterfaceName}）`
+                : t('自动选择推荐物理网卡', 'Auto-select physical adapter')
+            : proxy.interfaceName || proxy.host;
     const inUseEnvs = assignedEnvironments.filter((env) => env.isRunning);
     const inUse = inUseEnvs.length > 0;
 
@@ -277,9 +290,18 @@ const ProxyDetailsPanel: React.FC<ProxyDetailsPanelProps> = ({
                                       : styles.dotStopped,
                             )}
                         />
-                        <h3 className={styles.title} title={proxy.name}>
-                            {proxy.name}
+                        <h3 className={styles.title} title={displayName}>
+                            {displayName}
                         </h3>
+                        {isBuiltin && (
+                            <Badge
+                                size="extra-small"
+                                appearance="tint"
+                                color="informative"
+                            >
+                                {t('内置', 'Built-in')}
+                            </Badge>
+                        )}
                     </div>
                     <div className={styles.subRow}>
                         <span
@@ -370,7 +392,7 @@ const ProxyDetailsPanel: React.FC<ProxyDetailsPanelProps> = ({
                         disabled={!!busy || running || inUse}
                         onClick={() => onEdit(proxy)}
                     >
-                        {t('编辑', 'Edit')}
+                        {isBuiltin ? t('设置', 'Settings') : t('编辑', 'Edit')}
                     </Button>
                 </Tooltip>
 
@@ -406,33 +428,37 @@ const ProxyDetailsPanel: React.FC<ProxyDetailsPanelProps> = ({
 
                 <div style={{ flex: 1 }} />
 
-                <Tooltip
-                    content={
-                        assignedEnvironments.length > 0
-                            ? t(
-                                  '请先在环境中解除与此代理的绑定',
-                                  'Unbind this proxy from all profiles first',
-                              )
-                            : running
-                              ? t(
-                                    '请先停止代理服务再删除',
-                                    'Stop the proxy service before deleting',
-                                )
-                              : t('删除代理', 'Delete proxy')
-                    }
-                    relationship="label"
-                >
-                    <Button
-                        size="small"
-                        appearance="subtle"
-                        icon={<DeleteRegular />}
-                        aria-label={t('删除代理', 'Delete proxy')}
-                        disabled={
-                            !!busy || running || assignedEnvironments.length > 0
+                {!isBuiltin && (
+                    <Tooltip
+                        content={
+                            assignedEnvironments.length > 0
+                                ? t(
+                                      '请先在环境中解除与此代理的绑定',
+                                      'Unbind this proxy from all profiles first',
+                                  )
+                                : running
+                                  ? t(
+                                        '请先停止代理服务再删除',
+                                        'Stop the proxy service before deleting',
+                                    )
+                                  : t('删除代理', 'Delete proxy')
                         }
-                        onClick={() => onDelete(proxy)}
-                    />
-                </Tooltip>
+                        relationship="label"
+                    >
+                        <Button
+                            size="small"
+                            appearance="subtle"
+                            icon={<DeleteRegular />}
+                            aria-label={t('删除代理', 'Delete proxy')}
+                            disabled={
+                                !!busy ||
+                                running ||
+                                assignedEnvironments.length > 0
+                            }
+                            onClick={() => onDelete(proxy)}
+                        />
+                    </Tooltip>
+                )}
             </div>
 
             <div className={styles.body}>
@@ -571,6 +597,25 @@ const ProxyDetailsPanel: React.FC<ProxyDetailsPanelProps> = ({
                         refreshing={refreshingExit}
                         onRefresh={() => onRefreshExit(proxy)}
                     />
+                    {running &&
+                        proxy.exitInfo?.ipv6 &&
+                        proxy.exitInfo.ipv6 !== proxy.exitInfo.ip && (
+                            <div className={styles.kvRow}>
+                                <span className={styles.kvKey}>
+                                    {t('IPv6 出口', 'IPv6 Exit')}
+                                </span>
+                                <span
+                                    className={mergeClasses(
+                                        styles.kvVal,
+                                        styles.mono,
+                                    )}
+                                    title={proxy.exitInfo.ipv6}
+                                    data-selectable="true"
+                                >
+                                    {proxy.exitInfo.ipv6}
+                                </span>
+                            </div>
+                        )}
                     {running && proxy.exitInfo?.checkedAt && (
                         <p className={styles.statusHint}>
                             {t('检测时间：', 'Checked: ')}
@@ -633,6 +678,14 @@ const ProxyDetailsPanel: React.FC<ProxyDetailsPanelProps> = ({
                                         '由 sing-box JSON 定义',
                                         'Defined in sing-box JSON',
                                     )}
+                        </span>
+                    </div>
+                    <div className={styles.kvRow}>
+                        <span className={styles.kvKey}>
+                            {t('出口 IP 协议', 'Outbound IP Stack')}
+                        </span>
+                        <span className={styles.kvVal}>
+                            {formatIpVersionLabel(proxy.ipVersion, t)}
                         </span>
                     </div>
                     <div className={styles.kvRow}>

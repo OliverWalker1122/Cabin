@@ -8,6 +8,7 @@ import type {
     ProxyCoreInfo,
     ProxyExitInfo,
     ProxyInput,
+    ProxyIpVersion,
     ProxyLog,
 } from '../types';
 import { getElectronApi, subscribeIpcEvent } from './ipcGateway';
@@ -76,10 +77,12 @@ export const proxyApi = {
         asJson?: boolean,
     ): Promise<{
         mode: 'simple' | 'json' | 'direct';
+        isBuiltin?: boolean;
         config?: string;
         rotationUrl?: string;
         interfaceName?: string;
         dnsPreset?: DirectDnsPreset;
+        ipVersion?: ProxyIpVersion;
         preferIpv4?: boolean;
     }> => {
         const api = getElectronApi()?.proxies;

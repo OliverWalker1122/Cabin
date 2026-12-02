@@ -8,6 +8,7 @@ import {
 import { ArrowClockwiseRegular } from '@fluentui/react-icons';
 import { ManagedProxy } from '../../types';
 import { useI18n } from '../../i18n';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 
 const useStyles = makeStyles({
     root: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 },
@@ -54,9 +55,15 @@ const ProxyExitInfo: React.FC<{
         const checkedStr = info.checkedAt
             ? ` · ${new Date(info.checkedAt).toLocaleString(locale)}`
             : '';
+        const ipv6Note =
+            info.ipv6 && info.ipv6 !== info.ip
+                ? isEn
+                    ? ` · IPv6: ${info.ipv6}`
+                    : ` · IPv6：${info.ipv6}`
+                : '';
         const tooltip = isEn
-            ? `${info.ip} · ${location}${latencyText}${checkedStr} (probed via this proxy)`
-            : `${info.ip} · ${location}${latencyText}${checkedStr}，通过此代理检测`;
+            ? `${info.ip}${ipv6Note} · ${location}${latencyText}${checkedStr} (probed via this proxy)`
+            : `${info.ip}${ipv6Note} · ${location}${latencyText}${checkedStr}，通过此代理检测`;
         return (
             <Tooltip content={tooltip} relationship="description">
                 <span className={styles.text} tabIndex={0}>
@@ -100,8 +107,8 @@ const ProxyExitInfo: React.FC<{
                 icon={<ArrowClockwiseRegular />}
                 aria-label={
                     isEn
-                        ? `Re-probe exit for ${proxy.name}`
-                        : `重新检测出口 ${proxy.name}`
+                        ? `Re-probe exit for ${formatProxyDisplayName(proxy, t)}`
+                        : `重新检测出口 ${formatProxyDisplayName(proxy, t)}`
                 }
                 onClick={(event) => {
                     event.stopPropagation();

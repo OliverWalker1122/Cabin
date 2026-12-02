@@ -2,6 +2,7 @@ import { makeStyles, tokens } from '@fluentui/react-components';
 import { GlobeRegular } from '@fluentui/react-icons';
 import { useI18n } from '../../i18n';
 import type { ChromeEnvironment, ManagedProxy } from '../../types';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import EnvironmentQuickActions from './EnvironmentQuickActions';
 import PrivacyBadge from './PrivacyBadge';
 import FavoriteButton from './FavoriteButton';
@@ -50,7 +51,10 @@ export default function FavoriteCards({ environments, proxies, busyId, onToggle,
             <div className={styles.grid} role="group" aria-label={t('常用环境卡片', 'Favorite profile cards')}>
                 {environments.map(env => {
                     const proxy = env.proxyId ? proxies.get(env.proxyId) : undefined;
-                    const label = env.proxyId ? proxy?.name ?? t('代理已失效', 'Proxy missing')
+                    const label = env.proxyId
+                        ? proxy
+                            ? formatProxyDisplayName(proxy, t)
+                            : t('代理已失效', 'Proxy missing')
                         : env.proxyLabel || (env.proxy ? t('手动代理', 'Manual proxy') : t('全局默认', 'Global default'));
                     return (
                         <article className={styles.card} key={env.id}>

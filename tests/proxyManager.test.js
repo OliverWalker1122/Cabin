@@ -91,6 +91,10 @@ function simpleInput() {
     };
 }
 
+function userProxies(manager) {
+    return manager.list().filter((item) => !item.isBuiltin);
+}
+
 test('simple proxy saves only encrypted configuration and preserves an omitted password', async () => {
     const { manager, store, options, calls } = fixture();
     const saved = await manager.save(simpleInput());
@@ -103,12 +107,13 @@ test('simple proxy saves only encrypted configuration and preserves an omitted p
     delete edit.password;
     await manager.save({ ...edit, id: saved.id, name: '编辑' });
     const restored = new ProxyManager(options);
-    assert.equal(restored.list()[0].name, '编辑');
+    assert.equal(restored.list()[0].isBuiltin, true);
+    assert.equal(userProxies(restored)[0].name, '编辑');
     const revealed = JSON.parse(restored.getConfig(saved.id, true).json);
     assert.equal(revealed.outbounds[0].password, TEST_PASSWORD);
     assert(!restored.getConfig(saved.id).json.includes(TEST_PASSWORD));
     await restored.save({ ...edit, id: saved.id, username: '', password: '' });
-    assert.equal(restored.list()[0].hasPassword, false);
+    assert.equal(userProxies(restored)[0].hasPassword, false);
 });
 
 test('one-line and native VLESS JSON inputs retain editing mode and default to redacted viewing', async () => {
@@ -181,7 +186,7 @@ test('legacy proxy-chain records retain IDs and can be launched and migrated on 
     };
     store.set('proxies', [legacy]);
     const manager = new ProxyManager(options);
-    assert.equal(manager.list()[0].id, UUID);
+    assert.equal(userProxies(manager)[0].id, UUID);
     await manager.ensureStarted(UUID);
     await manager.stop(UUID);
     await manager.save({ ...simpleInput(), id: UUID, password: undefined });
@@ -203,7 +208,7 @@ test('concurrent starts share one core; running edits are blocked and the viewer
     );
     assert.equal(new Set(addresses).size, 1);
     assert.equal(calls.started.length, 1);
-    assert.equal(manager.list()[0].status, 'running');
+    assert.equal(userProxies(manager)[0].status, 'running');
     assert.deepEqual(
         JSON.parse(manager.getConfig(saved.id, true).json),
         calls.started[0],
@@ -215,9 +220,9 @@ test('concurrent starts share one core; running edits are blocked and the viewer
     await assert.rejects(manager.remove(saved.id), /先停止/);
     await manager.stop(saved.id);
     assert.equal(calls.stopped, 1);
-    assert.equal(manager.list()[0].status, 'stopped');
+    assert.equal(userProxies(manager)[0].status, 'stopped');
     await manager.remove(saved.id);
-    assert.equal(manager.list().length, 0);
+    assert.equal(userProxies(manager).length, 0);
 });
 
 test('core crash reports an error and drops the local address without direct fallback', async () => {
@@ -225,7 +230,7 @@ test('core crash reports an error and drops the local address without direct fal
     const saved = await manager.save(simpleInput());
     await manager.ensureStarted(saved.id);
     calls.handlers[0].onExit({ unexpected: true, code: 1 });
-    const summary = manager.list()[0];
+    const summary = userProxies(manager)[0];
     assert.equal(summary.status, 'error');
     assert.equal(summary.localAddress, undefined);
     assert(
@@ -258,10 +263,10 @@ test('unavailable encryption never degrades to plaintext; a corrupt record is re
     secretStorage.isEncryptionAvailable = () => true;
     const saved = await manager.save(simpleInput());
     manager.records[0].payload = 'corrupt';
-    assert.equal(manager.list()[0].status, 'error');
+    assert.equal(userProxies(manager)[0].status, 'error');
     await assert.rejects(manager.ensureStarted(saved.id), /启动失败/);
     await manager.save({ ...simpleInput(), id: saved.id });
-    assert.equal(manager.list()[0].status, 'stopped');
+    assert.equal(userProxies(manager)[0].status, 'stopped');
 });
 
 test('logs are bounded and scoped to the selected proxy', () => {
@@ -301,21 +306,21 @@ test('exit detection is nonblocking, shared across starts and refreshes, and rat
     const saved = await manager.save(simpleInput());
     const address = await manager.ensureStarted(saved.id);
     assert.match(address, /^http:/);
-    assert.equal(manager.list()[0].exitInfo.status, 'checking');
+    assert.equal(userProxies(manager)[0].exitInfo.status, 'checking');
     await manager.ensureStarted(saved.id);
     const first = manager.refreshExitInfo(saved.id);
     const second = manager.refreshExitInfo(saved.id);
     assert.equal(calls, 1);
     lookup.resolve({ ip: '192.0.2.22', country: '测试国家', city: '测试城市' });
     assert.deepEqual(await first, await second);
-    assert.equal(manager.list()[0].exitInfo.status, 'ready');
+    assert.equal(userProxies(manager)[0].exitInfo.status, 'ready');
     assert.equal(
-        manager.list()[0].exitInfo.checkedAt,
+        userProxies(manager)[0].exitInfo.checkedAt,
         new Date(now).toISOString(),
     );
-    const detached = manager.list()[0].exitInfo;
+    const detached = userProxies(manager)[0].exitInfo;
     detached.ip = 'must-not-mutate';
-    assert.equal(manager.list()[0].exitInfo.ip, '192.0.2.22');
+    assert.equal(userProxies(manager)[0].exitInfo.ip, '192.0.2.22');
     await manager.refreshExitInfo(saved.id);
     assert.equal(calls, 1);
     now += 15001;
@@ -332,14 +337,14 @@ test('failed exit detection leaves a usable running proxy and returns only a fix
     const saved = await manager.save(simpleInput());
     await manager.ensureStarted(saved.id);
     await manager.refreshExitInfo(saved.id);
-    const summary = manager.list()[0];
+    const summary = userProxies(manager)[0];
     assert.equal(summary.status, 'running');
     assert.equal(summary.lastError, undefined);
     assert.equal(summary.exitInfo.status, 'error');
     assert(!JSON.stringify(summary).includes('fixture-private'));
     assert(!JSON.stringify(manager.getLogs()).includes('fixture-private'));
     await manager.stop(saved.id);
-    assert.deepEqual(manager.list()[0].exitInfo, { status: 'idle' });
+    assert.deepEqual(userProxies(manager)[0].exitInfo, { status: 'idle' });
     await assert.rejects(manager.refreshExitInfo(saved.id), /先启动/);
 });
 
@@ -357,17 +362,17 @@ test('stop aborts detection; a late result cannot overwrite a restarted proxy', 
     const oldLookup = manager.refreshExitInfo(saved.id);
     await manager.stop(saved.id);
     assert.equal(signals[0].aborted, true);
-    assert.deepEqual(manager.list()[0].exitInfo, { status: 'idle' });
+    assert.deepEqual(userProxies(manager)[0].exitInfo, { status: 'idle' });
     await manager.ensureStarted(saved.id);
     const newLookup = manager.refreshExitInfo(saved.id);
     first.resolve({ ip: '192.0.2.1' });
     await oldLookup;
-    assert.equal(manager.list()[0].exitInfo.status, 'checking');
+    assert.equal(userProxies(manager)[0].exitInfo.status, 'checking');
     second.resolve({ ip: '192.0.2.2' });
     await newLookup;
-    assert.equal(manager.list()[0].exitInfo.ip, '192.0.2.2');
+    assert.equal(userProxies(manager)[0].exitInfo.ip, '192.0.2.2');
     calls.handlers[1].onExit({ unexpected: true });
-    assert.deepEqual(manager.list()[0].exitInfo, { status: 'idle' });
+    assert.deepEqual(userProxies(manager)[0].exitInfo, { status: 'idle' });
     await manager.closeAll();
 });
 
@@ -385,7 +390,7 @@ test('in-memory redacted summary cache avoids repeated decryptString calls witho
 
     // Repeated list() calls reuse redacted in-memory metadata
     for (let i = 0; i < 10; i++) {
-        const items = manager.list();
+        const items = userProxies(manager);
         assert.equal(items[0].id, saved.id);
         assert.equal(items[0].host, 'proxy.example.com');
         assert.equal(items[0].hasPassword, true);
@@ -400,9 +405,9 @@ test('in-memory redacted summary cache avoids repeated decryptString calls witho
 
     // If OS encryption becomes unavailable, cache is immediately invalidated
     secretStorage.isEncryptionAvailable = () => false;
-    assert.equal(manager.list()[0].status, 'error');
+    assert.equal(userProxies(manager)[0].status, 'error');
     secretStorage.isEncryptionAvailable = () => true;
-    assert.equal(manager.list()[0].status, 'stopped');
+    assert.equal(userProxies(manager)[0].status, 'stopped');
     assert.equal(decryptCalls, 1);
 });
 
@@ -598,17 +603,17 @@ test('ensureFresh recycles on upstream-error and system-resume; exit probe clear
         message: '上游代理拒绝了部分目标连接（HTTP 403）',
     });
     assert.equal(manager.getStaleReason(saved.id), null);
-    assert.equal(manager.list()[0].lastError, undefined);
+    assert.equal(userProxies(manager)[0].lastError, undefined);
 
     // Upstream log error marks stale; a subsequent healthy exit check clears it.
     calls.handlers[0].onLog({ level: 'error', message: 'dial timeout' });
     assert.equal(manager.getStaleReason(saved.id), 'upstream-error');
-    assert.equal(manager.list()[0].lastError, 'dial timeout');
+    assert.equal(userProxies(manager)[0].lastError, 'dial timeout');
 
     now += 20_000;
     await manager.refreshExitInfo(saved.id);
     assert.equal(manager.getStaleReason(saved.id), null);
-    assert.equal(manager.list()[0].lastError, undefined);
+    assert.equal(userProxies(manager)[0].lastError, undefined);
 
     // Failed exit probe marks stale -> ensureFresh recycles.
     shouldFailProbe = true;
@@ -736,7 +741,7 @@ test('concurrent ensureFresh shares one recycle and stop/closeAll during recycle
     stopGate.resolve();
     await assert.rejects(recycleBeforeStop, /取消/);
     await stopPromise;
-    assert.equal(manager.list()[0].status, 'stopped');
+    assert.equal(userProxies(manager)[0].status, 'stopped');
     assert.equal(activeChildren, 0);
 
     // Explicit stop() called immediately while isInUse is still pending also cancels cleanly.
@@ -751,7 +756,7 @@ test('concurrent ensureFresh shares one recycle and stop/closeAll during recycle
     pendingInUse.resolve(false);
     await assert.rejects(recycleDuringInUse, /取消/);
     await immediateStop;
-    assert.equal(manager.list()[0].status, 'stopped');
+    assert.equal(userProxies(manager)[0].status, 'stopped');
     assert.equal(activeChildren, 0);
 
     // closeAll() during an in-flight recycle cancels cleanly with zero leaked children.
@@ -773,4 +778,83 @@ test('concurrent ensureFresh shares one recycle and stop/closeAll during recycle
     await assert.rejects(recycleDuringClose, /启动失败|退出|取消/);
     await closePromise;
     assert.equal(activeChildren, 0);
+});
+
+test('unified paste mode auto-detects single-line, share URI, Clash YAML, and JSON configs and persists ipVersion', async () => {
+    const { manager, calls, options } = fixture();
+    let seenProbeIpVersion = null;
+    manager.exitProbe = async (_addr, probeOptions) => {
+        seenProbeIpVersion = probeOptions?.ipVersion;
+        return { ip: '198.51.100.25', country: '测试国家' };
+    };
+
+    // 1. Single-line SOCKS5 pasted into unified paste mode -> saved as simple mode, default dual stack
+    const pastedSimple = await manager.save({
+        name: '粘贴 SOCKS5',
+        mode: 'paste',
+        config: 'socks5://u1:p1@proxy.example.com:1080',
+    });
+    assert.equal(pastedSimple.mode, 'simple');
+    assert.equal(pastedSimple.protocol, 'socks5');
+    assert.equal(pastedSimple.ipVersion, 'dual');
+    assert.equal(calls.checked[0].dns?.strategy, undefined);
+    assert.equal(calls.checked[0].route?.rules, undefined);
+
+    // 2. Clash YAML pasted into unified paste mode with ipv4-only enforcement
+    const pastedYaml = await manager.save({
+        name: '粘贴 YAML IPv4',
+        mode: 'paste',
+        ipVersion: 'ipv4',
+        config: [
+            '- name: YAML_Node',
+            '  type: vless',
+            '  server: 203.0.113.44',
+            '  port: 443',
+            `  uuid: ${UUID}`,
+            '  tls: true',
+            '  servername: cdn.example.com',
+        ].join('\n'),
+    });
+    assert.equal(pastedYaml.mode, 'json');
+    assert.equal(pastedYaml.protocol, 'vless');
+    assert.equal(pastedYaml.ipVersion, 'ipv4');
+    const yamlDoh = calls.checked[1].dns?.servers?.find(
+        (srv) => srv.tag === 'multichrome-remote-doh',
+    );
+    assert.ok(yamlDoh);
+    assert.equal(yamlDoh.server, '1.1.1.1');
+    assert.equal(yamlDoh.detour, calls.checked[1].route.final);
+    assert.equal(calls.checked[1].route.rules[0].action, 'reject');
+    assert.deepEqual(calls.checked[1].route.rules[0].ip_cidr, ['::/0']);
+    assert.equal(calls.checked[1].route.rules[1].action, 'resolve');
+    assert.equal(calls.checked[1].route.rules[1].strategy, 'ipv4_only');
+
+    // Editor round-trip and restart persistence keep ipVersion
+    assert.equal(manager.getEditor(pastedYaml.id).ipVersion, 'ipv4');
+    const reopened = new ProxyManager(options);
+    assert.equal(
+        reopened.list().find((item) => item.id === pastedYaml.id)?.ipVersion,
+        'ipv4',
+    );
+
+    // 3. Share URI with ipv6-only enforcement passes ipVersion to exitProbe
+    const pastedUri = await manager.save({
+        name: '粘贴 VLESS IPv6',
+        mode: 'paste',
+        ipVersion: 'ipv6',
+        config: `vless://${UUID}@203.0.113.55:443?security=tls&sni=cdn.example.com#v6`,
+    });
+    assert.equal(pastedUri.ipVersion, 'ipv6');
+    const v6Doh = calls.checked[2].dns?.servers?.find(
+        (srv) => srv.tag === 'multichrome-remote-doh',
+    );
+    assert.ok(v6Doh);
+    assert.equal(v6Doh.server, '2606:4700:4700::1111');
+    assert.equal(calls.checked[2].route.rules[1].strategy, 'ipv6_only');
+    assert.deepEqual(calls.checked[2].route.rules[0].ip_cidr, ['0.0.0.0/0']);
+
+    await manager.ensureStarted(pastedUri.id);
+    await manager.refreshExitInfo(pastedUri.id);
+    assert.equal(seenProbeIpVersion, 'ipv6');
+    await manager.closeAll();
 });

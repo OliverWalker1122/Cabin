@@ -896,3 +896,82 @@ rules:
         assert(!persisted.includes(secret));
     }
 });
+
+test('frontend proxyEditor detectPasteProxyFormat identifies single-line, URI, Clash YAML, JSON, and multi-node paste', () => {
+    const source = readFileSync(
+        new URL('../src/utils/proxyEditor.ts', import.meta.url),
+        'utf8',
+    );
+    const exports = {};
+    vm.runInNewContext(
+        ts.transpileModule(source, {
+            compilerOptions: {
+                target: ts.ScriptTarget.ES2022,
+                module: ts.ModuleKind.CommonJS,
+            },
+        }).outputText,
+        { exports },
+    );
+    const {
+        detectPasteProxyFormat,
+        extractSuggestedProxyName,
+        formatProxyDisplayName,
+    } = exports;
+
+    assert.equal(detectPasteProxyFormat('').kind, 'empty');
+    assert.equal(
+        detectPasteProxyFormat('socks5://u:p@203.0.113.1:1080').kind,
+        'simple',
+    );
+    assert.equal(
+        detectPasteProxyFormat('203.0.113.1:8080:user:pass').kind,
+        'simple',
+    );
+    assert.equal(
+        detectPasteProxyFormat(`vless://${DUMMY_UUID}@203.0.113.2:443#Demo-VLESS`).kind,
+        'uri',
+    );
+    assert.equal(
+        detectPasteProxyFormat(
+            '- name: HK-1\n  type: trojan\n  server: 203.0.113.3\n  port: 443\n  password: pw',
+        ).kind,
+        'clash-yaml',
+    );
+    assert.equal(
+        detectPasteProxyFormat(
+            '{"type":"vless","server":"203.0.113.4","server_port":443,"uuid":"' +
+                DUMMY_UUID +
+                '"}',
+        ).kind,
+        'singbox-json',
+    );
+    assert.equal(
+        detectPasteProxyFormat(
+            'http://203.0.113.1:8080\nhttp://203.0.113.2:8080',
+        ).kind,
+        'batch',
+    );
+    assert.equal(
+        detectPasteProxyFormat(
+            '- name: A\n  type: http\n  server: 203.0.113.1\n  port: 80\n- name: B\n  type: http\n  server: 203.0.113.2\n  port: 80',
+        ).kind,
+        'batch',
+    );
+    assert.equal(
+        extractSuggestedProxyName(
+            '- name: AutoName\n  type: vless\n  server: 203.0.113.3\n  port: 443',
+            'paste',
+        ),
+        'AutoName',
+    );
+    const tZh = (zh) => zh;
+    const tEn = (_zh, en) => en;
+    assert.equal(
+        formatProxyDisplayName({ name: '本机直连', isBuiltin: true }, tZh),
+        '本机直连',
+    );
+    assert.equal(
+        formatProxyDisplayName({ name: '本机直连', isBuiltin: true }, tEn),
+        'Direct (Bypass TUN)',
+    );
+});

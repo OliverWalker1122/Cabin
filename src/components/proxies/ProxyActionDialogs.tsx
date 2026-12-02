@@ -27,6 +27,7 @@ import {
 } from '@fluentui/react-icons';
 import type { ChromeEnvironment, ManagedProxy } from '../../types';
 import { useI18n } from '../../i18n';
+import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import type { ProxiesStyles } from './proxiesStyles';
 
 export interface ProxyContextMenuState {
@@ -102,9 +103,11 @@ const ProxyActionDialogs: React.FC<ProxyActionDialogsProps> = ({
                 <DialogSurface>
                     <DialogBody>
                         <DialogTitle>
-                            {isEn
-                                ? `Assign Proxy: ${assignProxy?.name}`
-                                : `分配代理：${assignProxy?.name}`}
+                            {assignProxy
+                                ? isEn
+                                    ? `Assign Proxy: ${formatProxyDisplayName(assignProxy, t)}`
+                                    : `分配代理：${formatProxyDisplayName(assignProxy, t)}`
+                                : ''}
                         </DialogTitle>
                         <DialogContent>
                             {assignProxy && boundForAssign.length > 0 && (
@@ -259,7 +262,9 @@ const ProxyActionDialogs: React.FC<ProxyActionDialogsProps> = ({
                                 }}
                             >
                                 <EditRegular />
-                                {t('编辑代理', 'Edit')}
+                                {target.isBuiltin
+                                    ? t('直连设置', 'Direct Settings')
+                                    : t('编辑代理', 'Edit')}
                             </button>
                             <button
                                 type="button"
@@ -316,25 +321,31 @@ const ProxyActionDialogs: React.FC<ProxyActionDialogsProps> = ({
                                 <CodeRegular />
                                 {t('完整配置', 'Full Config')}
                             </button>
-                            <div className={styles.contextMenuSep} />
-                            <button
-                                type="button"
-                                role="menuitem"
-                                className={mergeClasses(
-                                    styles.contextMenuItem,
-                                    styles.contextMenuDanger,
-                                )}
-                                disabled={
-                                    !!busy || running || assigned.length > 0
-                                }
-                                onClick={() => {
-                                    onCloseContextMenu();
-                                    onStartDelete(target);
-                                }}
-                            >
-                                <DeleteRegular />
-                                {t('删除代理', 'Delete')}
-                            </button>
+                            {!target.isBuiltin && (
+                                <>
+                                    <div className={styles.contextMenuSep} />
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className={mergeClasses(
+                                            styles.contextMenuItem,
+                                            styles.contextMenuDanger,
+                                        )}
+                                        disabled={
+                                            !!busy ||
+                                            running ||
+                                            assigned.length > 0
+                                        }
+                                        onClick={() => {
+                                            onCloseContextMenu();
+                                            onStartDelete(target);
+                                        }}
+                                    >
+                                        <DeleteRegular />
+                                        {t('删除代理', 'Delete')}
+                                    </button>
+                                </>
+                            )}
                         </RowContextMenu>
                     );
                 })()}
