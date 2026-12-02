@@ -460,8 +460,8 @@ export function useProxiesController({
             };
         } else if (editor.mode === 'line') {
             input = { ...identity, mode: 'line', line: editor.line.trim() };
-        } else if (editor.mode === 'json') {
-            input = { ...identity, mode: 'json', config: editor.config };
+        } else if (editor.mode === 'json' || editor.mode === 'yaml') {
+            input = { ...identity, mode: editor.mode, config: editor.config };
         } else {
             input = {
                 ...identity,

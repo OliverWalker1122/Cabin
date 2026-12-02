@@ -4,6 +4,7 @@ import {
     convertClashProxyToOutbound,
     isClashProxyObject,
 } from './clashProxyConverter.js';
+import { parseClashYaml } from './clashYamlParser.js';
 
 const SIMPLE_PROTOCOLS = new Set(['http', 'https', 'socks5']);
 const MAX_CONFIG_BYTES = 1024 * 1024;
@@ -206,11 +207,36 @@ export function parseJsonConfig(text) {
 }
 
 function cloneInput(input) {
-    try {
-        if (typeof input === 'string') {
-            if (Buffer.byteLength(input) > MAX_CONFIG_BYTES) throw new Error();
-            return parseJsonConfig(input);
+    if (typeof input === 'string') {
+        if (Buffer.byteLength(input) > MAX_CONFIG_BYTES) {
+            throw new Error('代理配置超过 1 MiB 大小限制，请精简后重试');
         }
+        try {
+            return parseJsonConfig(input);
+        } catch {
+            // Fall through to Clash YAML parser
+        }
+        try {
+            return parseClashYaml(input);
+        } catch (yamlError) {
+            const trimmed = input.trim();
+            if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                throw new Error(
+                    '配置格式无效，请检查 JSON 或 Clash YAML 的括号、引号、冒号和逗号',
+                );
+            }
+            if (
+                yamlError instanceof Error &&
+                yamlError.message.startsWith('Clash YAML')
+            ) {
+                throw yamlError;
+            }
+            throw new Error(
+                '配置格式无效，请检查 sing-box JSON 或 Clash YAML 语法',
+            );
+        }
+    }
+    try {
         const serialized = JSON.stringify(input);
         if (!serialized || Buffer.byteLength(serialized) > MAX_CONFIG_BYTES)
             throw new Error();
@@ -252,14 +278,20 @@ function unwrapSingleNodeOrClashFragment(value) {
                 outbounds: [{ ...single, tag: single.tag || 'proxy' }],
             };
         }
-        throw new Error('请填写 sing-box 出口对象、Clash 节点 JSON 或配置片段');
+        throw new Error(
+            '请填写 sing-box 出口对象、Clash 节点配置（JSON 或 YAML）或配置片段',
+        );
     }
     if (!isObject(value)) {
-        throw new Error('请填写 sing-box 出口对象、Clash 节点 JSON 或配置片段');
+        throw new Error(
+            '请填写 sing-box 出口对象、Clash 节点配置（JSON 或 YAML）或配置片段',
+        );
     }
     if (
         Array.isArray(value.proxies) &&
-        Object.keys(value).every((key) => key === 'proxies')
+        !('outbounds' in value) &&
+        !('endpoints' in value) &&
+        !('inbounds' in value)
     ) {
         if (value.proxies.length === 0) {
             throw new Error('Clash 节点列表为空');

@@ -71,8 +71,8 @@ const BatchImportProxiesDialog: React.FC<BatchImportProxiesDialogProps> = ({
                                 'Proxy List (one per line)',
                             )}
                             hint={t(
-                                '支持 HTTP、HTTPS、SOCKS5、主机:端口(:账号:密码)，vless://、vmess://、trojan://、ss://、hy2://、tuic:// 分享链接，以及 Clash、Mihomo 或 sing-box 节点 JSON 列表；行导入支持“名称 | 地址”或末尾 #备注 命名。',
-                                'Supports HTTP, HTTPS, SOCKS5, host:port(:user:pass), vless://, vmess://, trojan://, ss://, hy2://, tuic:// share URIs, and Clash, Mihomo, or sing-box JSON node lists; line import supports "Name | address" or #remark naming.',
+                                '支持 HTTP、HTTPS、SOCKS5、主机:端口(:账号:密码)，vless://、vmess://、trojan://、ss://、hy2://、tuic:// 分享链接，以及 Clash、Mihomo YAML（含完整配置或 proxies 列表）与 JSON 节点列表；行导入支持“名称 | 地址”或末尾 #备注 命名。',
+                                'Supports HTTP, HTTPS, SOCKS5, host:port(:user:pass), vless://, vmess://, trojan://, ss://, hy2://, tuic:// share URIs, plus Clash and Mihomo YAML (including full configs or proxies sections) and JSON node lists; line import supports "Name | address" or #remark naming.',
                             )}
                         >
                             <Textarea

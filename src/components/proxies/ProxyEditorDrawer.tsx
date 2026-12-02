@@ -34,13 +34,15 @@ import {
 } from '../../types';
 import {
     PROXY_JSON_EXAMPLE,
+    PROXY_YAML_EXAMPLE,
     createEmptyProxyEditor,
+    extractSuggestedProxyName,
 } from '../../utils/proxyEditor';
 import { useI18n } from '../../i18n';
 import InfoTip from '../common/InfoTip';
 
 export type { ProxyEditorState };
-export { PROXY_JSON_EXAMPLE, createEmptyProxyEditor };
+export { PROXY_JSON_EXAMPLE, PROXY_YAML_EXAMPLE, createEmptyProxyEditor };
 
 interface ProxyEditorDrawerProps {
     editor: ProxyEditorState | null;
@@ -109,17 +111,37 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
     const { isEn, t } = useI18n();
     const formRef = useRef<HTMLFormElement>(null);
     const errorRef = useRef<HTMLDivElement>(null);
+    const nameTouchedRef = useRef(false);
     const [directAdvancedOpen, setDirectAdvancedOpen] = useState(false);
     const [showVirtualInterfaces, setShowVirtualInterfaces] = useState(false);
+    const editorOpen = editor !== null;
+    const editorId = editor?.id;
     useEffect(() => {
         if (formError) errorRef.current?.focus();
     }, [formError]);
     useEffect(() => {
-        if (!editor) {
+        if (!editorOpen) {
             setDirectAdvancedOpen(false);
             setShowVirtualInterfaces(false);
+            nameTouchedRef.current = false;
+        } else {
+            nameTouchedRef.current = Boolean(editorId);
         }
-    }, [editor]);
+    }, [editorOpen, editorId]);
+
+    const applySuggestedName = (
+        nextEditor: ProxyEditorState,
+        text: string,
+        mode: 'line' | 'json' | 'yaml',
+    ): ProxyEditorState => {
+        if (!nextEditor.id && !nameTouchedRef.current) {
+            const suggested = extractSuggestedProxyName(text, mode);
+            if (suggested) {
+                return { ...nextEditor, name: suggested };
+            }
+        }
+        return nextEditor;
+    };
 
     const visibleInterfaces = networkInterfaces.filter(
         (item) => showVirtualInterfaces || item.isPhysical,
@@ -195,7 +217,10 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                     'e.g., US Residential, HK Direct',
                                 )}
                                 autoComplete="off"
-                                onChange={(_, data) => onChange({ ...editor, name: data.value })}
+                                onChange={(_, data) => {
+                                    nameTouchedRef.current = true;
+                                    onChange({ ...editor, name: data.value });
+                                }}
                             />
                         </Field>
 
@@ -240,6 +265,9 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                 <Tab value="json" disabled={!!busy}>
                                     JSON
                                 </Tab>
+                                <Tab value="yaml" disabled={!!busy}>
+                                    YAML
+                                </Tab>
                             </TabList>
                         </Field>
 
@@ -256,8 +284,8 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                         {t('代理地址', 'Proxy Line')}
                                         <InfoTip
                                             content={t(
-                                                '支持 http://、https://、socks5://、服务器:端口(:用户名:密码)，以及 vless://、vmess://、trojan://、ss://、hy2://、tuic:// 分享链接（高级协议自动转为 sing-box 配置并加密保存）',
-                                                'Supports http://, https://, socks5://, host:port(:user:pass), and vless://, vmess://, trojan://, ss://, hy2://, tuic:// share URIs (auto-converted to encrypted sing-box config).',
+                                                '支持 http://、https://、socks5://、服务器:端口(:用户名:密码)，vless://、vmess://、trojan://、ss://、hy2://、tuic:// 分享链接，以及单行 Clash YAML 节点（- {name: ...}）；高级协议自动转为 sing-box 配置并加密保存',
+                                                'Supports http://, https://, socks5://, host:port(:user:pass), vless://, vmess://, trojan://, ss://, hy2://, tuic:// share URIs, and single-line Clash YAML nodes (- {name: ...}); auto-converted to encrypted sing-box config.',
                                             )}
                                         />
                                     </span>
@@ -274,10 +302,16 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                     autoComplete="off"
                                     spellCheck={false}
                                     onChange={(_, data) =>
-                                        onChange({
-                                            ...editor,
-                                            line: data.value,
-                                        })
+                                        onChange(
+                                            applySuggestedName(
+                                                {
+                                                    ...editor,
+                                                    line: data.value,
+                                                },
+                                                data.value,
+                                                'line',
+                                            ),
+                                        )
                                     }
                                 />
                             </Field>
@@ -633,8 +667,8 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                         {t('代理配置 (JSON)', 'Proxy Config (JSON)')}
                                         <InfoTip
                                             content={t(
-                                                '支持 sing-box 出口对象或配置片段，也支持 Clash、Mihomo 节点 JSON（自动转为 sing-box 配置）；保存前自动校验并加密存储',
-                                                'Accepts a sing-box outbound or snippet, or a Clash and Mihomo proxy JSON object (auto-converted to sing-box); validated and encrypted locally before saving.',
+                                                '支持 sing-box 出口对象或配置片段，也支持直接粘贴 Clash、Mihomo 节点 JSON 或 YAML（自动转为 sing-box 配置）；保存前自动校验并加密存储',
+                                                'Accepts a sing-box outbound or snippet, or a Clash and Mihomo proxy in JSON or YAML (auto-converted to sing-box); validated and encrypted locally before saving.',
                                             )}
                                         />
                                     </span>
@@ -652,10 +686,66 @@ const ProxyEditorDrawer: React.FC<ProxyEditorDrawerProps> = ({
                                     value={editor.config}
                                     placeholder={PROXY_JSON_EXAMPLE}
                                     onChange={(_, data) =>
-                                        onChange({
-                                            ...editor,
-                                            config: data.value,
-                                        })
+                                        onChange(
+                                            applySuggestedName(
+                                                {
+                                                    ...editor,
+                                                    config: data.value,
+                                                },
+                                                data.value,
+                                                'json',
+                                            ),
+                                        )
+                                    }
+                                />
+                            </Field>
+                        )}
+
+                        {editor.mode === 'yaml' && (
+                            <Field
+                                label={
+                                    <span
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                        }}
+                                    >
+                                        {t(
+                                            '代理配置 (Clash YAML)',
+                                            'Proxy Config (Clash YAML)',
+                                        )}
+                                        <InfoTip
+                                            content={t(
+                                                '直接粘贴 Clash 或 Mihomo 节点 YAML（支持块格式、单行 {name: ...} 及单节点 proxies 片段，覆盖 VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、HTTP、HTTPS 与 SOCKS5）；保存前自动转换为 sing-box 配置并校验加密存储',
+                                                'Paste a Clash or Mihomo proxy node in YAML (supports block YAML, single-line {name: ...}, and single-node proxies snippets for VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, HTTP, HTTPS, and SOCKS5); auto-converted to sing-box, validated, and stored encrypted.',
+                                            )}
+                                        />
+                                    </span>
+                                }
+                                required
+                            >
+                                <Textarea
+                                    required
+                                    rows={14}
+                                    resize="vertical"
+                                    textarea={{
+                                        className: styles.jsonInput,
+                                        spellCheck: false,
+                                    }}
+                                    value={editor.config}
+                                    placeholder={PROXY_YAML_EXAMPLE}
+                                    onChange={(_, data) =>
+                                        onChange(
+                                            applySuggestedName(
+                                                {
+                                                    ...editor,
+                                                    config: data.value,
+                                                },
+                                                data.value,
+                                                'yaml',
+                                            ),
+                                        )
                                     }
                                 />
                             </Field>

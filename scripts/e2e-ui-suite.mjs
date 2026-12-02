@@ -667,7 +667,7 @@ async function verifyPageControls(cdp, desktopPage) {
             await inspect(page);
             if (page === '环境') await inspectDialog('新建环境');
             if (page === '代理') {
-                await inspectDialog('添加代理', [['手动表单', 'input[type="number"]'], ['JSON', 'textarea[rows="14"]']]);
+                await inspectDialog('添加代理', [['手动表单', 'input[type="number"]'], ['JSON', 'textarea[rows="14"]'], ['YAML', 'textarea[rows="14"]']]);
                 await inspectDialog('批量导入');
             }
             continue;
@@ -4079,7 +4079,46 @@ async function main() {
                     () => cdp.eval(`!window.__e2e.bodyText().includes('UI_Full_Proxy_Edited')`),
                     6000,
                 );
-                proxyEditAndBatchDeleteOk = Boolean(editedOk && batchDeletedOk);
+
+                // 6) Create a Clash YAML proxy via YAML tab (verifying auto-filled proxy name + sing-box validation) and delete it
+                await cdp.eval(`window.__e2e.clickExact('添加代理', 'main button')`);
+                await waitUntil(() => cdp.eval(`window.__e2e.bodyText().includes('配置方式')`), 4000);
+                await cdp.eval(`window.__e2e.clickExact('YAML', '[role="tab"]')`);
+                await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[role="dialog"] textarea[rows="14"]'))`), 3000);
+                await cdp.eval(`(() => {
+                    const ta = document.querySelector('[role="dialog"] textarea[rows="14"]');
+                    if (ta) {
+                        window.__e2e.setReactValue(ta, [
+                            '- name: UI_Clash_YAML_VLESS',
+                            '  type: vless',
+                            '  server: 203.0.113.88',
+                            '  port: 443',
+                            '  uuid: 11111111-1111-4111-8111-111111111111',
+                            '  tls: true',
+                            '  servername: cdn.example.com',
+                        ].join('\\n'));
+                    }
+                })()`);
+                const yamlNameAutoFilled = await waitUntil(
+                    () => cdp.eval(`document.querySelector('input[placeholder*="美国住宅"], input[placeholder*="US Residential"]')?.value === 'UI_Clash_YAML_VLESS'`),
+                    3000,
+                );
+                await cdp.eval(`window.__e2e.clickExact('校验并保存', 'button')`);
+                const yamlSavedOk = await waitUntil(
+                    () => cdp.eval(`window.__e2e.bodyText().includes('UI_Clash_YAML_VLESS')`),
+                    8000,
+                );
+                await cdp.eval(`(() => {
+                    const row = Array.from(document.querySelectorAll('table[aria-label="代理列表"] tbody tr:not([aria-hidden="true"])')).find(r => (r.innerText || '').includes('UI_Clash_YAML_VLESS'));
+                    row?.querySelector('input[type="checkbox"]')?.click();
+                })()`);
+                await waitUntil(() => cdp.eval(`window.__e2e.clickByText('批量删除', 'main button')`), 3000);
+                await waitUntil(() => cdp.eval(`window.__e2e.clickByText('删除', '[role="alertdialog"] button')`), 3000);
+                const yamlDeletedOk = await waitUntil(
+                    () => cdp.eval(`!window.__e2e.bodyText().includes('UI_Clash_YAML_VLESS')`),
+                    6000,
+                );
+                proxyEditAndBatchDeleteOk = Boolean(editedOk && batchDeletedOk && yamlNameAutoFilled && yamlSavedOk && yamlDeletedOk);
             } catch (err18) {
                 e2e18Error = err18 instanceof Error ? err18.message : String(err18);
             }

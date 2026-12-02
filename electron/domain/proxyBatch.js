@@ -10,6 +10,11 @@ import {
     isClashProxyObject,
 } from './clashProxyConverter.js';
 import {
+    isSingleLineClashFlow,
+    looksLikeClashYaml,
+    parseClashYaml,
+} from './clashYamlParser.js';
+import {
     buildOutboundEndpointKey,
     isAdvancedProxyUri,
     parseProxyUriToOutbound,
@@ -128,44 +133,10 @@ function parseJsonNodeCandidate(
     };
 }
 
-function tryParseJsonBatchDocument(rawText, { prefix, seenKeys }) {
-    const trimmed = rawText.trim();
-    if (!trimmed || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) {
-        return null;
-    }
-
-    let parsedDoc;
-    try {
-        parsedDoc = parseJsonConfig(trimmed);
-    } catch {
-        // Allow NDJSON (one complete JSON object per line) to fall through to line mode.
-        const nonEmptyLines = trimmed
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter(
-                (line) =>
-                    line && !line.startsWith('#') && !line.startsWith('//'),
-            );
-        if (
-            nonEmptyLines.length > 1 &&
-            nonEmptyLines.every(
-                (line) => line.startsWith('{') && line.endsWith('}'),
-            )
-        ) {
-            return null;
-        }
-        return {
-            items: [],
-            errors: [
-                {
-                    lineNumber: 1,
-                    raw: 'JSON',
-                    error: 'JSON 格式无效，请检查括号、引号和逗号',
-                },
-            ],
-        };
-    }
-
+function buildStructuredBatchResult(
+    parsedDoc,
+    { prefix, seenKeys, formatLabel = 'JSON' },
+) {
     let nodes;
     if (Array.isArray(parsedDoc)) {
         nodes = parsedDoc;
@@ -181,8 +152,11 @@ function tryParseJsonBatchDocument(rawText, { prefix, seenKeys }) {
             errors: [
                 {
                     lineNumber: 1,
-                    raw: 'JSON',
-                    error: '请粘贴 Clash 节点列表、sing-box 出口数组或单个节点 JSON',
+                    raw: formatLabel,
+                    error:
+                        formatLabel === 'YAML'
+                            ? '请粘贴 Clash YAML 节点列表、proxies 配置段或单个节点'
+                            : '请粘贴 Clash 节点列表、sing-box 出口数组或单个节点 JSON',
                 },
             ],
         };
@@ -194,8 +168,11 @@ function tryParseJsonBatchDocument(rawText, { prefix, seenKeys }) {
             errors: [
                 {
                     lineNumber: 1,
-                    raw: 'JSON',
-                    error: 'JSON 节点列表为空',
+                    raw: formatLabel,
+                    error:
+                        formatLabel === 'YAML'
+                            ? 'Clash YAML 节点列表为空'
+                            : 'JSON 节点列表为空',
                 },
             ],
         };
@@ -233,13 +210,124 @@ function tryParseJsonBatchDocument(rawText, { prefix, seenKeys }) {
     return { items, errors };
 }
 
+function tryParseJsonBatchDocument(rawText, { prefix, seenKeys }) {
+    const trimmed = rawText.trim();
+    if (!trimmed || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) {
+        return null;
+    }
+
+    let parsedDoc;
+    let formatLabel = 'JSON';
+    try {
+        parsedDoc = parseJsonConfig(trimmed);
+    } catch {
+        // Allow NDJSON / multi-line flow objects (one object per line) to fall through to line mode.
+        const nonEmptyLines = trimmed
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(
+                (line) =>
+                    line && !line.startsWith('#') && !line.startsWith('//'),
+            );
+        if (
+            nonEmptyLines.length > 1 &&
+            nonEmptyLines.every(
+                (line) => line.startsWith('{') && line.endsWith('}'),
+            )
+        ) {
+            return null;
+        }
+        try {
+            parsedDoc = parseClashYaml(trimmed);
+            formatLabel = 'YAML';
+        } catch {
+            return {
+                items: [],
+                errors: [
+                    {
+                        lineNumber: 1,
+                        raw: 'JSON',
+                        error: '配置格式无效，请检查 JSON 或 Clash YAML 的括号、引号、冒号和逗号',
+                    },
+                ],
+            };
+        }
+    }
+
+    return buildStructuredBatchResult(parsedDoc, {
+        prefix,
+        seenKeys,
+        formatLabel,
+    });
+}
+
+function tryParseYamlBatchDocument(rawText, { prefix, seenKeys }) {
+    if (!looksLikeClashYaml(rawText)) {
+        return null;
+    }
+
+    let parsedDoc;
+    try {
+        parsedDoc = parseClashYaml(rawText);
+    } catch (error) {
+        // If input is multiple single-line flow items (`- {name: ...}`), fall through
+        // to line mode so valid lines still import and bad lines report exact line numbers.
+        const nonEmptyLines = rawText
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line && !line.startsWith('#'));
+        if (
+            nonEmptyLines.length > 1 &&
+            nonEmptyLines.every((line) => isSingleLineClashFlow(line))
+        ) {
+            return null;
+        }
+        return {
+            items: [],
+            errors: [
+                {
+                    lineNumber: 1,
+                    raw: 'YAML',
+                    error:
+                        error instanceof Error &&
+                        error.message.startsWith('Clash YAML')
+                            ? error.message
+                            : 'Clash YAML 格式无效，请检查缩进、冒号和引号',
+                },
+            ],
+        };
+    }
+
+    return buildStructuredBatchResult(parsedDoc, {
+        prefix,
+        seenKeys,
+        formatLabel: 'YAML',
+    });
+}
+
+function parseSingleStructuredLine(proxySpec) {
+    if (proxySpec.startsWith('{') && proxySpec.endsWith('}')) {
+        try {
+            return parseJsonConfig(proxySpec);
+        } catch {
+            // Fall through to Clash YAML flow mapping parser
+        }
+    }
+    const parsed = parseClashYaml(proxySpec);
+    if (Array.isArray(parsed) && parsed.length === 1) {
+        return parsed[0];
+    }
+    return parsed;
+}
+
 /**
- * Parse multi-line proxy text or JSON node lists into structured batch items.
+ * Parse multi-line proxy text, JSON, or Clash YAML node lists into structured batch items.
  * Supports:
  *   - Plain lines: protocol://user:pass@host:port, host:port:user:pass, host:port
  *   - Advanced share URIs: vless://, vmess://, trojan://, ss://, hy2://, hysteria2://, tuic://
  *   - Clash / Mihomo or sing-box JSON: single object, array, { proxies: [...] }, { outbounds: [...] }, or NDJSON lines
- *   - Named lines: "名称 | 代理地址" or "名称\t代理地址" (falls back to #remark or JSON name, then prefix-N)
+ *   - Clash / Mihomo YAML: full config or proxies section, block/flow node list, or single node
+ *   - Named lines: "名称 | 代理地址" or "名称\t代理地址" (falls back to #remark or node name, then prefix-N)
  *   - Ignores empty lines and lines starting with # or //
  */
 export function parseBatchProxyText(
@@ -263,6 +351,14 @@ export function parseBatchProxyText(
         return jsonDocResult;
     }
 
+    const yamlDocResult = tryParseYamlBatchDocument(rawText, {
+        prefix,
+        seenKeys,
+    });
+    if (yamlDocResult) {
+        return yamlDocResult;
+    }
+
     const lines = rawText.split(/\r?\n/);
     const items = [];
     const errors = [];
@@ -282,8 +378,8 @@ export function parseBatchProxyText(
         let explicitName = '';
         let proxySpec = trimmed;
 
-        // Support "Name | proxy" or "Name\tproxy" (do not split inside JSON objects)
-        if (!trimmed.startsWith('{')) {
+        // Support "Name | proxy" or "Name\tproxy" (do not split inside JSON or YAML flow objects)
+        if (!trimmed.startsWith('{') && !/^-\s*\{/.test(trimmed)) {
             const pipeIdx = trimmed.indexOf('|');
             const tabIdx = trimmed.indexOf('\t');
             if (pipeIdx > 0 && !trimmed.slice(0, pipeIdx).includes('://')) {
@@ -296,8 +392,11 @@ export function parseBatchProxyText(
         }
 
         try {
-            if (proxySpec.startsWith('{') && proxySpec.endsWith('}')) {
-                const parsedNode = parseJsonConfig(proxySpec);
+            if (
+                (proxySpec.startsWith('{') && proxySpec.endsWith('}')) ||
+                isSingleLineClashFlow(proxySpec)
+            ) {
+                const parsedNode = parseSingleStructuredLine(proxySpec);
                 items.push(
                     parseJsonNodeCandidate(parsedNode, {
                         lineNumber,
@@ -360,9 +459,11 @@ export function parseBatchProxyText(
                 });
             }
         } catch (error) {
-            const safeSpec = proxySpec.startsWith('{')
-                ? `JSON #${lineNumber}`
-                : redactProxyUri(proxySpec);
+            const safeSpec = /^-\s*\{/.test(proxySpec)
+                ? `YAML #${lineNumber}`
+                : proxySpec.startsWith('{')
+                  ? `JSON #${lineNumber}`
+                  : redactProxyUri(proxySpec);
             const safeRaw = explicitName
                 ? `${explicitName} | ${safeSpec}`
                 : safeSpec;

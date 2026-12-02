@@ -119,10 +119,10 @@ function normalizePort(rawPort) {
 
 function normalizeTagAndName(node) {
     const rawName =
-        typeof node.name === 'string'
-            ? node.name
-            : typeof node.tag === 'string'
-              ? node.tag
+        typeof node.name === 'string' || typeof node.name === 'number'
+            ? String(node.name)
+            : typeof node.tag === 'string' || typeof node.tag === 'number'
+              ? String(node.tag)
               : '';
     const cleaned = stripControlChars(rawName).trim();
     return {
@@ -137,6 +137,14 @@ function isTruthyFlag(value) {
     if (typeof value !== 'string') return false;
     const lower = value.trim().toLowerCase();
     return lower === '1' || lower === 'true' || lower === 'yes';
+}
+
+function isFalsyFlag(value) {
+    if (typeof value === 'boolean') return !value;
+    if (typeof value === 'number') return value === 0;
+    if (typeof value !== 'string') return false;
+    const lower = value.trim().toLowerCase();
+    return lower === '0' || lower === 'false' || lower === 'no';
 }
 
 function parseAlpn(raw) {
@@ -423,7 +431,13 @@ function buildClashTls(
         if (typeof node.tls === 'boolean') {
             enabled = node.tls || hasReality;
         } else if (isPlainObject(node.tls)) {
-            enabled = Boolean(node.tls.enabled) || hasReality;
+            enabled = isTruthyFlag(node.tls.enabled) || hasReality;
+        } else if (typeof node.tls === 'string' && node.tls.trim()) {
+            enabled = isTruthyFlag(node.tls)
+                ? true
+                : isFalsyFlag(node.tls)
+                  ? hasReality
+                  : defaultEnabled || hasReality;
         } else {
             enabled = defaultEnabled || hasReality;
         }
@@ -671,7 +685,7 @@ function buildShadowsocksPlugin(node) {
             assertCleanString(pluginPath, 'v2ray-plugin path 参数无效');
             parts.push(`path=${pluginPath}`);
         }
-        if (rawOpts.mux === false) parts.push('mux=0');
+        if (isFalsyFlag(rawOpts.mux)) parts.push('mux=0');
         if (isTruthyFlag(rawOpts['skip-cert-verify'])) {
             parts.push('skip-cert-verify=true');
         }
@@ -703,14 +717,14 @@ function resolvePacketEncoding(node) {
         assertCleanString(raw, 'Clash packet-encoding 参数无效');
         return raw;
     }
-    if (node.xudp === true) {
+    if (isTruthyFlag(node.xudp)) {
         return 'xudp';
     }
     return '';
 }
 
 function resolveTcpOnlyNetwork(node) {
-    return node.udp === false ? { network: 'tcp' } : {};
+    return isFalsyFlag(node.udp) ? { network: 'tcp' } : {};
 }
 
 /**
@@ -1002,6 +1016,16 @@ export function convertClashProxyToOutbound(node) {
     }
 
     if (rawType === 'tuic') {
+        if (
+            node.version !== undefined &&
+            node.version !== null &&
+            String(node.version).trim() !== '' &&
+            String(node.version).trim() !== '5'
+        ) {
+            throw new Error(
+                '当前 sing-box 核心仅支持 TUIC v5（需要有效的 uuid），不支持旧版协议',
+            );
+        }
         const uuid = String(node.uuid ?? '').trim();
         if (!uuid) {
             if (node.token) {
@@ -1100,7 +1124,10 @@ export function convertClashProxyToOutbound(node) {
     }
 
     // socks5 / socks
-    if (node.tls === true || (isPlainObject(node.tls) && node.tls.enabled)) {
+    if (
+        isTruthyFlag(node.tls) ||
+        (isPlainObject(node.tls) && isTruthyFlag(node.tls.enabled))
+    ) {
         throw new Error('sing-box 的 SOCKS5 出口不支持启用 TLS');
     }
     const username = String(node.username ?? '');

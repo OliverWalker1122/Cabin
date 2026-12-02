@@ -427,7 +427,7 @@ export type ProxyInput =
     | {
           id?: string;
           name: string;
-          mode: 'json';
+          mode: 'json' | 'yaml';
           config: string;
           rotationUrl?: string;
       }
@@ -564,7 +564,7 @@ export type OptionalEnvColumn =
 
 export interface ProxyEditorState {
     id?: string;
-    mode: 'line' | 'simple' | 'direct' | 'json';
+    mode: 'line' | 'simple' | 'direct' | 'json' | 'yaml';
     name: string;
     protocol: SimpleProxyInput['protocol'];
     host: string;

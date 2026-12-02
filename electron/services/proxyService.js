@@ -31,6 +31,7 @@ import {
     parseProxyUriToOutbound,
     redactProxyUri,
 } from '../domain/proxyUriParser.js';
+import { isSingleLineClashFlow } from '../domain/clashYamlParser.js';
 
 const MAX_LOGS = 1000;
 const EXIT_PROBE_COOLDOWN_MS = 15000;
@@ -344,13 +345,18 @@ export class ProxyService {
                 direct,
                 config: directProxyToConfig(direct),
             };
-        } else if (input.mode === 'json') {
+        } else if (input.mode === 'json' || input.mode === 'yaml') {
             data = { mode: 'json', config: normalizeProxyConfig(input.config) };
         } else if (input.mode === 'line' && isAdvancedProxyUri(input.line)) {
             const parsed = parseProxyUriToOutbound(input.line);
             data = {
                 mode: 'json',
                 config: normalizeProxyConfig(parsed.config),
+            };
+        } else if (input.mode === 'line' && isSingleLineClashFlow(input.line)) {
+            data = {
+                mode: 'json',
+                config: normalizeProxyConfig(input.line),
             };
         } else {
             let simple;
