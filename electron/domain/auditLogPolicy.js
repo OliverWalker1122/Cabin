@@ -604,3 +604,92 @@ export function filterAuditLogEntries(entries, filters = {}) {
         return true;
     });
 }
+
+export const DEFAULT_AUDIT_BURST_WINDOW_MS = 5000;
+
+/**
+ * Pure sliding-window deduplicator for noisy repeated proxy/system alerts
+ * (e.g. multiple concurrent TCP sockets failing in the same second during an
+ * upstream blip). Keeps the first alert immediately, suppresses identical
+ * repeats within `windowMs`, and reports the merged count on the next window.
+ *
+ * @param {{ windowMs?: number, maxKeys?: number }} [options]
+ */
+export function createAuditBurstDeduplicator(options = {}) {
+    const windowMs =
+        typeof options.windowMs === 'number' &&
+        Number.isFinite(options.windowMs) &&
+        options.windowMs >= 0
+            ? options.windowMs
+            : DEFAULT_AUDIT_BURST_WINDOW_MS;
+    const maxKeys =
+        typeof options.maxKeys === 'number' &&
+        Number.isFinite(options.maxKeys) &&
+        options.maxKeys >= 8
+            ? Math.floor(options.maxKeys)
+            : 256;
+    /** @type {Map<string, { windowStart: number, suppressed: number }>} */
+    const buckets = new Map();
+
+    const prune = (nowMs) => {
+        if (buckets.size <= maxKeys) return;
+        for (const [k, state] of buckets.entries()) {
+            if (nowMs - state.windowStart >= windowMs) {
+                buckets.delete(k);
+            }
+        }
+        while (buckets.size > maxKeys) {
+            const oldestKey = buckets.keys().next().value;
+            if (oldestKey === undefined) break;
+            buckets.delete(oldestKey);
+        }
+    };
+
+    return {
+        /**
+         * @param {string} key
+         * @param {number} [nowMs]
+         * @returns {{ emit: boolean, mergedPrevious: number }}
+         */
+        evaluate(key, nowMs = Date.now()) {
+            if (windowMs <= 0) {
+                return { emit: true, mergedPrevious: 0 };
+            }
+            const normalizedKey = String(key || '');
+            const existing = buckets.get(normalizedKey);
+            if (!existing) {
+                buckets.set(normalizedKey, {
+                    windowStart: nowMs,
+                    suppressed: 0,
+                });
+                prune(nowMs);
+                return { emit: true, mergedPrevious: 0 };
+            }
+            if (nowMs - existing.windowStart < windowMs) {
+                existing.suppressed += 1;
+                return { emit: false, mergedPrevious: 0 };
+            }
+            const mergedPrevious = existing.suppressed;
+            existing.windowStart = nowMs;
+            existing.suppressed = 0;
+            return { emit: true, mergedPrevious };
+        },
+        /**
+         * Clear tracked buckets matching an optional key prefix and return total
+         * suppressed duplicates that had not yet been reported.
+         *
+         * @param {string} [prefix]
+         * @returns {number}
+         */
+        clear(prefix = '') {
+            let suppressedTotal = 0;
+            for (const [k, state] of buckets.entries()) {
+                if (!prefix || k.startsWith(prefix)) {
+                    suppressedTotal += state.suppressed;
+                    buckets.delete(k);
+                }
+            }
+            return suppressedTotal;
+        },
+    };
+}

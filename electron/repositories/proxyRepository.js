@@ -135,8 +135,12 @@ export class ProxyRepository {
         return this.records;
     }
 
+    findById(id) {
+        return this.records.find((item) => item.id === id) || null;
+    }
+
     find(id) {
-        const record = this.records.find((item) => item.id === id);
+        const record = this.findById(id);
         if (!record) throw new Error('代理不存在');
         return record;
     }

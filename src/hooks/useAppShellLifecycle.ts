@@ -20,13 +20,17 @@ import {
 } from '../services';
 import {
     clearTargetLogs,
+    loadLogDisplayMode,
     loadLogDockPreferences,
     readTargetLogs,
     resolveLogTarget,
+    saveLogDisplayMode,
     saveLogDockPreferences,
+    type LogDisplayMode,
     type LogDockPreference,
     type LogLevelFilter,
     type LogScope,
+    type LogWorkspaceTab,
     type WorkspaceSection,
 } from '../utils/logWorkspace';
 
@@ -92,10 +96,15 @@ export function useAppShellLifecycle({
     const [logDockPreferences, setLogDockPreferences] = useState(
         loadLogDockPreferences,
     );
+    const [logDisplayMode, setLogDisplayMode] = useState<LogDisplayMode>(
+        loadLogDisplayMode,
+    );
+    const [logActiveTab, setLogActiveTab] = useState<LogWorkspaceTab>('all');
+    const [logProfileId, setLogProfileId] = useState<string>('all');
     const logOpen = logDockPreferences[activeSection].open;
     const logHeight = Math.min(
-        logDockPreferences[activeSection].height,
-        Math.max(120, Math.floor(windowHeight * 0.48)),
+        Math.max(logDockPreferences[activeSection].height, 140),
+        Math.max(140, Math.floor(windowHeight * 0.56)),
     );
     const [logScope, setLogScope] = useState<LogScope>('__selected__');
     const [logLevel, setLogLevel] = useState<LogLevelFilter>('all');
@@ -124,6 +133,7 @@ export function useAppShellLifecycle({
     );
 
     const handleJumpToErrorLog = useCallback(() => {
+        setLogActiveTab('traffic');
         updateLogDock({ open: true });
         setLogLevel('error');
         setJumpToErrorTick((value) => value + 1);
@@ -132,6 +142,10 @@ export function useAppShellLifecycle({
     useEffect(() => {
         saveLogDockPreferences(logDockPreferences);
     }, [logDockPreferences]);
+
+    useEffect(() => {
+        saveLogDisplayMode(logDisplayMode);
+    }, [logDisplayMode]);
 
     useEffect(() => {
         const handleResize = () => {
@@ -360,7 +374,7 @@ export function useAppShellLifecycle({
         };
 
         void poll(true);
-        const intervalMs = logOpen ? 3000 : 8000;
+        const intervalMs = logOpen && logActiveTab === 'traffic' ? 3000 : 8000;
         const timer = window.setInterval(() => void poll(false), intervalMs);
         const unsubscribe = proxyApi.onStateChanged(() => {
             if (!document.hidden) {
@@ -379,7 +393,7 @@ export function useAppShellLifecycle({
             );
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [logContextKey, logsPaused, logOpen, proxyRefreshTick]);
+    }, [logContextKey, logsPaused, logOpen, logActiveTab, proxyRefreshTick]);
 
     const triggerProxyRefresh = useCallback(() => {
         setProxyRefreshTick((v) => v + 1);
@@ -390,10 +404,20 @@ export function useAppShellLifecycle({
             onSelectProxyId(proxyId);
             setLogScope(proxyId);
             setLogsPaused(false);
+            setLogActiveTab('traffic');
             updateLogDock({ open: true });
             setProxyRefreshTick((v) => v + 1);
         },
         [onSelectProxyId, updateLogDock],
+    );
+
+    const handleInspectAuditLogs = useCallback(
+        (targetProfileId: string) => {
+            setLogProfileId(targetProfileId || 'all');
+            setLogActiveTab('all');
+            updateLogDock({ open: true });
+        },
+        [updateLogDock],
     );
 
     const handleClearLogs = useCallback(async () => {
@@ -665,6 +689,12 @@ export function useAppShellLifecycle({
         selectedProxy,
         logOpen,
         logHeight,
+        logDisplayMode,
+        setLogDisplayMode,
+        logActiveTab,
+        setLogActiveTab,
+        logProfileId,
+        setLogProfileId,
         logScope,
         setLogScope,
         logLevel,
@@ -681,6 +711,7 @@ export function useAppShellLifecycle({
         updateLogDock,
         handleJumpToErrorLog,
         handleInspectProxyLogs,
+        handleInspectAuditLogs,
         handleClearLogs,
         launchGuardState,
         launchGuardQueue,

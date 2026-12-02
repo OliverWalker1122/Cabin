@@ -13,7 +13,6 @@ interface StatusBarProps {
     logOpen: boolean;
     onToggleLog: () => void;
     onJumpToErrorLog: () => void;
-    onOpenAppLogs: () => void;
     errorLogCount: number;
     coreInfo: ProxyCoreInfo | null;
     appVersion: string;
@@ -151,7 +150,6 @@ const StatusBar: React.FC<StatusBarProps> = ({
     logOpen,
     onToggleLog,
     onJumpToErrorLog,
-    onOpenAppLogs,
     errorLogCount,
     coreInfo,
     appVersion,
@@ -169,14 +167,15 @@ const StatusBar: React.FC<StatusBarProps> = ({
                     <button
                         type="button"
                         aria-expanded={logOpen}
-                        aria-controls={logOpen ? 'proxy-log-dock' : undefined}
+                        aria-controls={logOpen ? 'unified-log-workspace' : undefined}
                         className={mergeClasses(
                             styles.logButton,
                             logOpen && styles.logButtonOpen,
                         )}
                         onClick={onToggleLog}
                     >
-                        <span>{t('代理日志', 'Proxy Logs')}</span>
+                        <TextBulletListSquareRegular style={{ fontSize: '14px' }} />
+                        <span>{t('日志', 'Logs')}</span>
                         {logOpen ? (
                             <ChevronDownRegular style={{ fontSize: '12px' }} />
                         ) : (
@@ -204,15 +203,6 @@ const StatusBar: React.FC<StatusBarProps> = ({
                         </button>
                     )}
                 </div>
-                <button
-                    type="button"
-                    className={styles.logButton}
-                    onClick={onOpenAppLogs}
-                    aria-haspopup="dialog"
-                >
-                    <TextBulletListSquareRegular style={{ fontSize: '14px' }} />
-                    <span>{t('后台日志', 'App Logs')}</span>
-                </button>
                 <span
                     className={mergeClasses(styles.divider, styles.coreStatus)}
                     aria-hidden="true"

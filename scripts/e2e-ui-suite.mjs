@@ -1284,8 +1284,8 @@ async function main() {
         })()`);
         record('E2E-02c', '启动按钮醒目可见 + 行菜单按输入设备显示且键盘聚焦可见', menuVisibilityOk);
 
-        const isDockOpen = () => cdp.eval(`Boolean(document.getElementById('proxy-log-dock'))`);
-        const toggleDock = () => cdp.eval(`window.__e2e.clickExact('代理日志', 'footer button')`);
+        const isDockOpen = () => cdp.eval(`Boolean(document.getElementById('unified-log-workspace'))`);
+        const toggleDock = () => cdp.eval(`window.__e2e.clickExact('日志', 'footer button')`);
         const initiallyClosed = !(await isDockOpen());
         await toggleDock();
         const opened = await waitUntil(isDockOpen);
@@ -1293,13 +1293,13 @@ async function main() {
         const restoredOpen = await waitUntil(isDockOpen);
         await cdp.eval(`document.querySelector('nav button[aria-label="代理"]')?.click()`);
         const proxyPageClosed = await waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === '代理'
-            && !document.getElementById('proxy-log-dock')`));
+            && !document.getElementById('unified-log-workspace')`));
         await cdp.eval(`document.querySelector('nav button[aria-label="环境"]')?.click()`);
         const stillOpen = await waitUntil(isDockOpen);
         await toggleDock();
         await reloadUI();
         const restoredClosed = !(await isDockOpen());
-        record('E2E-02b', '代理日志默认收起，各页独立记住开关',
+        record('E2E-02b', '统一日志面板默认收起，各页独立记住开关',
             initiallyClosed && opened && restoredOpen && proxyPageClosed && stillOpen && restoredClosed);
 
         // Test status filter pills (运行中 -> empty, 未运行 -> shows envA)
@@ -3668,24 +3668,86 @@ async function main() {
                         .find(el => el.childElementCount === 0 && el.textContent === text);
                     const labels = [
                         label(system, '回收站'), label(system, '设置'), footer.querySelector('div[title]'),
-                        label(footer, '代理日志'), label(footer, '后台日志'), label(footer, ${JSON.stringify(appVersionTag)}),
+                        label(footer, '日志'), label(footer, ${JSON.stringify(appVersionTag)}),
                         Array.from(footer.querySelectorAll('span[title]')).find(el => el.textContent.includes('sing-box')),
                     ];
-                    return labels.every(el => el && getComputedStyle(el).fontSize === '13px');
+                    const noDuplicateLogBtns = !label(footer, '代理日志') && !label(footer, '后台日志');
+                    return noDuplicateLogBtns && labels.every(el => el && getComputedStyle(el).fontSize === '13px');
                 })()`);
 
-                // 3) ApplicationLogsPanel: open, search, level select, pause/resume, refresh, follow latest, close
-                await cdp.eval(`window.__e2e.clickByText('后台日志', 'footer button')`);
-                const appLogsOpened = await waitUntil(
-                    () => cdp.eval(`Boolean(document.querySelector('[data-application-logs]'))`),
+                // 3) Unified Logs Workspace: open docked, verify audit controls + traffic tab + Dock<->Modal toggle + WCAG badge contrast (light & dark)
+                const measureBadgeContrast = async () => cdp.eval(`(() => {
+                    const parseColor = (str) => {
+                        const m = String(str || '').match(/rgba?\\((\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?)(?:,\\s*(\\d+(?:\\.\\d+)?))?\\)/);
+                        if (!m) return null;
+                        return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+                    };
+                    const blend = (fg, bg) => {
+                        const a = fg.a;
+                        return {
+                            r: fg.r * a + bg.r * (1 - a),
+                            g: fg.g * a + bg.g * (1 - a),
+                            b: fg.b * a + bg.b * (1 - a),
+                            a: 1,
+                        };
+                    };
+                    const resolveBg = (el) => {
+                        const chain = [];
+                        let cur = el;
+                        while (cur && cur.nodeType === 1) {
+                            const c = parseColor(getComputedStyle(cur).backgroundColor);
+                            if (c && c.a > 0) chain.unshift(c);
+                            cur = cur.parentElement;
+                        }
+                        const isDark = document.documentElement.classList.contains('dark') || document.documentElement.dataset.theme === 'dark';
+                        let base = isDark ? { r: 24, g: 24, b: 24, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
+                        for (const layer of chain) base = blend(layer, base);
+                        return base;
+                    };
+                    const lum = ({ r, g, b }) => {
+                        const lin = [r, g, b].map((v) => {
+                            const s = v / 255;
+                            return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+                        });
+                        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+                    };
+                    const badges = Array.from(document.querySelectorAll('[data-application-logs] [data-audit-badge]'));
+                    let minRatio = Infinity;
+                    let checked = 0;
+                    const worst = [];
+                    for (const badge of badges.slice(0, 30)) {
+                        const fg = parseColor(getComputedStyle(badge).color);
+                        const bg = resolveBg(badge);
+                        if (!fg || !bg) continue;
+                        const l1 = Math.max(lum(fg), lum(bg));
+                        const l2 = Math.min(lum(fg), lum(bg));
+                        const ratio = (l1 + 0.05) / (l2 + 0.05);
+                        checked += 1;
+                        if (ratio < minRatio) minRatio = ratio;
+                        if (ratio < 3.0) {
+                            worst.push({ text: badge.textContent, kind: badge.getAttribute('data-audit-badge'), ratio: Number(ratio.toFixed(2)) });
+                        }
+                    }
+                    return { checked, minRatio: Number.isFinite(minRatio) ? Number(minRatio.toFixed(2)) : 0, worst };
+                })()`);
+
+                await cdp.eval(`window.__e2e.clickExact('日志', 'footer button')`);
+                const dockOpened = await waitUntil(
+                    () => cdp.eval(`document.querySelector('[data-application-logs]')?.getAttribute('data-log-mode') === 'dock'`),
                     4000,
                 );
-                if (appLogsOpened) {
+                if (dockOpened) {
+                    // Verify Dock -> audit controls (pause/resume, refresh, follow latest, search, level)
+                    await waitUntil(
+                        () => cdp.eval(`document.querySelectorAll('[data-application-logs] [data-audit-badge]').length >= 2`),
+                        4000,
+                    );
+                    const lightContrast = await measureBadgeContrast();
                     await cdp.eval(`(() => {
-                        const dlg = document.querySelector('[data-application-logs]');
-                        const input = dlg?.querySelector('input[aria-label="搜索后台日志"]');
-                        if (input) window.__e2e.setReactValue(input, 'Application');
-                        const sel = dlg?.querySelector('select[aria-label="后台日志级别"]');
+                        const root = document.querySelector('[data-application-logs]');
+                        const input = root?.querySelector('input[aria-label="搜索后台日志"]');
+                        if (input) window.__e2e.setReactValue(input, 'Cabin');
+                        const sel = root?.querySelector('select[aria-label="后台日志级别"]');
                         if (sel) {
                             sel.value = 'info';
                             sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -3699,32 +3761,87 @@ async function main() {
                     await cdp.eval(`window.__e2e.clickByText('继续刷新', '[data-application-logs] button')`);
                     await cdp.eval(`window.__e2e.clickByText('刷新', '[data-application-logs] button')`);
                     await cdp.eval(`window.__e2e.clickByText('跟随最新', '[data-application-logs] button')`);
+
+                    // Pop out from Dock -> Modal and confirm filter state stays intact
+                    await cdp.eval(`document.querySelector('[data-application-logs] button[aria-label="弹出窗口"]')?.click()`);
+                    const modalOpened = await waitUntil(
+                        () => cdp.eval(`document.querySelector('[data-application-logs]')?.getAttribute('data-log-mode') === 'modal'`),
+                        3000,
+                    );
+                    const filterPreserved = await cdp.eval(`document.querySelector('[data-application-logs] input[aria-label="搜索后台日志"]')?.value === 'Cabin'`);
+
+                    // Clear search so all badges are visible, then dock back and verify WCAG contrast in BOTH light & dark themes via real TitleBar toggle
+                    await cdp.eval(`(() => {
+                        const root = document.querySelector('[data-application-logs]');
+                        const input = root?.querySelector('input[aria-label="搜索后台日志"]');
+                        if (input) window.__e2e.setReactValue(input, '');
+                        const sel = root?.querySelector('select[aria-label="后台日志级别"]');
+                        if (sel) {
+                            sel.value = 'all';
+                            sel.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                    })()`);
+
+                    // Dock back to bottom -> verify opposite theme WCAG contrast -> test integrated Proxy Traffic tab -> close
+                    await cdp.eval(`document.querySelector('[data-application-logs] button[aria-label="吸附到底部"]')?.click()`);
+                    const dockedBack = await waitUntil(
+                        () => cdp.eval(`document.querySelector('[data-application-logs]')?.getAttribute('data-log-mode') === 'dock'`),
+                        3000,
+                    );
+                    const initialTheme = await cdp.eval(`document.documentElement.dataset.theme || 'light'`);
+                    const toggledThemeTarget = initialTheme === 'dark' ? 'light' : 'dark';
+                    const themeBtnSelector = 'header button[aria-label*="深色"], header button[aria-label*="浅色"], header button[aria-label*="Dark"], header button[aria-label*="Light"]';
+                    await cdp.eval(`document.querySelector(${JSON.stringify(themeBtnSelector)})?.click()`);
+                    await waitUntil(
+                        () => cdp.eval(`document.documentElement.dataset.theme === ${JSON.stringify(toggledThemeTarget)}`),
+                        3000,
+                    );
+                    await sleep(120);
+                    const oppositeContrast = await measureBadgeContrast();
+                    await cdp.eval(`document.querySelector(${JSON.stringify(themeBtnSelector)})?.click()`);
+                    await waitUntil(
+                        () => cdp.eval(`document.documentElement.dataset.theme === ${JSON.stringify(initialTheme)}`),
+                        3000,
+                    );
+                    const lightContrastFinal = initialTheme === 'light' ? lightContrast : oppositeContrast;
+                    const darkContrastFinal = initialTheme === 'dark' ? lightContrast : oppositeContrast;
+
+                    await cdp.eval(`window.__e2e.clickExact('代理流量', '[data-application-logs] [role="tab"]')`);
+                    const trafficTabOpen = await waitUntil(
+                        () => cdp.eval(`Boolean(document.querySelector('[data-proxy-traffic-view]'))`),
+                        3000,
+                    );
+                    if (trafficTabOpen) {
+                        await cdp.eval(`(() => {
+                            const input = document.querySelector('[data-proxy-traffic-view] input');
+                            if (input) window.__e2e.setReactValue(input, 'sing-box');
+                        })()`);
+                        await sleep(100);
+                    }
+                    await cdp.eval(`window.__e2e.clickExact('全部', '[data-application-logs] [role="tab"]')`);
                     await cdp.eval(`document.querySelector('[data-application-logs] button[aria-label="关闭后台日志"]')?.click()`);
-                    const appLogsClosed = await waitUntil(
+                    const unifiedClosed = await waitUntil(
                         () => cdp.eval(`!document.querySelector('[data-application-logs]')`),
                         3000,
                     );
-                    appLogsDialogOk = Boolean(pausedLabelOk && appLogsClosed);
-                }
 
-                // 4) LogDockPanel (Proxy Logs): open, search, clear, close
-                await cdp.eval(`window.__e2e.clickByText('代理日志', 'footer button')`);
-                const proxyDockOpen = await waitUntil(
-                    () => cdp.eval(`Boolean(document.querySelector('#proxy-log-dock'))`),
-                    3000,
-                );
-                if (proxyDockOpen) {
-                    await cdp.eval(`(() => {
-                        const input = document.querySelector('#proxy-log-dock input');
-                        if (input) window.__e2e.setReactValue(input, 'sing-box');
-                    })()`);
-                    await sleep(100);
-                    await cdp.eval(`window.__e2e.clickByText('代理日志', 'footer button')`);
-                    const proxyDockClosed = await waitUntil(
-                        () => cdp.eval(`!document.querySelector('#proxy-log-dock')`),
-                        3000,
+                    const contrastOk =
+                        lightContrastFinal.checked >= 2 &&
+                        lightContrastFinal.minRatio >= 3.0 &&
+                        darkContrastFinal.checked >= 2 &&
+                        darkContrastFinal.minRatio >= 3.0;
+                    appLogsDialogOk = Boolean(
+                        pausedLabelOk &&
+                        modalOpened &&
+                        filterPreserved &&
+                        dockedBack &&
+                        unifiedClosed &&
+                        contrastOk,
                     );
-                    proxyLogDockControlsOk = Boolean(proxyDockOpen && proxyDockClosed);
+                    proxyLogDockControlsOk = Boolean(dockOpened && trafficTabOpen && unifiedClosed);
+                    if (!contrastOk) {
+                        e2e15Error = `badgeContrast light=${JSON.stringify(lightContrastFinal)} dark=${JSON.stringify(darkContrastFinal)}`;
+                    }
                 }
 
                 // 5) InfoTip interactive hover/focus verification inside Settings

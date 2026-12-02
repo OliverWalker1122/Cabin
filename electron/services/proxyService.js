@@ -35,6 +35,10 @@ import {
     redactProxyUri,
 } from '../domain/proxyUriParser.js';
 import { isSingleLineClashFlow } from '../domain/clashYamlParser.js';
+import {
+    createAuditBurstDeduplicator,
+    DEFAULT_AUDIT_BURST_WINDOW_MS,
+} from '../domain/auditLogPolicy.js';
 
 const MAX_LOGS = 1000;
 const EXIT_PROBE_COOLDOWN_MS = 15000;
@@ -120,6 +124,7 @@ export class ProxyService {
      *   now?: () => number,
      *   getLocale?: (() => string) | null,
      *   idleRecycleMs?: number,
+     *   auditBurstWindowMs?: number,
      *   onAuditEvent?: ((event: Record<string, any>) => void) | null,
      * }} options
      */
@@ -139,10 +144,14 @@ export class ProxyService {
         listNetworkInterfaces = listHostNetworkInterfaces,
         isInterfaceAvailable = isHostInterfaceAvailable,
         directWatchIntervalMs = 4000,
+        auditBurstWindowMs = DEFAULT_AUDIT_BURST_WINDOW_MS,
         onAuditEvent = null,
     }) {
         this.onAuditEvent =
             typeof onAuditEvent === 'function' ? onAuditEvent : null;
+        this.auditBurstDeduper = createAuditBurstDeduplicator({
+            windowMs: auditBurstWindowMs,
+        });
         this.repository =
             repository ||
             new ProxyRepository({
@@ -854,19 +863,43 @@ export class ProxyService {
             (persistAudit || level === 'error' || level === 'warn')
         ) {
             try {
+                const normalizedLevel =
+                    level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'info';
+                let mergedDuplicates = 0;
+                if (normalizedLevel === 'error' || normalizedLevel === 'warn') {
+                    const verdict = this.auditBurstDeduper.evaluate(
+                        `${proxyId}|${normalizedLevel}|${String(message || '').trim()}`,
+                        this.now(),
+                    );
+                    if (!verdict.emit) {
+                        return;
+                    }
+                    mergedDuplicates = verdict.mergedPrevious;
+                }
                 const record = this.isBuiltinDirect(proxyId)
                     ? this.builtinDirectRecord()
-                    : this.repository?.findById?.(proxyId) || null;
+                    : this.repository?.findById?.(proxyId) ||
+                      this.repository?.getRecords?.()?.find((item) => item.id === proxyId) ||
+                      null;
+                const proxyName = record?.name || undefined;
+                const prefix = proxyName ? `[${proxyName}] ` : '';
+                const formattedMessage =
+                    prefix && !String(message).startsWith(prefix)
+                        ? `${prefix}${message}`
+                        : String(message);
                 this.onAuditEvent({
                     time,
-                    level: level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'info',
+                    level: normalizedLevel,
                     category: 'proxy',
                     actor: options.actor || 'system',
                     action: options.action || 'proxy.event',
-                    outcome: level === 'error' ? 'error' : 'ok',
+                    outcome: normalizedLevel === 'error' ? 'error' : 'ok',
                     proxyId,
-                    proxyName: record?.name || undefined,
-                    message: record?.name ? `[${record.name}] ${message}` : message,
+                    proxyName,
+                    message: formattedMessage,
+                    ...(mergedDuplicates > 0
+                        ? { details: { mergedDuplicates } }
+                        : {}),
                 });
             } catch {
                 // ignore audit sink error

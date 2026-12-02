@@ -3,6 +3,14 @@ export type WorkspaceSection =
 
 export type LogScope = '__selected__' | '__all__' | string;
 export type LogLevelFilter = 'all' | 'info' | 'error';
+export type LogDisplayMode = 'dock' | 'modal';
+export type LogWorkspaceTab =
+    | 'all'
+    | 'profile'
+    | 'automation'
+    | 'proxy'
+    | 'app'
+    | 'traffic';
 
 export interface LogDockPreference {
     open: boolean;
@@ -12,6 +20,28 @@ export interface LogDockPreference {
 export type LogDockPreferences = Record<WorkspaceSection, LogDockPreference>;
 
 const PREFERENCES_KEY = 'multichrome.log-dock.v1';
+const DISPLAY_MODE_KEY = 'multichrome.log-display-mode.v1';
+
+export function loadLogDisplayMode(
+    storage?: Pick<Storage, 'getItem'>,
+): LogDisplayMode {
+    try {
+        const source = storage ?? window.localStorage;
+        const raw = source.getItem(DISPLAY_MODE_KEY);
+        if (raw === 'modal' || raw === 'dock') return raw;
+    } catch {
+        // Ignore unavailable storage
+    }
+    return 'dock';
+}
+
+export function saveLogDisplayMode(mode: LogDisplayMode): void {
+    try {
+        window.localStorage.setItem(DISPLAY_MODE_KEY, mode);
+    } catch {
+        // Ignore unavailable storage
+    }
+}
 
 export function loadLogDockPreferences(
     storage?: Pick<Storage, 'getItem'>,

@@ -24,7 +24,6 @@ import TitleBar from './components/layout/TitleBar';
 import NavigationSidebar, {
     NavSection,
 } from './components/layout/NavigationSidebar';
-import LogDockPanel from './components/layout/LogDockPanel';
 import StatusBar from './components/layout/StatusBar';
 import EnvironmentsPage from './components/environments/EnvironmentsPage';
 import CreateEnvironmentModal from './components/environments/CreateEnvironmentModal';
@@ -186,8 +185,6 @@ const AppShell: React.FC = () => {
     const [deleteGroupTarget, setDeleteGroupTarget] = useState<string | null>(
         null,
     );
-    const [appLogsOpen, setAppLogsOpen] = useState(false);
-    const [appLogsProfileId, setAppLogsProfileId] = useState<string>('all');
 
     const [selectedEnvId, setSelectedEnvId] = useState<string | null>(null);
     const [selectedProxyId, setSelectedProxyId] = useState<string | null>(null);
@@ -572,10 +569,9 @@ const AppShell: React.FC = () => {
                                 onInspectProxyLogs={
                                     lifecycle.handleInspectProxyLogs
                                 }
-                                onInspectAuditLogs={(targetProfileId) => {
-                                    setAppLogsProfileId(targetProfileId);
-                                    setAppLogsOpen(true);
-                                }}
+                                onInspectAuditLogs={
+                                    lifecycle.handleInspectAuditLogs
+                                }
                                 onNavigateComponents={() => requestNavigation({ section: 'settings', tab: 'components' })}
                                 onNavigateProxies={() =>
                                     navigate('proxies')
@@ -654,46 +650,55 @@ const AppShell: React.FC = () => {
                         )}
                     </div>
 
-                    <LogDockPanel
+                    <ApplicationLogsPanel
                         open={lifecycle.logOpen}
+                        displayMode={lifecycle.logDisplayMode}
+                        onDisplayModeChange={lifecycle.setLogDisplayMode}
                         height={lifecycle.logHeight}
                         onHeightChange={(height) =>
                             lifecycle.updateLogDock({ height })
                         }
-                        onCollapse={() =>
+                        onClose={() =>
                             lifecycle.updateLogDock({ open: false })
                         }
+                        activeTab={lifecycle.logActiveTab}
+                        onActiveTabChange={lifecycle.setLogActiveTab}
+                        profileId={lifecycle.logProfileId}
+                        onProfileIdChange={lifecycle.setLogProfileId}
+                        environments={state.environments}
                         proxies={lifecycle.managedProxies}
-                        scopeLabel={lifecycle.logTarget.label}
-                        emptyMessage={
+                        proxyScopeLabel={lifecycle.logTarget.label}
+                        proxyEmptyMessage={
                             lifecycle.logTarget.kind === 'none'
                                 ? lifecycle.logTarget.emptyMessage
                                 : undefined
                         }
-                        hasTarget={lifecycle.logTarget.kind !== 'none'}
-                        errorMessage={lifecycle.logError}
-                        scope={lifecycle.logScope}
-                        onScopeChange={(nextScope) => {
+                        proxyHasTarget={lifecycle.logTarget.kind !== 'none'}
+                        proxyErrorMessage={lifecycle.logError}
+                        proxyScope={lifecycle.logScope}
+                        onProxyScopeChange={(nextScope) => {
                             lifecycle.setLogScope(nextScope);
                             lifecycle.triggerProxyRefresh();
                         }}
-                        level={lifecycle.logLevel}
-                        onLevelChange={lifecycle.setLogLevel}
-                        logs={lifecycle.logs}
-                        paused={lifecycle.logsPaused}
-                        onTogglePaused={() =>
+                        proxyLevel={lifecycle.logLevel}
+                        onProxyLevelChange={lifecycle.setLogLevel}
+                        proxyLogs={lifecycle.logs}
+                        proxyPaused={lifecycle.logsPaused}
+                        onToggleProxyPaused={() =>
                             lifecycle.setLogsPaused((prev) => !prev)
                         }
-                        followLatest={lifecycle.followLatest}
-                        onToggleFollowLatest={() =>
+                        proxyFollowLatest={lifecycle.followLatest}
+                        onToggleProxyFollowLatest={() =>
                             lifecycle.setFollowLatest((prev) => !prev)
                         }
-                        onRefresh={() => {
+                        onRefreshProxyLogs={() => {
                             lifecycle.setLogsPaused(false);
                             lifecycle.triggerProxyRefresh();
                         }}
-                        onClear={() => void lifecycle.handleClearLogs()}
-                        busy={lifecycle.clearingLogs}
+                        onClearProxyLogs={() =>
+                            void lifecycle.handleClearLogs()
+                        }
+                        proxyBusy={lifecycle.clearingLogs}
                         jumpToErrorTick={lifecycle.jumpToErrorTick}
                     />
 
@@ -706,25 +711,12 @@ const AppShell: React.FC = () => {
                             })
                         }
                         onJumpToErrorLog={lifecycle.handleJumpToErrorLog}
-                        onOpenAppLogs={() => {
-                            setAppLogsProfileId('all');
-                            setAppLogsOpen(true);
-                        }}
                         errorLogCount={errorLogCount}
                         coreInfo={lifecycle.coreInfo}
                         appVersion={lifecycle.appVersion}
                     />
                 </main>
             </div>
-
-            {appLogsOpen && (
-                <ApplicationLogsPanel
-                    key={appLogsProfileId}
-                    environments={state.environments}
-                    initialProfileId={appLogsProfileId}
-                    onClose={() => setAppLogsOpen(false)}
-                />
-            )}
 
             <CreateEnvironmentModal
                 open={createModalOpen}

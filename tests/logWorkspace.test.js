@@ -25,6 +25,7 @@ const {
     readTargetLogs,
     clearTargetLogs,
     loadLogDockPreferences,
+    loadLogDisplayMode,
 } = exports;
 
 const proxies = [
@@ -153,5 +154,20 @@ test('日志布局按页面恢复，损坏存储与异常高度安全回退', ()
                 throw new Error('storage unavailable');
             },
         }),
+    );
+});
+
+test('统一日志工作台展示形态记忆默认吸附底部并安全回退', () => {
+    assert.equal(loadLogDisplayMode({ getItem: () => null }), 'dock');
+    assert.equal(loadLogDisplayMode({ getItem: () => 'modal' }), 'modal');
+    assert.equal(loadLogDisplayMode({ getItem: () => 'dock' }), 'dock');
+    assert.equal(loadLogDisplayMode({ getItem: () => 'invalid' }), 'dock');
+    assert.equal(
+        loadLogDisplayMode({
+            getItem: () => {
+                throw new Error('storage unavailable');
+            },
+        }),
+        'dock',
     );
 });

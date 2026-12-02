@@ -6,6 +6,7 @@ import path from 'node:path';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
     buildDailyLogFileName,
+    createAuditBurstDeduplicator,
     formatLocalDateKey,
     inferProfileContextFromLogMessage,
     isDateKeyExpired,
@@ -15,7 +16,9 @@ import {
 } from '../electron/domain/auditLogPolicy.js';
 import { buildSanitizedSupportBundle } from '../electron/domain/supportBundle.js';
 import { AuditLogRepository } from '../electron/repositories/auditLogRepository.js';
+import { ProxyRepository } from '../electron/repositories/proxyRepository.js';
 import { AuditLogService } from '../electron/services/auditLogService.js';
+import { ProxyService } from '../electron/services/proxyService.js';
 import { AutomationServer } from '../electron/transport/automationServer.js';
 import { createAutomationBackend } from '../electron/services/automationService.js';
 
@@ -567,4 +570,125 @@ test('AutomationServer + CdpGuard: emits non-duplicated MCP & human-pointer audi
         !serializedAll.includes('SecretPass123!'),
         'Typed plaintext must never appear in audit logs',
     );
+});
+
+test('auditLogPolicy: burst deduplicator keeps first alert, suppresses repeats in window, and reports merged count next window', () => {
+    const deduper = createAuditBurstDeduplicator({ windowMs: 5000 });
+    assert.deepEqual(deduper.evaluate('p1|error|disconnect', 1000), {
+        emit: true,
+        mergedPrevious: 0,
+    });
+    for (let i = 1; i <= 11; i += 1) {
+        assert.deepEqual(
+            deduper.evaluate('p1|error|disconnect', 1000 + i * 200),
+            { emit: false, mergedPrevious: 0 },
+        );
+    }
+    // Different proxy or error key must not be suppressed
+    assert.deepEqual(deduper.evaluate('p2|error|disconnect', 2000), {
+        emit: true,
+        mergedPrevious: 0,
+    });
+    // Next window emits and reports all 11 suppressed duplicates
+    assert.deepEqual(deduper.evaluate('p1|error|disconnect', 6500), {
+        emit: true,
+        mergedPrevious: 11,
+    });
+    assert.equal(deduper.clear('p1|'), 0);
+});
+
+test('ProxyService + real ProxyRepository: attaches real proxyName to audit logs and deduplicates rapid error bursts without dropping live logs', (t) => {
+    const dir = createTempLogsDir();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    let fakeNow = 1_700_000_000_000;
+    const saved = new Map([
+        [
+            'proxies',
+            [
+                {
+                    id: 'proxy-tokyo-01',
+                    name: 'Tokyo Demo Node',
+                    protocol: 'socks5',
+                    host: '198.51.100.10',
+                    port: 1080,
+                },
+            ],
+        ],
+    ]);
+    const memoryStore = {
+        path: path.join(dir, 'managed-proxies.json'),
+        get: (key, fallback) => (saved.has(key) ? saved.get(key) : fallback),
+        set: (key, value) => saved.set(key, value),
+    };
+    const mockSecretStorage = {
+        isEncryptionAvailable: () => true,
+        getSelectedStorageBackend: () => 'dpapi',
+        encryptString: (text) => Buffer.from(text, 'utf8'),
+        decryptString: (buf) => buf.toString('utf8'),
+    };
+
+    const proxyRepo = new ProxyRepository({
+        store: memoryStore,
+        secretStorage: mockSecretStorage,
+        configDirectory: dir,
+    });
+    const auditRepo = new AuditLogRepository({ logsDir: dir });
+    const auditService = new AuditLogService({ repository: auditRepo });
+    const proxyService = new ProxyService({
+        repository: proxyRepo,
+        configDirectory: dir,
+        now: () => fakeNow,
+        auditBurstWindowMs: 5000,
+        onAuditEvent: (event) => auditService.record(event),
+    });
+
+    // Simulate 12 concurrent disconnect errors within 1.2s
+    for (let i = 0; i < 12; i += 1) {
+        fakeNow += 100;
+        proxyService.addLog(
+            'proxy-tokyo-01',
+            'error',
+            '代理连接中断或上游不可达',
+            { action: 'proxy.disconnect' },
+        );
+    }
+
+    // Live memory stream keeps all 12 entries for real-time Proxy Traffic view
+    assert.equal(proxyService.getLogs('proxy-tokyo-01').length, 12);
+
+    // Audit stream keeps only 1 alert in the 5s burst window and preserves real proxyName
+    const duringBurst = auditService.getSessionEntries({ category: 'proxy' });
+    assert.equal(duringBurst.length, 1);
+    assert.equal(duringBurst[0].proxyId, 'proxy-tokyo-01');
+    assert.equal(duringBurst[0].proxyName, 'Tokyo Demo Node');
+    assert.equal(
+        duringBurst[0].message,
+        '[Tokyo Demo Node] 代理连接中断或上游不可达',
+    );
+
+    // Info events are not burst-suppressed and also carry real proxyName
+    proxyService.addLog(
+        'proxy-tokyo-01',
+        'info',
+        '出口检测完成: 198.51.100.10 (120ms)',
+        { action: 'proxy.exit_probe' },
+    );
+    const withInfo = auditService.getSessionEntries({ category: 'proxy' });
+    assert.equal(withInfo.length, 2);
+    assert.equal(withInfo[1].proxyName, 'Tokyo Demo Node');
+    assert.match(withInfo[1].message, /^\[Tokyo Demo Node\] 出口检测完成/);
+
+    // After 5s window elapses, next error emits with mergedDuplicates = 11
+    fakeNow += 6000;
+    proxyService.addLog(
+        'proxy-tokyo-01',
+        'error',
+        '代理连接中断或上游不可达',
+        { action: 'proxy.disconnect' },
+    );
+    const afterWindow = auditService.getSessionEntries({ category: 'proxy' });
+    assert.equal(afterWindow.length, 3);
+    assert.equal(afterWindow[2].proxyName, 'Tokyo Demo Node');
+    assert.equal(afterWindow[2].details?.mergedDuplicates, 11);
 });
