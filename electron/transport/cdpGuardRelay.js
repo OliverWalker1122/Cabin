@@ -1,0 +1,1960 @@
+import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import WebSocket, { WebSocketServer } from 'ws';
+import {
+    authenticateAutomationRequest,
+    sanitizeAutomationErrorMessage,
+    verifyLoopbackRequestSecurity,
+} from '../domain/automationPolicy.js';
+import {
+    BLOCKED_CDP_CONTEXT_METHODS,
+    IGNORED_CDP_OVERRIDE_METHODS,
+    MAX_CDP_HUMANIZE_INSERT_CHARS,
+    SHIFT_LEFT_UP_PARAMS,
+    buildCdpCommandsForTypingStep,
+    buildGuardedBrowserWsUrl,
+    buildGuardedPageWsUrl,
+    extractCdpFrameSessionKey,
+    inspectClientCdpMessage,
+    parseCdpHttpRoute,
+    parseCdpWsRoute,
+    rewriteTargetList,
+    rewriteVersionMetadata,
+} from '../domain/cdpGuardPolicy.js';
+import {
+    computeCdpKeyPacingDelayMs,
+    isPauseBoundaryChar,
+} from '../domain/humanTypingPolicy.js';
+import {
+    buildHumanMouseApproachSteps,
+    buildHumanWheelSteps,
+    computeHumanClickDwellMs,
+    computeHumanPointerSettleMs,
+    computeHumanPreClickPauseMs,
+    computeSafeClickJitterPoint,
+    pickInitialCursorPoint,
+} from '../domain/humanPointerPolicy.js';
+
+export {
+    BLOCKED_CDP_CONTEXT_METHODS,
+    IGNORED_CDP_OVERRIDE_METHODS,
+    MAX_CDP_HUMANIZE_INSERT_CHARS,
+    buildCdpCommandsForTypingStep,
+    buildGuardedBrowserWsUrl,
+    buildGuardedPageWsUrl,
+    extractCdpFrameSessionKey,
+    inspectClientCdpMessage,
+    parseCdpHttpRoute,
+    parseCdpWsRoute,
+    rewriteTargetList,
+    rewriteVersionMetadata,
+};
+
+function fetchInternalJson(port, pathname, timeoutMs = 2000) {
+    return new Promise((resolve, reject) => {
+        const req = http.get(
+            `http://127.0.0.1:${port}${pathname}`,
+            (res) => {
+                const chunks = [];
+                res.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+                res.on('end', () => {
+                    const text = Buffer.concat(chunks).toString('utf8');
+                    if (res.statusCode !== 200) {
+                        reject(
+                            new Error(
+                                `Upstream DevTools returned HTTP ${res.statusCode}`,
+                            ),
+                        );
+                        return;
+                    }
+                    try {
+                        resolve(JSON.parse(text));
+                    } catch {
+                        reject(new Error('Invalid JSON from upstream DevTools'));
+                    }
+                });
+            },
+        );
+        req.on('error', (err) => reject(err));
+        req.setTimeout(timeoutMs, () => {
+            req.destroy();
+            reject(new Error('Upstream DevTools request timed out'));
+        });
+    });
+}
+
+function writeUpgradeError(socket, statusCode, statusText, message) {
+    try {
+        const body = JSON.stringify({
+            ok: false,
+            error: sanitizeAutomationErrorMessage(message, statusText),
+        });
+        socket.write(
+            `HTTP/1.1 ${statusCode} ${statusText}\r\n` +
+                'Content-Type: application/json; charset=utf-8\r\n' +
+                'Connection: close\r\n' +
+                `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n` +
+                body,
+        );
+    } catch {
+        // ignore socket write error
+    } finally {
+        try {
+            socket.destroy();
+        } catch {
+            // ignore
+        }
+    }
+}
+
+export function createCdpGuard({
+    backend,
+    getBoundPort,
+    getRequiredToken = () => null,
+    isHumanizeInputEnabled = () => true,
+    humanizeSpeed = 'normal',
+    humanizeMaxBudgetMs = 3000,
+    randInt = undefined,
+    onSessionsChanged = null,
+    onAuditEvent = null,
+    fetchJson = fetchInternalJson,
+    WebSocketImpl = WebSocket,
+    logger = console,
+}) {
+    if (!backend || typeof backend !== 'object') {
+        throw new Error('createCdpGuard requires backend');
+    }
+
+    const wss = new WebSocketServer({ noServer: true });
+    /** @type {Set<any>} */
+    const sessions = new Set();
+
+    function emitAudit(event) {
+        if (typeof onAuditEvent !== 'function') return;
+        try {
+            onAuditEvent(event);
+        } catch {
+            // never let audit sink errors disrupt CDP relay
+        }
+    }
+
+    function getAllProfileSessionCounts() {
+        /** @type {Record<string, number>} */
+        const counts = {};
+        for (const entry of sessions) {
+            if (!entry.closed && entry.profileId) {
+                counts[entry.profileId] =
+                    (counts[entry.profileId] || 0) + 1;
+            }
+        }
+        return counts;
+    }
+
+    function notifySessionsChanged() {
+        if (typeof onSessionsChanged === 'function') {
+            try {
+                onSessionsChanged(getAllProfileSessionCounts());
+            } catch {
+                // ignore listener error
+            }
+        }
+    }
+
+    function flushSessionTypingSummary(entry, state, trigger = 'transition') {
+        if (!state || !state.pacedKeyCount) return;
+        const keys = state.pacedKeyCount;
+        const startedAt = state.pacedBurstStartAt || Date.now();
+        const durationMs = Math.max(0, Date.now() - startedAt);
+        state.pacedKeyCount = 0;
+        state.pacedBurstStartAt = 0;
+        entry.stats.typingBursts += 1;
+        entry.stats.typingChars += keys;
+        emitAudit({
+            level: 'info',
+            category: 'automation',
+            actor: 'cdp',
+            action: 'cdp.humanize.typing',
+            outcome: 'ok',
+            profileId: entry.profileId,
+            profileName: entry.profileName,
+            sessionId: entry.auditSessionId,
+            durationMs,
+            message: `拟人键盘节奏整形 · ${keys} 次按键 · 耗时 ${durationMs}ms`,
+            details: {
+                mode: 'key_pacing',
+                keys,
+                trigger,
+            },
+        });
+    }
+
+    function closeSessionPair(entry, code = 1001, reason = 'Session closed') {
+        if (!sessions.has(entry)) return;
+        sessions.delete(entry);
+        entry.closed = true;
+        notifySessionsChanged();
+
+        if (entry.sessionStates && entry.sessionStates.size > 0) {
+            for (const state of entry.sessionStates.values()) {
+                flushSessionTypingSummary(entry, state, 'session_close');
+            }
+        }
+
+        const durationMs = Math.max(
+            0,
+            Date.now() - (entry.startedAt || Date.now()),
+        );
+        const s = entry.stats || {};
+        const possibleMouseBypass =
+            (s.scriptEvalCalls || 0) >= 3 &&
+            (s.mouseClicks || 0) === 0 &&
+            (s.mouseMoves || 0) === 0;
+        emitAudit({
+            level: code === 1011 ? 'warn' : 'info',
+            category: 'automation',
+            actor: 'cdp',
+            action: 'cdp.session.close',
+            outcome: code === 1011 ? 'error' : 'ok',
+            profileId: entry.profileId,
+            profileName: entry.profileName,
+            sessionId: entry.auditSessionId,
+            durationMs,
+            message:
+                `CDP 会话结束（${reason}）· 点击 ${s.mouseClicks || 0} 次（合成轨迹 ${(s.mouseMoveSyntheticSteps || 0) + (s.mouseClickSyntheticSteps || 0)} 步）· 滚轮 ${s.mouseWheels || 0} 次 · 输入 ${s.typingBursts || 0} 段 · 守卫拦截 ${s.guardBlocks || 0} 次` +
+                (possibleMouseBypass ? ' · 检测到脚本调用但无原生鼠标事件' : ''),
+            details: {
+                closeCode: code,
+                reason,
+                targetType: entry.targetType,
+                isActiveSlot: entry.isActiveSlot,
+                mouseMoves: s.mouseMoves || 0,
+                mouseMoveSyntheticSteps: s.mouseMoveSyntheticSteps || 0,
+                mouseClicks: s.mouseClicks || 0,
+                mouseClickSyntheticSteps: s.mouseClickSyntheticSteps || 0,
+                mouseWheels: s.mouseWheels || 0,
+                mouseWheelSyntheticSteps: s.mouseWheelSyntheticSteps || 0,
+                typingBursts: s.typingBursts || 0,
+                typingChars: s.typingChars || 0,
+                guardBlocks: s.guardBlocks || 0,
+                scriptEvalCalls: s.scriptEvalCalls || 0,
+                inputErrors: s.inputErrors || 0,
+                possibleMouseBypass,
+            },
+        });
+
+        if (entry.abortListeners && entry.abortListeners.size > 0) {
+            for (const fn of Array.from(entry.abortListeners)) {
+                try {
+                    fn();
+                } catch {
+                    // ignore
+                }
+            }
+            entry.abortListeners.clear();
+        }
+
+        if (entry.pendingSynthetic && entry.pendingSynthetic.size > 0) {
+            for (const pending of entry.pendingSynthetic.values()) {
+                clearTimeout(pending.timer);
+                pending.reject(new Error(reason));
+            }
+            entry.pendingSynthetic.clear();
+        }
+
+        try {
+            if (
+                entry.clientWs.readyState === WebSocketImpl.OPEN ||
+                entry.clientWs.readyState === WebSocketImpl.CONNECTING
+            ) {
+                entry.clientWs.close(code, reason);
+            }
+        } catch {
+            try {
+                entry.clientWs.terminate?.();
+            } catch {
+                // ignore
+            }
+        }
+        try {
+            if (
+                entry.upstreamWs.readyState === WebSocketImpl.OPEN ||
+                entry.upstreamWs.readyState === WebSocketImpl.CONNECTING
+            ) {
+                entry.upstreamWs.close();
+            }
+        } catch {
+            try {
+                entry.upstreamWs.terminate?.();
+            } catch {
+                // ignore
+            }
+        }
+    }
+
+    function disconnectProfileSessions(
+        profileId,
+        reason = 'Profile or bound proxy stopped (Fail-Closed)',
+    ) {
+        for (const entry of Array.from(sessions)) {
+            if (entry.profileId === profileId) {
+                closeSessionPair(entry, 1011, reason);
+            }
+        }
+    }
+
+    function disconnectActiveSlotSessions(
+        exceptProfileId = null,
+        reason = 'Active target profile switched',
+    ) {
+        for (const entry of Array.from(sessions)) {
+            if (
+                entry.isActiveSlot &&
+                (!exceptProfileId || entry.profileId !== exceptProfileId)
+            ) {
+                closeSessionPair(entry, 1001, reason);
+            }
+        }
+    }
+
+    function closeAll() {
+        for (const entry of Array.from(sessions)) {
+            closeSessionPair(entry, 1001, 'CDP Guard shutting down');
+        }
+    }
+
+    function extractRequesterLeaseOwner(req, urlObj = null) {
+        const fromQuery = urlObj?.searchParams?.get('leaseOwner');
+        if (typeof fromQuery === 'string' && fromQuery.trim()) {
+            return fromQuery.trim();
+        }
+        const fromHeader = req?.headers?.['x-multichrome-lease-owner'];
+        if (typeof fromHeader === 'string' && fromHeader.trim()) {
+            return fromHeader.trim();
+        }
+        return undefined;
+    }
+
+    async function handleHttpDiscovery(req, res, pathname, urlObj = null) {
+        const route = parseCdpHttpRoute(pathname);
+        if (!route) {
+            return false;
+        }
+
+        if (req.method !== 'GET') {
+            res.writeHead(405, {
+                'Content-Type': 'application/json; charset=utf-8',
+                Allow: 'GET',
+            });
+            res.end(
+                JSON.stringify({
+                    ok: false,
+                    error: { code: 'METHOD_NOT_ALLOWED', message: 'Use GET' },
+                }),
+            );
+            return true;
+        }
+
+        const boundPort = getBoundPort();
+        const requesterLeaseOwner = extractRequesterLeaseOwner(req, urlObj);
+        const resolved = await backend.resolveGuardedCdpTarget(route.profileId, {
+            requesterLeaseOwner,
+            isActiveSlot: route.isActiveSlot,
+        });
+
+        if (route.kind === 'version') {
+            const rawVersion = await fetchJson(
+                resolved.internalDebugPort,
+                '/json/version',
+            );
+            const payload = rewriteVersionMetadata(rawVersion, {
+                boundPort,
+                profileId: resolved.profileId,
+                isActiveSlot: route.isActiveSlot,
+                leaseOwner: requesterLeaseOwner || '',
+            });
+            res.writeHead(200, {
+                'Cache-Control': 'no-store',
+                'Content-Type': 'application/json; charset=utf-8',
+            });
+            res.end(JSON.stringify(payload));
+            return true;
+        }
+
+        const rawList = await fetchJson(
+            resolved.internalDebugPort,
+            '/json/list',
+        );
+        const payload = rewriteTargetList(rawList, {
+            boundPort,
+            profileId: resolved.profileId,
+            isActiveSlot: route.isActiveSlot,
+            leaseOwner: requesterLeaseOwner || '',
+        });
+        res.writeHead(200, {
+            'Cache-Control': 'no-store',
+            'Content-Type': 'application/json; charset=utf-8',
+        });
+        res.end(JSON.stringify(payload));
+        return true;
+    }
+
+    async function handleUpgrade(req, socket, head) {
+        const boundPort = getBoundPort();
+        const securityCheck = verifyLoopbackRequestSecurity(req, boundPort);
+        if (!securityCheck.ok) {
+            writeUpgradeError(
+                socket,
+                securityCheck.status,
+                'Forbidden',
+                securityCheck.message,
+            );
+            return;
+        }
+
+        const requiredToken =
+            typeof getRequiredToken === 'function' ? getRequiredToken() : null;
+        const authCheck = authenticateAutomationRequest(
+            req,
+            requiredToken,
+            boundPort,
+        );
+        if (!authCheck.ok) {
+            writeUpgradeError(
+                socket,
+                authCheck.status,
+                authCheck.status === 401 ? 'Unauthorized' : 'Bad Request',
+                authCheck.message,
+            );
+            return;
+        }
+
+        const pathname = authCheck.pathname;
+
+        const wsRoute = parseCdpWsRoute(pathname);
+        if (!wsRoute) {
+            writeUpgradeError(
+                socket,
+                404,
+                'Not Found',
+                `Unknown CDP WebSocket path: ${pathname}`,
+            );
+            return;
+        }
+
+        let resolved;
+        try {
+            const requesterLeaseOwner = extractRequesterLeaseOwner(
+                req,
+                authCheck.urlObj,
+            );
+            resolved = await backend.resolveGuardedCdpTarget(
+                wsRoute.isActiveSlot ? null : wsRoute.profileId,
+                {
+                    requesterLeaseOwner,
+                    isActiveSlot: wsRoute.isActiveSlot,
+                },
+            );
+            if (wsRoute.isActiveSlot && wsRoute.profileId && wsRoute.profileId !== resolved.profileId) {
+                writeUpgradeError(socket, 409, 'Conflict', 'Active profile changed. Refresh discovery.');
+                return;
+            }
+        } catch (err) {
+            const statusCode =
+                err &&
+                typeof err === 'object' &&
+                Number.isInteger(err.statusCode)
+                    ? err.statusCode
+                    : 503;
+            const safeReason = sanitizeAutomationErrorMessage(err);
+            logger?.warn?.(
+                `[CDPGuard] Upgrade rejected (${statusCode}): ${safeReason}`,
+            );
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.upgrade.rejected',
+                outcome: 'blocked',
+                profileId: wsRoute.profileId || undefined,
+                message: `CDP 连接升级被拒绝 (${statusCode}): ${safeReason}`,
+                details: {
+                    statusCode,
+                    targetType: wsRoute.targetType,
+                    isActiveSlot: wsRoute.isActiveSlot,
+                },
+            });
+            writeUpgradeError(
+                socket,
+                statusCode,
+                statusCode === 409 ? 'Conflict' : 'Service Unavailable',
+                err instanceof Error ? err.message : 'Target unavailable',
+            );
+            return;
+        }
+
+        const upstreamUrl =
+            wsRoute.targetType === 'browser'
+                ? resolved.internalWsEndpoint
+                : `ws://127.0.0.1:${resolved.internalDebugPort}/devtools/page/${encodeURIComponent(wsRoute.targetId)}`;
+
+        let upstreamWs;
+        try {
+            upstreamWs = new WebSocketImpl(upstreamUrl, {
+                perMessageDeflate: false,
+                maxPayload: 128 * 1024 * 1024,
+            });
+        } catch (err) {
+            writeUpgradeError(
+                socket,
+                502,
+                'Bad Gateway',
+                err instanceof Error ? err.message : 'Upstream connect failed',
+            );
+            return;
+        }
+
+        let opened = false;
+        const connectTimer = setTimeout(() => {
+            if (!opened) {
+                try {
+                    upstreamWs.terminate?.();
+                } catch {
+                    // ignore
+                }
+                writeUpgradeError(
+                    socket,
+                    504,
+                    'Gateway Timeout',
+                    'Timed out connecting to browser CDP endpoint',
+                );
+            }
+        }, 5000);
+
+        upstreamWs.once('error', (err) => {
+            if (!opened) {
+                clearTimeout(connectTimer);
+                writeUpgradeError(
+                    socket,
+                    502,
+                    'Bad Gateway',
+                    err instanceof Error
+                        ? err.message
+                        : 'Failed to connect to browser CDP endpoint',
+                );
+            }
+        });
+
+        upstreamWs.once('open', () => {
+            opened = true;
+            clearTimeout(connectTimer);
+
+            // Discovery and the upstream connection may straddle an active-target switch.
+            const snapshot = wsRoute.isActiveSlot && backend.getActiveTargetSnapshot?.();
+            if (snapshot && snapshot.activeProfileId !== resolved.profileId) {
+                upstreamWs.terminate();
+                writeUpgradeError(socket, 409, 'Conflict', 'Active profile changed. Refresh discovery.');
+                return;
+            }
+            wss.handleUpgrade(req, socket, head, (clientWs) => {
+                const entry = {
+                    profileId: resolved.profileId,
+                    profileName: resolved.name || '',
+                    targetType: wsRoute.targetType,
+                    isActiveSlot: wsRoute.isActiveSlot,
+                    auditSessionId: randomUUID().slice(0, 8),
+                    startedAt: Date.now(),
+                    clientWs,
+                    upstreamWs,
+                    closed: false,
+                    syntheticSeq: 1000000000,
+                    pendingSynthetic: new Map(),
+                    abortListeners: new Set(),
+                    sessionStates: new Map(),
+                    stats: {
+                        mouseMoves: 0,
+                        mouseMoveSyntheticSteps: 0,
+                        mouseClicks: 0,
+                        mouseClickSyntheticSteps: 0,
+                        mouseWheels: 0,
+                        mouseWheelSyntheticSteps: 0,
+                        typingBursts: 0,
+                        typingChars: 0,
+                        guardBlocks: 0,
+                        scriptEvalCalls: 0,
+                        inputErrors: 0,
+                    },
+                };
+                sessions.add(entry);
+                notifySessionsChanged();
+
+                const initialHumanizeEnabled = Boolean(
+                    isHumanizeInputEnabled?.(),
+                );
+                emitAudit({
+                    level: 'info',
+                    category: 'automation',
+                    actor: 'cdp',
+                    action: 'cdp.session.open',
+                    outcome: 'ok',
+                    profileId: entry.profileId,
+                    profileName: entry.profileName,
+                    sessionId: entry.auditSessionId,
+                    message: `CDP 会话已建立（${wsRoute.isActiveSlot ? '默认活跃端口' : '环境专属端点'} · ${wsRoute.targetType} · 拟人输入${initialHumanizeEnabled ? '已开启' : '已关闭'}）`,
+                    details: {
+                        targetType: wsRoute.targetType,
+                        isActiveSlot: wsRoute.isActiveSlot,
+                        humanizeInput: initialHumanizeEnabled,
+                    },
+                });
+
+                function isEntryHealthy() {
+                    if (entry.closed) return false;
+                    if (
+                        clientWs.readyState !== WebSocketImpl.OPEN ||
+                        upstreamWs.readyState !== WebSocketImpl.OPEN
+                    ) {
+                        return false;
+                    }
+                    if (
+                        typeof backend.isProfileProxyHealthy === 'function' &&
+                        !backend.isProfileProxyHealthy(resolved.profileId)
+                    ) {
+                        closeSessionPair(
+                            entry,
+                            1011,
+                            'Bound proxy disconnected (Fail-Closed)',
+                        );
+                        return false;
+                    }
+                    return true;
+                }
+
+                function sendClientReply(payload) {
+                    try {
+                        if (
+                            !entry.closed &&
+                            clientWs.readyState === WebSocketImpl.OPEN
+                        ) {
+                            clientWs.send(JSON.stringify(payload));
+                        }
+                    } catch (sendErr) {
+                        logger?.warn?.(
+                            `[CDPGuard] Reply failed: ${sanitizeAutomationErrorMessage(sendErr)}`,
+                        );
+                    }
+                }
+
+                function sleepAbortable(ms) {
+                    if (!isEntryHealthy()) return Promise.resolve(false);
+                    if (!Number.isFinite(ms) || ms <= 0) {
+                        return Promise.resolve(true);
+                    }
+                    return new Promise((resolve) => {
+                        let remaining = Math.round(ms);
+                        let timer = null;
+                        let finished = false;
+
+                        const finish = (ok) => {
+                            if (finished) return;
+                            finished = true;
+                            if (timer !== null) {
+                                clearTimeout(timer);
+                                timer = null;
+                            }
+                            entry.abortListeners.delete(onAbort);
+                            resolve(ok);
+                        };
+
+                        const onAbort = () => finish(false);
+                        entry.abortListeners.add(onAbort);
+
+                        const tick = () => {
+                            if (!isEntryHealthy()) {
+                                finish(false);
+                                return;
+                            }
+                            if (remaining <= 0) {
+                                finish(true);
+                                return;
+                            }
+                            const slice = Math.min(remaining, 35);
+                            remaining -= slice;
+                            timer = setTimeout(tick, slice);
+                        };
+
+                        tick();
+                    });
+                }
+
+                function nextSyntheticCallId() {
+                    entry.syntheticSeq += 1;
+                    if (entry.syntheticSeq > 1900000000) {
+                        entry.syntheticSeq = 1000000001;
+                    }
+                    return entry.syntheticSeq;
+                }
+
+                function sendSyntheticUpstream(method, params, sessionId) {
+                    if (!isEntryHealthy()) {
+                        return Promise.reject(new Error('CDP session closed'));
+                    }
+                    const callId = nextSyntheticCallId();
+                    return new Promise((resolve, reject) => {
+                        const timer = setTimeout(() => {
+                            if (entry.pendingSynthetic.has(callId)) {
+                                entry.pendingSynthetic.delete(callId);
+                                reject(
+                                    new Error(
+                                        `Synthetic CDP command timed out: ${method}`,
+                                    ),
+                                );
+                            }
+                        }, 5000);
+                        entry.pendingSynthetic.set(callId, {
+                            resolve,
+                            reject,
+                            timer,
+                        });
+                        try {
+                            const frame = {
+                                id: callId,
+                                method,
+                                params,
+                                ...(sessionId ? { sessionId } : {}),
+                            };
+                            upstreamWs.send(JSON.stringify(frame));
+                        } catch (err) {
+                            clearTimeout(timer);
+                            entry.pendingSynthetic.delete(callId);
+                            reject(err);
+                        }
+                    });
+                }
+
+                function sendClientErrorReply(id, sessionId, err) {
+                    if (id === undefined || id === null) return;
+                    const cdpError =
+                        err &&
+                        typeof err === 'object' &&
+                        err.cdpError &&
+                        typeof err.cdpError === 'object'
+                            ? err.cdpError
+                            : {
+                                  code: -32000,
+                                  message: sanitizeAutomationErrorMessage(
+                                      err,
+                                      'CDP Guard input shaping failed',
+                                  ),
+                              };
+                    sendClientReply({
+                        id,
+                        ...(sessionId ? { sessionId } : {}),
+                        error: cdpError,
+                    });
+                }
+
+                async function sendSyntheticChecked(method, params, sessionId) {
+                    const ack = await sendSyntheticUpstream(
+                        method,
+                        params,
+                        sessionId,
+                    );
+                    if (ack?.error) {
+                        const wrapped = new Error(
+                            typeof ack.error.message === 'string'
+                                ? ack.error.message
+                                : `Synthetic CDP command failed: ${method}`,
+                        );
+                        wrapped.cdpError = ack.error;
+                        throw wrapped;
+                    }
+                    return ack;
+                }
+
+                function getSessionState(sessionKey) {
+                    let state = entry.sessionStates.get(sessionKey);
+                    if (!state) {
+                        const initialCursor = pickInitialCursorPoint(randInt);
+                        state = {
+                            queueTail: Promise.resolve(),
+                            pendingCount: 0,
+                            burstStartedAt: 0,
+                            lastKeyDownAt: 0,
+                            lastKeyDownToken: '',
+                            lastDownPauseBoundary: false,
+                            lastCharCompletedAt: 0,
+                            lastWasPause: false,
+                            streakCount: 0,
+                            pacedKeyCount: 0,
+                            pacedBurstStartAt: 0,
+                            cursorX: initialCursor.x,
+                            cursorY: initialCursor.y,
+                            lastMouseMoveAt: 0,
+                            lastMoveSummary: null,
+                            activePress: null,
+                            lastClickRawX: -999,
+                            lastClickRawY: -999,
+                            lastClickAdjusted: null,
+                            lastWheelAt: 0,
+                        };
+                        entry.sessionStates.set(sessionKey, state);
+                    }
+                    return state;
+                }
+
+                function resetTypingBurstState(state, trigger = 'transition') {
+                    flushSessionTypingSummary(entry, state, trigger);
+                    state.streakCount = 0;
+                    state.burstStartedAt = 0;
+                    state.lastCharCompletedAt = 0;
+                    state.lastKeyDownAt = 0;
+                    state.lastWasPause = false;
+                }
+
+                function enqueueSessionWork(
+                    sessionKey,
+                    workFn,
+                    replyMeta = null,
+                ) {
+                    const state = getSessionState(sessionKey);
+                    state.pendingCount += 1;
+                    state.queueTail = state.queueTail
+                        .then(() => workFn(state))
+                        .catch((err) => {
+                            if (!entry.closed) {
+                                const safeMsg =
+                                    sanitizeAutomationErrorMessage(err);
+                                entry.stats.inputErrors += 1;
+                                logger?.warn?.(
+                                    `[CDPGuard] Input shaper error: ${safeMsg}`,
+                                );
+                                emitAudit({
+                                    level: 'warn',
+                                    category: 'automation',
+                                    actor: 'cdp',
+                                    action: 'cdp.input.error',
+                                    outcome: 'error',
+                                    profileId: entry.profileId,
+                                    profileName: entry.profileName,
+                                    sessionId: entry.auditSessionId,
+                                    message: `CDP 输入整形失败: ${safeMsg}`,
+                                    details: {
+                                        action: replyMeta?.action || 'unknown',
+                                    },
+                                });
+                                if (
+                                    replyMeta &&
+                                    replyMeta.id !== undefined &&
+                                    replyMeta.id !== null
+                                ) {
+                                    sendClientErrorReply(
+                                        replyMeta.id,
+                                        replyMeta.sessionId,
+                                        err,
+                                    );
+                                }
+                            }
+                        })
+                        .finally(() => {
+                            state.pendingCount = Math.max(
+                                0,
+                                state.pendingCount - 1,
+                            );
+                        });
+                }
+
+                clientWs.on('message', (data, isBinary) => {
+                    if (!isEntryHealthy()) {
+                        return;
+                    }
+
+                    if (!isBinary) {
+                        const humanizeActive = Boolean(
+                            isHumanizeInputEnabled?.(),
+                        );
+                        const verdict = inspectClientCdpMessage(data, {
+                            humanizeInput: humanizeActive,
+                            speed: humanizeSpeed,
+                            maxBudgetMs: humanizeMaxBudgetMs,
+                            randInt,
+                        });
+
+                        if (verdict.action === 'reply') {
+                            entry.stats.guardBlocks += 1;
+                            emitAudit({
+                                level:
+                                    verdict.reason ===
+                                    'blocked_incognito_context'
+                                        ? 'warn'
+                                        : 'info',
+                                category: 'automation',
+                                actor: 'cdp',
+                                action: 'cdp.guard.block',
+                                outcome: 'blocked',
+                                profileId: entry.profileId,
+                                profileName: entry.profileName,
+                                sessionId: entry.auditSessionId,
+                                message:
+                                    verdict.reason ===
+                                    'blocked_incognito_context'
+                                        ? `CDP 守卫已拦截新建无痕上下文 (${verdict.method})`
+                                        : `CDP 守卫已忽略外部覆盖指令 (${verdict.method})`,
+                                details: {
+                                    reason: verdict.reason,
+                                    method: verdict.method,
+                                },
+                            });
+                            sendClientReply(verdict.payload);
+                            return;
+                        }
+
+                        if (verdict.action === 'humanize_insert_text') {
+                            const sessionKey = verdict.sessionId || '__root__';
+                            enqueueSessionWork(
+                                sessionKey,
+                                async (state) => {
+                                    const startedAt = Date.now();
+                                    let shiftDown = false;
+                                    try {
+                                        for (const step of verdict.plan.steps) {
+                                            if (step.delayBeforeMs > 0) {
+                                                const ok = await sleepAbortable(
+                                                    step.delayBeforeMs,
+                                                );
+                                                if (!ok) return;
+                                            } else if (!isEntryHealthy()) {
+                                                return;
+                                            }
+
+                                            const {
+                                                beforeDwell,
+                                                afterDwell,
+                                                nextShiftDown,
+                                            } = buildCdpCommandsForTypingStep(
+                                                step,
+                                                shiftDown,
+                                            );
+                                            shiftDown = nextShiftDown;
+
+                                            for (const cmd of beforeDwell) {
+                                                if (!isEntryHealthy()) return;
+                                                await sendSyntheticChecked(
+                                                    cmd.method,
+                                                    cmd.params,
+                                                    verdict.sessionId,
+                                                );
+                                            }
+
+                                            if (step.dwellMs > 0) {
+                                                const ok = await sleepAbortable(
+                                                    step.dwellMs,
+                                                );
+                                                if (!ok) return;
+                                            }
+
+                                            for (const cmd of afterDwell) {
+                                                if (!isEntryHealthy()) return;
+                                                await sendSyntheticChecked(
+                                                    cmd.method,
+                                                    cmd.params,
+                                                    verdict.sessionId,
+                                                );
+                                            }
+                                        }
+                                    } finally {
+                                        if (
+                                            shiftDown &&
+                                            !entry.closed &&
+                                            upstreamWs.readyState ===
+                                                WebSocketImpl.OPEN
+                                        ) {
+                                            await sendSyntheticUpstream(
+                                                'Input.dispatchKeyEvent',
+                                                { ...SHIFT_LEFT_UP_PARAMS },
+                                                verdict.sessionId,
+                                            ).catch(() => {});
+                                        }
+                                    }
+
+                                    if (!isEntryHealthy()) return;
+                                    const durationMs = Math.max(
+                                        0,
+                                        Date.now() - startedAt,
+                                    );
+                                    const steps = verdict.plan.steps;
+                                    state.lastCharCompletedAt = Date.now();
+                                    const lastStep = steps[steps.length - 1];
+                                    const lastChar =
+                                        lastStep?.spec?.text ||
+                                        lastStep?.spec?.key ||
+                                        '';
+                                    state.lastWasPause = Boolean(
+                                        lastChar &&
+                                            isPauseBoundaryChar(lastChar),
+                                    );
+                                    entry.stats.typingBursts += 1;
+                                    entry.stats.typingChars += steps.length;
+                                    emitAudit({
+                                        level: 'info',
+                                        category: 'automation',
+                                        actor: 'cdp',
+                                        action: 'cdp.humanize.typing',
+                                        outcome: 'ok',
+                                        profileId: entry.profileId,
+                                        profileName: entry.profileName,
+                                        sessionId: entry.auditSessionId,
+                                        durationMs,
+                                        message: `拟人文本输入展开 · ${steps.length} 步按键 · 耗时 ${durationMs}ms`,
+                                        details: {
+                                            mode: 'insert_text',
+                                            steps: steps.length,
+                                        },
+                                    });
+                                    sendClientReply({
+                                        id: verdict.id,
+                                        result: {},
+                                        ...(verdict.sessionId
+                                            ? { sessionId: verdict.sessionId }
+                                            : {}),
+                                    });
+                                },
+                                {
+                                    id: verdict.id,
+                                    sessionId: verdict.sessionId,
+                                    action: verdict.action,
+                                },
+                            );
+                            return;
+                        }
+
+                        if (verdict.action === 'pace_single_insert') {
+                            const sessionKey = verdict.sessionId || '__root__';
+                            enqueueSessionWork(
+                                sessionKey,
+                                async (state) => {
+                                    const now = Date.now();
+                                    if (
+                                        state.lastCharCompletedAt === 0 ||
+                                        now - state.lastCharCompletedAt > 350
+                                    ) {
+                                        if (state.pacedKeyCount > 0) {
+                                            flushSessionTypingSummary(
+                                                entry,
+                                                state,
+                                                'idle_gap',
+                                            );
+                                        }
+                                        state.streakCount = 0;
+                                        state.burstStartedAt = now;
+                                    }
+                                    if (!state.pacedBurstStartAt) {
+                                        state.pacedBurstStartAt = now;
+                                    }
+                                    const elapsed =
+                                        state.lastCharCompletedAt > 0
+                                            ? now - state.lastCharCompletedAt
+                                            : Infinity;
+                                    const burstElapsedMs =
+                                        state.burstStartedAt > 0
+                                            ? Math.max(
+                                                  0,
+                                                  now - state.burstStartedAt,
+                                              )
+                                            : 0;
+                                    const delayMs = computeCdpKeyPacingDelayMs(
+                                        {
+                                            phase: 'flight',
+                                            elapsedMs: elapsed,
+                                            streakCount: state.streakCount,
+                                            burstElapsedMs,
+                                            afterPauseBoundary:
+                                                state.lastWasPause,
+                                            speed: humanizeSpeed,
+                                        },
+                                        randInt,
+                                    );
+                                    if (delayMs > 0) {
+                                        const ok =
+                                            await sleepAbortable(delayMs);
+                                        if (!ok) return;
+                                    } else if (!isEntryHealthy()) {
+                                        return;
+                                    }
+                                    state.streakCount += 1;
+                                    state.pacedKeyCount += 1;
+                                    state.lastCharCompletedAt = Date.now();
+                                    state.lastWasPause = Boolean(
+                                        verdict.isPauseBoundary,
+                                    );
+                                    upstreamWs.send(data, { binary: false });
+                                },
+                                {
+                                    id: verdict.id,
+                                    sessionId: verdict.sessionId,
+                                    action: verdict.action,
+                                },
+                            );
+                            return;
+                        }
+
+                        if (verdict.action === 'pace_key_event') {
+                            const sessionKey = verdict.sessionId || '__root__';
+                            enqueueSessionWork(
+                                sessionKey,
+                                async (state) => {
+                                    const now = Date.now();
+                                    if (verdict.eventType === 'keyDown') {
+                                        if (
+                                            state.lastCharCompletedAt === 0 ||
+                                            now - state.lastCharCompletedAt >
+                                                350
+                                        ) {
+                                            if (state.pacedKeyCount > 0) {
+                                                flushSessionTypingSummary(
+                                                    entry,
+                                                    state,
+                                                    'idle_gap',
+                                                );
+                                            }
+                                            state.streakCount = 0;
+                                            state.burstStartedAt = now;
+                                        }
+                                        if (!state.pacedBurstStartAt) {
+                                            state.pacedBurstStartAt = now;
+                                        }
+                                        const elapsed =
+                                            state.lastCharCompletedAt > 0
+                                                ? now -
+                                                  state.lastCharCompletedAt
+                                                : Infinity;
+                                        const burstElapsedMs =
+                                            state.burstStartedAt > 0
+                                                ? Math.max(
+                                                      0,
+                                                      now -
+                                                          state.burstStartedAt,
+                                                  )
+                                                : 0;
+                                        const delayMs =
+                                            computeCdpKeyPacingDelayMs(
+                                                {
+                                                    phase: 'flight',
+                                                    elapsedMs: elapsed,
+                                                    streakCount:
+                                                        state.streakCount,
+                                                    burstElapsedMs,
+                                                    afterPauseBoundary:
+                                                        state.lastWasPause,
+                                                    speed: humanizeSpeed,
+                                                },
+                                                randInt,
+                                            );
+                                        if (delayMs > 0) {
+                                            const ok =
+                                                await sleepAbortable(delayMs);
+                                            if (!ok) return;
+                                        } else if (!isEntryHealthy()) {
+                                            return;
+                                        }
+                                        state.lastKeyDownAt = Date.now();
+                                        state.lastKeyDownToken =
+                                            verdict.keyToken;
+                                        state.lastDownPauseBoundary = Boolean(
+                                            verdict.isPauseBoundary,
+                                        );
+                                        upstreamWs.send(data, {
+                                            binary: false,
+                                        });
+                                        return;
+                                    }
+
+                                    // eventType === 'keyUp'
+                                    const matchesDown =
+                                        state.lastKeyDownAt > 0 &&
+                                        (!state.lastKeyDownToken ||
+                                            state.lastKeyDownToken ===
+                                                verdict.keyToken);
+                                    const elapsed = matchesDown
+                                        ? now - state.lastKeyDownAt
+                                        : Infinity;
+                                    const burstElapsedMs =
+                                        state.burstStartedAt > 0
+                                            ? Math.max(
+                                                  0,
+                                                  now - state.burstStartedAt,
+                                              )
+                                            : 0;
+                                    const delayMs = computeCdpKeyPacingDelayMs(
+                                        {
+                                            phase: 'dwell',
+                                            elapsedMs: elapsed,
+                                            streakCount: state.streakCount,
+                                            burstElapsedMs,
+                                            speed: humanizeSpeed,
+                                        },
+                                        randInt,
+                                    );
+                                    if (delayMs > 0) {
+                                        const ok =
+                                            await sleepAbortable(delayMs);
+                                        if (!ok) return;
+                                    } else if (!isEntryHealthy()) {
+                                        return;
+                                    }
+                                    state.streakCount += 1;
+                                    state.pacedKeyCount += 1;
+                                    state.lastCharCompletedAt = Date.now();
+                                    state.lastWasPause = Boolean(
+                                        state.lastDownPauseBoundary ||
+                                            verdict.isPauseBoundary,
+                                    );
+                                    state.lastKeyDownAt = 0;
+                                    upstreamWs.send(data, { binary: false });
+                                },
+                                {
+                                    id: verdict.id,
+                                    sessionId: verdict.sessionId,
+                                    action: verdict.action,
+                                },
+                            );
+                            return;
+                        }
+
+                        // Preserve strict FIFO ordering if a typing burst is currently draining on this session
+                        if (verdict.action === 'track_mouse_drag') {
+                            const sessionKey = verdict.sessionId || '__root__';
+                            enqueueSessionWork(
+                                sessionKey,
+                                async (state) => {
+                                    if (!isEntryHealthy()) return;
+                                    state.cursorX = verdict.x;
+                                    state.cursorY = verdict.y;
+                                    state.lastMouseMoveAt = Date.now();
+                                    upstreamWs.send(data, { binary: false });
+                                },
+                                {
+                                    id: verdict.id,
+                                    sessionId: verdict.sessionId,
+                                    action: verdict.action,
+                                },
+                            );
+                            return;
+                        }
+
+                        if (verdict.action === 'humanize_mouse_move') {
+                            const sessionKey = verdict.sessionId || '__root__';
+                            enqueueSessionWork(
+                                sessionKey,
+                                async (state) => {
+                                    const startedAt = Date.now();
+                                    const fromX = state.cursorX;
+                                    const fromY = state.cursorY;
+                                    const distancePx = Math.round(
+                                        Math.hypot(
+                                            verdict.x - fromX,
+                                            verdict.y - fromY,
+                                        ),
+                                    );
+                                    let syntheticSteps = 0;
+                                    let skipReason = null;
+
+                                    if (startedAt - state.lastMouseMoveAt >= 18) {
+                                        const steps =
+                                            buildHumanMouseApproachSteps(
+                                                {
+                                                    fromX,
+                                                    fromY,
+                                                    toX: verdict.x,
+                                                    toY: verdict.y,
+                                                },
+                                                randInt,
+                                            );
+                                        if (steps.length > 1) {
+                                            for (
+                                                let i = 0;
+                                                i < steps.length - 1;
+                                                i += 1
+                                            ) {
+                                                const s = steps[i];
+                                                if (s.delayBeforeMs > 0) {
+                                                    const ok =
+                                                        await sleepAbortable(
+                                                            s.delayBeforeMs,
+                                                        );
+                                                    if (!ok) return;
+                                                } else if (!isEntryHealthy()) {
+                                                    return;
+                                                }
+                                                await sendSyntheticChecked(
+                                                    'Input.dispatchMouseEvent',
+                                                    {
+                                                        ...verdict.params,
+                                                        type: 'mouseMoved',
+                                                        x: s.x,
+                                                        y: s.y,
+                                                    },
+                                                    verdict.sessionId,
+                                                );
+                                                syntheticSteps += 1;
+                                            }
+                                            const finalDelay =
+                                                steps[steps.length - 1]
+                                                    .delayBeforeMs;
+                                            if (finalDelay > 0) {
+                                                const ok = await sleepAbortable(
+                                                    finalDelay,
+                                                );
+                                                if (!ok) return;
+                                            }
+                                        } else {
+                                            skipReason = 'short_hop';
+                                        }
+                                    } else {
+                                        skipReason = 'recent_stream';
+                                    }
+                                    if (!isEntryHealthy()) return;
+                                    const completedAt = Date.now();
+                                    const durationMs = Math.max(
+                                        0,
+                                        completedAt - startedAt,
+                                    );
+                                    state.cursorX = verdict.x;
+                                    state.cursorY = verdict.y;
+                                    state.lastMouseMoveAt = completedAt;
+                                    state.lastMoveSummary = {
+                                        at: completedAt,
+                                        toX: verdict.x,
+                                        toY: verdict.y,
+                                        fromX,
+                                        fromY,
+                                        distancePx,
+                                        syntheticSteps,
+                                        durationMs,
+                                    };
+                                    entry.stats.mouseMoves += 1;
+                                    entry.stats.mouseMoveSyntheticSteps +=
+                                        syntheticSteps;
+                                    if (syntheticSteps > 0) {
+                                        emitAudit({
+                                            level: 'debug',
+                                            category: 'automation',
+                                            actor: 'cdp',
+                                            action: 'cdp.humanize.mouse_move',
+                                            outcome: 'ok',
+                                            profileId: entry.profileId,
+                                            profileName: entry.profileName,
+                                            sessionId: entry.auditSessionId,
+                                            durationMs,
+                                            message: `模拟鼠标移动 (${Math.round(fromX)}, ${Math.round(fromY)}) -> (${Math.round(verdict.x)}, ${Math.round(verdict.y)}) · 贝塞尔 ${syntheticSteps + 1} 步 · ${distancePx}px`,
+                                            details: {
+                                                fromX,
+                                                fromY,
+                                                toX: verdict.x,
+                                                toY: verdict.y,
+                                                distancePx,
+                                                bezierSteps: syntheticSteps + 1,
+                                            },
+                                        });
+                                    } else if (
+                                        skipReason &&
+                                        distancePx >= 24
+                                    ) {
+                                        emitAudit({
+                                            level: 'debug',
+                                            category: 'automation',
+                                            actor: 'cdp',
+                                            action: 'cdp.humanize.mouse_move',
+                                            outcome: 'skipped',
+                                            profileId: entry.profileId,
+                                            profileName: entry.profileName,
+                                            sessionId: entry.auditSessionId,
+                                            durationMs,
+                                            message: `鼠标移动透传 (${Math.round(verdict.x)}, ${Math.round(verdict.y)}) · 跳过插值 (${skipReason})`,
+                                            details: {
+                                                toX: verdict.x,
+                                                toY: verdict.y,
+                                                distancePx,
+                                                skipReason,
+                                            },
+                                        });
+                                    }
+                                    upstreamWs.send(data, { binary: false });
+                                },
+                                {
+                                    id: verdict.id,
+                                    sessionId: verdict.sessionId,
+                                    action: verdict.action,
+                                },
+                            );
+                            return;
+                        }
+
+                        if (verdict.action === 'humanize_mouse_press') {
+                            const sessionKey = verdict.sessionId || '__root__';
+                            enqueueSessionWork(
+                                sessionKey,
+                                async (state) => {
+                                    const startedAt = Date.now();
+                                    const isRepeatMultiClick =
+                                        verdict.clickCount >= 2 &&
+                                        state.lastClickAdjusted &&
+                                        Math.hypot(
+                                            verdict.x - state.lastClickRawX,
+                                            verdict.y - state.lastClickRawY,
+                                        ) < 4;
+                                    const adjusted = isRepeatMultiClick
+                                        ? state.lastClickAdjusted
+                                        : computeSafeClickJitterPoint(
+                                              verdict.x,
+                                              verdict.y,
+                                              randInt,
+                                          );
+
+                                    const dist = Math.hypot(
+                                        adjusted.x - state.cursorX,
+                                        adjusted.y - state.cursorY,
+                                    );
+                                    const moveModifiers =
+                                        Number(verdict.params.modifiers) || 0;
+                                    let pressApproachSteps = 0;
+                                    let settled = false;
+
+                                    if (dist >= 24) {
+                                        const steps =
+                                            buildHumanMouseApproachSteps(
+                                                {
+                                                    fromX: state.cursorX,
+                                                    fromY: state.cursorY,
+                                                    toX: adjusted.x,
+                                                    toY: adjusted.y,
+                                                },
+                                                randInt,
+                                            );
+                                        for (const s of steps) {
+                                            if (s.delayBeforeMs > 0) {
+                                                const ok = await sleepAbortable(
+                                                    s.delayBeforeMs,
+                                                );
+                                                if (!ok) return;
+                                            } else if (!isEntryHealthy()) {
+                                                return;
+                                            }
+                                            await sendSyntheticChecked(
+                                                'Input.dispatchMouseEvent',
+                                                {
+                                                    type: 'mouseMoved',
+                                                    x: s.x,
+                                                    y: s.y,
+                                                    button: 'none',
+                                                    buttons: 0,
+                                                    modifiers: moveModifiers,
+                                                },
+                                                verdict.sessionId,
+                                            );
+                                            pressApproachSteps += 1;
+                                        }
+                                        state.cursorX = adjusted.x;
+                                        state.cursorY = adjusted.y;
+                                        state.lastMouseMoveAt = Date.now();
+                                    } else if (dist > 0.05) {
+                                        // Smoothly settle pointer onto the exact jittered click point
+                                        // so the final mousemove coordinate always matches mousedown.
+                                        const settleMs =
+                                            computeHumanPointerSettleMs(
+                                                randInt,
+                                            );
+                                        const ok =
+                                            await sleepAbortable(settleMs);
+                                        if (!ok) return;
+                                        await sendSyntheticChecked(
+                                            'Input.dispatchMouseEvent',
+                                            {
+                                                type: 'mouseMoved',
+                                                x: adjusted.x,
+                                                y: adjusted.y,
+                                                button: 'none',
+                                                buttons: 0,
+                                                modifiers: moveModifiers,
+                                            },
+                                            verdict.sessionId,
+                                        );
+                                        settled = true;
+                                        pressApproachSteps += 1;
+                                        state.cursorX = adjusted.x;
+                                        state.cursorY = adjusted.y;
+                                        state.lastMouseMoveAt = Date.now();
+                                    }
+                                    if (!isEntryHealthy()) return;
+
+                                    const elapsedSinceMoveMs =
+                                        state.lastMouseMoveAt > 0
+                                            ? Math.max(
+                                                  0,
+                                                  Date.now() -
+                                                      state.lastMouseMoveAt,
+                                              )
+                                            : Infinity;
+                                    const preClickPauseMs =
+                                        computeHumanPreClickPauseMs(
+                                            {
+                                                clickCount: verdict.clickCount,
+                                                elapsedSinceMoveMs,
+                                            },
+                                            randInt,
+                                        );
+                                    if (preClickPauseMs > 0) {
+                                        const ok =
+                                            await sleepAbortable(
+                                                preClickPauseMs,
+                                            );
+                                        if (!ok) return;
+                                    } else if (!isEntryHealthy()) {
+                                        return;
+                                    }
+
+                                    // Clicking starts a fresh field focus context so subsequent typing
+                                    // resumes at natural normal cadence instead of inheriting prior field speed.
+                                    resetTypingBurstState(state, 'mouse_click');
+
+                                    const priorMove =
+                                        state.lastMoveSummary &&
+                                        Date.now() - state.lastMoveSummary.at <
+                                            1000 &&
+                                        Math.hypot(
+                                            verdict.x -
+                                                state.lastMoveSummary.toX,
+                                            verdict.y -
+                                                state.lastMoveSummary.toY,
+                                        ) < 4
+                                            ? state.lastMoveSummary
+                                            : null;
+
+                                    entry.stats.mouseClickSyntheticSteps +=
+                                        pressApproachSteps;
+                                    state.activePress = {
+                                        rawX: verdict.x,
+                                        rawY: verdict.y,
+                                        x: adjusted.x,
+                                        y: adjusted.y,
+                                        startedAt,
+                                        pressedAt: Date.now(),
+                                        clickCount: verdict.clickCount,
+                                        preClickPauseMs,
+                                        pressApproachSteps,
+                                        priorMoveSteps:
+                                            priorMove?.syntheticSteps || 0,
+                                        priorMoveDurationMs:
+                                            priorMove?.durationMs || 0,
+                                        settled,
+                                    };
+                                    state.lastClickRawX = verdict.x;
+                                    state.lastClickRawY = verdict.y;
+                                    state.lastClickAdjusted = adjusted;
+                                    state.cursorX = adjusted.x;
+                                    state.cursorY = adjusted.y;
+                                    state.lastMouseMoveAt = Date.now();
+
+                                    const rewritten = {
+                                        id: verdict.id,
+                                        method: 'Input.dispatchMouseEvent',
+                                        params: {
+                                            ...verdict.params,
+                                            x: adjusted.x,
+                                            y: adjusted.y,
+                                        },
+                                        ...(verdict.sessionId
+                                            ? { sessionId: verdict.sessionId }
+                                            : {}),
+                                    };
+                                    upstreamWs.send(JSON.stringify(rewritten), {
+                                        binary: false,
+                                    });
+                                },
+                                {
+                                    id: verdict.id,
+                                    sessionId: verdict.sessionId,
+                                    action: verdict.action,
+                                },
+                            );
+                            return;
+                        }
+
+                        if (verdict.action === 'humanize_mouse_release') {
+                            const sessionKey = verdict.sessionId || '__root__';
+                            enqueueSessionWork(
+                                sessionKey,
+                                async (state) => {
+                                    const press = state.activePress;
+                                    const now = Date.now();
+                                    const elapsed = press
+                                        ? now - press.pressedAt
+                                        : Infinity;
+                                    const dwellMs = computeHumanClickDwellMs(
+                                        {
+                                            clickCount: verdict.clickCount,
+                                            elapsedMs: elapsed,
+                                        },
+                                        randInt,
+                                    );
+                                    if (dwellMs > 0) {
+                                        const ok =
+                                            await sleepAbortable(dwellMs);
+                                        if (!ok) return;
+                                    } else if (!isEntryHealthy()) {
+                                        return;
+                                    }
+
+                                    const sameSpot =
+                                        press &&
+                                        Math.hypot(
+                                            verdict.x - press.rawX,
+                                            verdict.y - press.rawY,
+                                        ) < 4;
+                                    const outX = sameSpot ? press.x : verdict.x;
+                                    const outY = sameSpot ? press.y : verdict.y;
+                                    const releasedAt = Date.now();
+                                    const totalDwellMs = press
+                                        ? Math.max(
+                                              0,
+                                              releasedAt - press.pressedAt,
+                                          )
+                                        : dwellMs;
+                                    const totalDurationMs = press
+                                        ? Math.max(
+                                              0,
+                                              releasedAt - press.startedAt,
+                                          ) + (press.priorMoveDurationMs || 0)
+                                        : dwellMs;
+                                    const totalTrajectorySteps =
+                                        (press?.priorMoveSteps || 0) +
+                                        (press?.pressApproachSteps || 0);
+                                    state.activePress = null;
+                                    state.cursorX = outX;
+                                    state.cursorY = outY;
+
+                                    entry.stats.mouseClicks += 1;
+                                    emitAudit({
+                                        level: 'info',
+                                        category: 'automation',
+                                        actor: 'cdp',
+                                        action: 'cdp.humanize.mouse_click',
+                                        outcome: 'ok',
+                                        profileId: entry.profileId,
+                                        profileName: entry.profileName,
+                                        sessionId: entry.auditSessionId,
+                                        durationMs: totalDurationMs,
+                                        message: `模拟鼠标点击 (${Math.round(press?.rawX ?? verdict.x)}, ${Math.round(press?.rawY ?? verdict.y)}) -> (${outX}, ${outY}) · 合成移动 ${totalTrajectorySteps} 步 · 点击前停顿 ${press?.preClickPauseMs ?? 0}ms · 按压驻留 ${totalDwellMs}ms`,
+                                        details: {
+                                            rawX: press?.rawX ?? verdict.x,
+                                            rawY: press?.rawY ?? verdict.y,
+                                            x: outX,
+                                            y: outY,
+                                            clickCount: verdict.clickCount,
+                                            trajectorySteps:
+                                                totalTrajectorySteps,
+                                            priorMoveSteps:
+                                                press?.priorMoveSteps || 0,
+                                            pressApproachSteps:
+                                                press?.pressApproachSteps || 0,
+                                            settled: Boolean(press?.settled),
+                                            preClickPauseMs:
+                                                press?.preClickPauseMs ?? 0,
+                                            dwellMs: totalDwellMs,
+                                        },
+                                    });
+
+                                    const rewritten = {
+                                        id: verdict.id,
+                                        method: 'Input.dispatchMouseEvent',
+                                        params: {
+                                            ...verdict.params,
+                                            x: outX,
+                                            y: outY,
+                                        },
+                                        ...(verdict.sessionId
+                                            ? { sessionId: verdict.sessionId }
+                                            : {}),
+                                    };
+                                    upstreamWs.send(JSON.stringify(rewritten), {
+                                        binary: false,
+                                    });
+                                },
+                                {
+                                    id: verdict.id,
+                                    sessionId: verdict.sessionId,
+                                    action: verdict.action,
+                                },
+                            );
+                            return;
+                        }
+
+                        if (verdict.action === 'humanize_mouse_wheel') {
+                            const sessionKey = verdict.sessionId || '__root__';
+                            enqueueSessionWork(
+                                sessionKey,
+                                async (state) => {
+                                    const startedAt = Date.now();
+                                    const steps =
+                                        startedAt - state.lastWheelAt >= 28
+                                            ? buildHumanWheelSteps(
+                                                  {
+                                                      deltaX: verdict.deltaX,
+                                                      deltaY: verdict.deltaY,
+                                                  },
+                                                  randInt,
+                                              )
+                                            : [
+                                                  {
+                                                      deltaX: verdict.deltaX,
+                                                      deltaY: verdict.deltaY,
+                                                      delayBeforeMs: 0,
+                                                  },
+                                              ];
+                                    state.lastWheelAt = startedAt;
+                                    entry.stats.mouseWheels += 1;
+
+                                    if (steps.length <= 1) {
+                                        if (!isEntryHealthy()) return;
+                                        upstreamWs.send(data, {
+                                            binary: false,
+                                        });
+                                        return;
+                                    }
+
+                                    let syntheticFrames = 0;
+                                    for (
+                                        let i = 0;
+                                        i < steps.length - 1;
+                                        i += 1
+                                    ) {
+                                        const s = steps[i];
+                                        if (s.delayBeforeMs > 0) {
+                                            const ok = await sleepAbortable(
+                                                s.delayBeforeMs,
+                                            );
+                                            if (!ok) return;
+                                        } else if (!isEntryHealthy()) {
+                                            return;
+                                        }
+                                        await sendSyntheticChecked(
+                                            'Input.dispatchMouseEvent',
+                                            {
+                                                ...verdict.params,
+                                                type: 'mouseWheel',
+                                                deltaX: s.deltaX,
+                                                deltaY: s.deltaY,
+                                            },
+                                            verdict.sessionId,
+                                        );
+                                        syntheticFrames += 1;
+                                    }
+
+                                    const lastStep = steps[steps.length - 1];
+                                    if (lastStep.delayBeforeMs > 0) {
+                                        const ok = await sleepAbortable(
+                                            lastStep.delayBeforeMs,
+                                        );
+                                        if (!ok) return;
+                                    } else if (!isEntryHealthy()) {
+                                        return;
+                                    }
+
+                                    const durationMs = Math.max(
+                                        0,
+                                        Date.now() - startedAt,
+                                    );
+                                    entry.stats.mouseWheelSyntheticSteps +=
+                                        syntheticFrames;
+                                    emitAudit({
+                                        level: 'info',
+                                        category: 'automation',
+                                        actor: 'cdp',
+                                        action: 'cdp.humanize.mouse_wheel',
+                                        outcome: 'ok',
+                                        profileId: entry.profileId,
+                                        profileName: entry.profileName,
+                                        sessionId: entry.auditSessionId,
+                                        durationMs,
+                                        message: `模拟滚轮动量拆分 · delta(${verdict.deltaX}, ${verdict.deltaY}) · ${steps.length} 帧 · 耗时 ${durationMs}ms`,
+                                        details: {
+                                            deltaX: verdict.deltaX,
+                                            deltaY: verdict.deltaY,
+                                            frames: steps.length,
+                                        },
+                                    });
+
+                                    const finalFrame = {
+                                        id: verdict.id,
+                                        method: 'Input.dispatchMouseEvent',
+                                        params: {
+                                            ...verdict.params,
+                                            type: 'mouseWheel',
+                                            deltaX: lastStep.deltaX,
+                                            deltaY: lastStep.deltaY,
+                                        },
+                                        ...(verdict.sessionId
+                                            ? { sessionId: verdict.sessionId }
+                                            : {}),
+                                    };
+                                    upstreamWs.send(
+                                        JSON.stringify(finalFrame),
+                                        {
+                                            binary: false,
+                                        },
+                                    );
+                                },
+                                {
+                                    id: verdict.id,
+                                    sessionId: verdict.sessionId,
+                                    action: verdict.action,
+                                },
+                            );
+                            return;
+                        }
+
+                        const rawFrameText = Buffer.isBuffer(data)
+                            ? data.toString('utf8')
+                            : typeof data === 'string'
+                              ? data
+                              : '';
+                        if (
+                            rawFrameText &&
+                            (rawFrameText.includes('"Runtime.evaluate"') ||
+                                rawFrameText.includes(
+                                    '"Runtime.callFunctionOn"',
+                                ))
+                        ) {
+                            entry.stats.scriptEvalCalls += 1;
+                        }
+
+                        if (entry.sessionStates.size > 0) {
+                            const sessionKey =
+                                verdict.sessionId ||
+                                extractCdpFrameSessionKey(data);
+                            const existingState =
+                                entry.sessionStates.get(sessionKey);
+                            if (existingState) {
+                                // Field transitions during multi-field `fill_form` emit `DOM.focus` or
+                                // `Runtime.callFunctionOn` between fields; reset typing burst state so each
+                                // field gets its own natural cadence and independent timeout budget.
+                                const isFieldTransition =
+                                    Boolean(rawFrameText) &&
+                                    (rawFrameText.includes('"DOM.focus"') ||
+                                        rawFrameText.includes(
+                                            '"Runtime.callFunctionOn"',
+                                        ));
+
+                                if (existingState.pendingCount > 0) {
+                                    enqueueSessionWork(
+                                        sessionKey,
+                                        async (state) => {
+                                            if (!isEntryHealthy()) return;
+                                            if (isFieldTransition) {
+                                                resetTypingBurstState(
+                                                    state,
+                                                    'field_transition',
+                                                );
+                                            }
+                                            upstreamWs.send(data, {
+                                                binary: false,
+                                            });
+                                        },
+                                    );
+                                    return;
+                                }
+                                if (isFieldTransition) {
+                                    resetTypingBurstState(
+                                        existingState,
+                                        'field_transition',
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    if (upstreamWs.readyState === WebSocketImpl.OPEN) {
+                        upstreamWs.send(data, { binary: Boolean(isBinary) });
+                    }
+                });
+
+                upstreamWs.on('message', (data, isBinary) => {
+                    if (!isBinary && entry.pendingSynthetic.size > 0) {
+                        const byteLen = Buffer.isBuffer(data)
+                            ? data.length
+                            : typeof data === 'string'
+                              ? Buffer.byteLength(data)
+                              : 2048;
+                        if (byteLen <= 1024) {
+                            try {
+                                const text = Buffer.isBuffer(data)
+                                    ? data.toString('utf8')
+                                    : String(data);
+                                const parsed = JSON.parse(text);
+                                if (
+                                    parsed &&
+                                    typeof parsed.id === 'number' &&
+                                    entry.pendingSynthetic.has(parsed.id)
+                                ) {
+                                    const pending = entry.pendingSynthetic.get(
+                                        parsed.id,
+                                    );
+                                    entry.pendingSynthetic.delete(parsed.id);
+                                    clearTimeout(pending.timer);
+                                    pending.resolve(parsed);
+                                    return;
+                                }
+                            } catch {
+                                // fall through to pass-through
+                            }
+                        }
+                    }
+                    if (clientWs.readyState === WebSocketImpl.OPEN) {
+                        clientWs.send(data, { binary: Boolean(isBinary) });
+                    }
+                });
+
+                clientWs.once('close', () => {
+                    closeSessionPair(entry, 1000, 'Client disconnected');
+                });
+                clientWs.once('error', () => {
+                    closeSessionPair(entry, 1011, 'Client socket error');
+                });
+                upstreamWs.once('close', () => {
+                    closeSessionPair(entry, 1001, 'Browser disconnected');
+                });
+                upstreamWs.once('error', () => {
+                    closeSessionPair(entry, 1011, 'Browser socket error');
+                });
+            });
+        });
+    }
+
+    return {
+        handleHttpDiscovery,
+        handleUpgrade,
+        disconnectProfileSessions,
+        disconnectActiveSlotSessions,
+        closeAll,
+        closeAllSessions: closeAll,
+        getActiveSessionCount: () => sessions.size,
+        getProfileSessionCount: (profileId) => {
+            let count = 0;
+            for (const entry of sessions) {
+                if (!entry.closed && entry.profileId === profileId) {
+                    count += 1;
+                }
+            }
+            return count;
+        },
+        getActiveSlotSessionCount: () => {
+            let count = 0;
+            for (const entry of sessions) {
+                if (!entry.closed && entry.isActiveSlot) {
+                    count += 1;
+                }
+            }
+            return count;
+        },
+        getAllProfileSessionCounts,
+    };
+}

@@ -1,0 +1,120 @@
+:root {
+    --mc-workspace-inset: 24px;
+    --mc-font-size-title: 20px;
+    --mc-font-size-name: var(--mc-font-size-body);
+    --mc-font-size-body: 14px;
+    --mc-font-size-meta: 13px;
+    --mc-font-ui:
+        'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI',
+        'Microsoft YaHei UI', 'PingFang SC', 'Microsoft YaHei',
+        'Noto Sans CJK SC', sans-serif;
+    --mc-font-display: 'Segoe UI Variable Display', var(--mc-font-ui);
+}
+
+@media (max-width: 900px) {
+    :root {
+        --mc-workspace-inset: 16px;
+    }
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    background: transparent;
+    font-family: var(--mc-font-ui);
+    font-size: var(--mc-font-size-body);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+}
+
+#root {
+    height: 100vh;
+    width: 100vw;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: transparent;
+}
+
+/* 允许日志、详情字段、代码与输入框选中复制 */
+input,
+textarea,
+code,
+pre,
+[data-selectable='true'] {
+    user-select: text;
+}
+
+/* Electron 原生标题栏拖动区域 */
+.win11-drag {
+    -webkit-app-region: drag;
+}
+
+.win11-no-drag {
+    -webkit-app-region: no-drag;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    tr[aria-selected='false']:not(:hover):not(:focus-within)
+        .mc-environment-row-menu:not([aria-expanded='true']) {
+        opacity: 0;
+    }
+}
+
+/* Windows 11 纤细滚动条 */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: rgba(128, 128, 128, 0.35);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: rgba(128, 128, 128, 0.58);
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+    }
+}
+
+@media (forced-colors: active) {
+    button[aria-current='page'],
+    button[aria-pressed='true'],
+    [role='tab'][aria-selected='true'],
+    tr[aria-selected='true'] {
+        outline: 1px solid Highlight;
+        outline-offset: -1px;
+    }
+}

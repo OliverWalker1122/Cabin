@@ -1,0 +1,69 @@
+name: Verify Cabin desktop GUI
+description: Drive the built Electron workspace or an installed Cabin application in a desktop session
+inputs:
+  mode:
+    description: Run the source desktop scenarios or the packaged application smoke test
+    required: false
+    default: source
+  executable:
+    description: Absolute path to the installed Cabin executable when mode is packaged
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Prepare the Ubuntu desktop session
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends xvfb xauth dbus-daemon openbox wmctrl gnome-keyring libsecret-tools fonts-noto-cjk
+
+    - name: Enable the Electron development binary's sandbox helper
+      if: runner.os == 'Linux' && inputs.mode == 'source'
+      shell: bash
+      run: |
+        sudo chown root:root node_modules/electron/dist/chrome-sandbox
+        sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+
+    - name: Run desktop interactions
+      shell: bash
+      env:
+        CABIN_GUI_MODE: ${{ inputs.mode }}
+        CABIN_GUI_EXECUTABLE: ${{ inputs.executable }}
+        SKIP_DOTENV: 'true'
+        DOTENV_CONFIG_PATH: '/dev/null'
+      run: |
+        case "$CABIN_GUI_MODE" in
+          source) gui_command=(npm run test:ui -- --desktop-only) ;;
+          packaged) gui_command=(node scripts/verify-packaged-gui.mjs "${CABIN_GUI_EXECUTABLE:?Missing installed Cabin binary}") ;;
+          *) echo "Unknown GUI verification mode" >&2; exit 2 ;;
+        esac
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          session_dir="$(mktemp -d "$RUNNER_TEMP/cabin-desktop-XXXXXX")"
+          export XDG_RUNTIME_DIR="$session_dir/run" XDG_DATA_HOME="$session_dir/data"
+          export XDG_CONFIG_HOME="$session_dir/config" XDG_CURRENT_DESKTOP=GNOME
+          install -d -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' bash -eu -c '
+            printf %s cabin-ci-fixture | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            printf %s ready | timeout 20 secret-tool store --label=Cabin-CI cabin-test readiness
+            openbox > /dev/null 2>&1 &
+            for attempt in {1..50}; do
+              if wmctrl -m >/dev/null 2>&1; then break; fi
+              sleep 0.1
+            done
+            wmctrl -m
+            "$@"
+          ' _ "${gui_command[@]}"
+        elif [[ "$RUNNER_OS" == macOS ]]; then
+          session_dir="$(mktemp -d "$RUNNER_TEMP/cabin-desktop-XXXXXX")"
+          keychain="$session_dir/cabin.keychain-db"
+          previous_keychain="$(security default-keychain -d user | sed -E 's/^[[:space:]]*"//; s/"$//')"
+          security create-keychain -p cabin-ci-fixture "$keychain"
+          trap 'security default-keychain -d user -s "$previous_keychain"; security delete-keychain "$keychain"' EXIT
+          security unlock-keychain -p cabin-ci-fixture "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security default-keychain -d user -s "$keychain"
+          "${gui_command[@]}"
+        else
+          "${gui_command[@]}"
+        fi

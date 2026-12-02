@@ -1,0 +1,706 @@
+import { APP_VERSION } from '../domain/appVersion.js';
+import { LEGACY_MCP_VERSIONS, MCP_VERSIONS, MODERN_MCP_VERSION, requestVersion, unsupportedVersion } from '../domain/mcpProtocol.js';
+import {
+    createValidationError,
+    sanitizeAutomationErrorMessage,
+    validateManageProfileArgs,
+    validateProfileAction,
+    validateProfileListFilters,
+} from '../domain/automationPolicy.js';
+
+export const SUPPORTED_MCP_PROTOCOL_VERSIONS = LEGACY_MCP_VERSIONS;
+export const DEFAULT_MCP_PROTOCOL_VERSION = '2025-06-18';
+export const DEFAULT_MCP_SERVER_NAME = 'cabin-mcp';
+export const DEFAULT_MCP_SERVER_VERSION = APP_VERSION;
+
+export const MCP_RESOURCES = [
+    {
+        uri: 'multichrome://status',
+        name: 'Cabin Status',
+        description:
+            'Current Cabin local CDP endpoint, active target profile, and running profile counts.',
+        mimeType: 'application/json',
+    },
+    {
+        uri: 'multichrome://profiles',
+        name: 'Cabin Browser Profiles',
+        description:
+            'Sanitized list of Cabin browser profiles with redacted proxy state and guarded CDP endpoints.',
+        mimeType: 'application/json',
+    },
+    {
+        uri: 'multichrome://playbook',
+        name: 'Cabin AI Agent Playbook',
+        description:
+            'Token-free AI-First orchestration rules for pooling idle profiles, acquiring leases, managing bound proxies, and handing off checkpoints.',
+        mimeType: 'text/markdown',
+    },
+];
+
+const PROFILE_SELECTOR_PROPERTIES = {
+    profileId: {
+        type: 'string',
+        format: 'uuid',
+        description: 'Target profile UUID (provide either profileId or name).',
+    },
+    name: {
+        type: 'string',
+        description:
+            'Exact profile name in Cabin, e.g. "Profile-1" (provide either profileId or name).',
+    },
+};
+
+export const MCP_TOOLS = [
+    {
+        name: 'list_profiles',
+        description:
+            'List Cabin browser profiles, their proxy status, active target flag, and guarded CDP WebSocket endpoints.',
+        annotations: {
+            title: 'List Browser Profiles',
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+        },
+        inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+                view: { type: 'string', enum: ['summary', 'detail'], description: 'Use summary for discovery and detail for inspection.' },
+                limit: { type: 'integer', minimum: 1, maximum: 200 },
+                offset: { type: 'integer', minimum: 0 },
+                group: {
+                    type: 'string',
+                    description: 'Optional group name filter.',
+                },
+                tag: {
+                    type: 'string',
+                    description: 'Optional tag filter.',
+                },
+                status: {
+                    type: 'string',
+                    enum: ['all', 'running', 'stopped', 'idle', 'attention'],
+                    description:
+                        'Filter by state (`idle` returns running profiles with zero active sessions, no lease, and no checkpoint; `attention` returns profiles flagged with a checkpoint; defaults to all).',
+                },
+                query: {
+                    type: 'string',
+                    description:
+                        'Optional case-insensitive substring matching profile name, notes, or id.',
+                },
+            },
+        },
+    },
+    {
+        name: 'start_profile',
+        description:
+            'Launch a Cabin profile with its Fail-Closed proxy, timezone and language coherence, and C++ fingerprint seed, then return its guarded CDP endpoint for @playwright/mcp, chrome-devtools-mcp, or Playwright connectOverCDP.',
+        annotations: {
+            title: 'Start Browser Profile',
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: true,
+        },
+        inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            oneOf: [{ required: ['profileId'] }, { required: ['name'] }],
+            properties: {
+                ...PROFILE_SELECTOR_PROPERTIES,
+                setActive: {
+                    type: 'boolean',
+                    description:
+                        'Set this profile as the active default CDP target on http://127.0.0.1:<port> (defaults to true when the active slot is free).',
+                },
+                background: {
+                    type: 'boolean',
+                    description:
+                        'Launch without stealing OS foreground focus (defaults to true for AI workflows).',
+                },
+                leaseOwner: {
+                    type: 'string',
+                    description:
+                        'Optional agent identifier to acquire an exclusive concurrency lease on this profile.',
+                },
+                leaseTtlSeconds: {
+                    type: 'integer',
+                    minimum: 10,
+                    maximum: 86400,
+                    description:
+                        'Optional lease duration in seconds when leaseOwner is set (defaults to 900).',
+                },
+                forceLease: {
+                    type: 'boolean',
+                    description:
+                        'Override an existing lease held by another agent (defaults to false).',
+                },
+            },
+        },
+    },
+    {
+        name: 'stop_profile',
+        description:
+            'Close all pages in the selected profile, including unsaved work. A shared proxy may stay warm for other profiles.',
+        annotations: {
+            title: 'Stop Browser Profile',
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+        },
+        inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            oneOf: [{ required: ['profileId'] }, { required: ['name'] }],
+            properties: {
+                ...PROFILE_SELECTOR_PROPERTIES,
+                clearCache: {
+                    type: 'boolean',
+                    description:
+                        'Optionally clear HTTP, code, and GPU caches right after stopping while keeping cookies intact.',
+                },
+                leaseOwner: {
+                    type: 'string',
+                    description:
+                        'Optional lease owner identifier verifying caller ownership before stopping.',
+                },
+                forceLease: {
+                    type: 'boolean',
+                    description:
+                        'Force stop even if leased by another agent (defaults to false).',
+                },
+            },
+        },
+    },
+    {
+        name: 'switch_active_profile',
+        description:
+            'Switch which running Cabin profile is exposed at the default CDP endpoint http://127.0.0.1:<port> (used by @playwright/mcp or chrome-devtools-mcp).',
+        annotations: {
+            title: 'Switch Active CDP Target Profile',
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+        },
+        inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            oneOf: [{ required: ['profileId'] }, { required: ['name'] }],
+            properties: {
+                ...PROFILE_SELECTOR_PROPERTIES,
+            },
+        },
+    },
+    {
+        name: 'manage_profile',
+        description:
+            'Provision or govern Cabin profile infrastructure: create, clone, rotate bound managed proxy IP (`rotate_ip`), clear disk cache, import or export cookies over native CDP, acquire or release concurrency leases, and flag or clear risk checkpoints.',
+        annotations: {
+            title: 'Manage Profile Infrastructure',
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: false,
+            openWorldHint: true,
+        },
+        inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['action'],
+            properties: {
+                action: {
+                    type: 'string',
+                    enum: [
+                        'create',
+                        'clone',
+                        'rotate_ip',
+                        'clear_cache',
+                        'export_cookies',
+                        'import_cookies',
+                        'acquire_lease',
+                        'release_lease',
+                        'flag_checkpoint',
+                        'clear_checkpoint',
+                    ],
+                    description: 'Infrastructure or governance operation to execute.',
+                },
+                ...PROFILE_SELECTOR_PROPERTIES,
+                newName: {
+                    type: 'string',
+                    description: 'Optional name for the cloned profile (`clone`).',
+                },
+                groupName: {
+                    type: 'string',
+                    description: 'Optional group name when creating a profile (`create`).',
+                },
+                notes: {
+                    type: 'string',
+                    description: 'Optional profile notes (`create`).',
+                },
+                browserEngine: {
+                    type: 'string',
+                    enum: ['system-chrome', 'fingerprint-chromium'],
+                    description: 'Browser engine when creating a profile (`create`).',
+                },
+                proxyId: {
+                    type: 'string',
+                    format: 'uuid',
+                    description: 'Optional managed proxy UUID to bind (`create`).',
+                },
+                tags: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: 'Optional tags when creating a profile (`create`).',
+                },
+                startupUrl: {
+                    type: 'string',
+                    description: 'Optional startup http(s) URL (`create`).',
+                },
+                format: {
+                    type: 'string',
+                    enum: ['json', 'netscape'],
+                    description: 'Cookie serialization format for `export_cookies` (defaults to json).',
+                },
+                cookiesText: {
+                    type: 'string',
+                    description: 'JSON or Netscape cookie payload for `import_cookies`.',
+                },
+                cookies: {
+                    description: 'Alias for `cookiesText`: accepts JSON or Netscape string or JSON cookie array for `import_cookies`.',
+                },
+                leaseOwner: {
+                    type: 'string',
+                    description: 'Agent identifier for `acquire_lease`, `release_lease`, `flag_checkpoint`, or `clear_checkpoint`.',
+                },
+                leaseTtlSeconds: {
+                    type: 'integer',
+                    minimum: 10,
+                    maximum: 86400,
+                    description: 'Lease duration in seconds for `acquire_lease` (defaults to 900).',
+                },
+                force: {
+                    type: 'boolean',
+                    description: 'Force override on `acquire_lease` or `release_lease`.',
+                },
+                checkpointKind: {
+                    type: 'string',
+                    enum: ['captcha', 'two_factor', 'auth_expired', 'rate_limited', 'attention'],
+                    description: 'Checkpoint category for `flag_checkpoint`.',
+                },
+                kind: {
+                    type: 'string',
+                    enum: ['captcha', 'two_factor', 'auth_expired', 'rate_limited', 'attention'],
+                    description: 'Alias for `checkpointKind` on `flag_checkpoint`.',
+                },
+                message: {
+                    type: 'string',
+                    description: 'Optional sanitized context note (up to 240 chars) for `flag_checkpoint`.',
+                },
+            },
+        },
+    },
+];
+
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function buildJsonRpcResult(id, result) {
+    return { jsonrpc: '2.0', id, result };
+}
+
+function buildJsonRpcError(id, code, message) {
+    return {
+        jsonrpc: '2.0',
+        id,
+        error: {
+            code,
+            message: sanitizeAutomationErrorMessage(
+                message,
+                'MCP request failed',
+            ),
+        },
+    };
+}
+
+function buildToolSuccess(structuredData) {
+    return {
+        content: [
+            {
+                type: 'text',
+                text: JSON.stringify(structuredData, null, 2),
+            },
+        ],
+        structuredContent: structuredData,
+        isError: false,
+    };
+}
+
+function buildToolError(error) {
+    const safeMessage = sanitizeAutomationErrorMessage(
+        error,
+        'Tool execution failed',
+    );
+    const errorCode =
+        error && typeof error === 'object' && typeof error.code === 'string'
+            ? error.code
+            : 'TOOL_EXECUTION_ERROR';
+
+    return {
+        content: [
+            {
+                type: 'text',
+                text: JSON.stringify(
+                    {
+                        ok: false,
+                        error: { code: errorCode, message: safeMessage },
+                    },
+                    null,
+                    2,
+                ),
+            },
+        ],
+        isError: true,
+    };
+}
+
+export function createMcpHandler({
+    backend,
+    serverName = DEFAULT_MCP_SERVER_NAME,
+    serverVersion = DEFAULT_MCP_SERVER_VERSION,
+    onAuditEvent = null,
+}) {
+    if (!backend || typeof backend !== 'object') {
+        throw new Error('createMcpHandler requires a backend implementation');
+    }
+
+    function emitAudit(event) {
+        if (typeof onAuditEvent !== 'function') return;
+        try {
+            onAuditEvent(event);
+        } catch {
+            // ignore audit sink errors
+        }
+    }
+
+    function summarizeMcpArgs(toolName, args) {
+        if (!args || typeof args !== 'object') return {};
+        const summary = {};
+        if (typeof args.action === 'string') summary.action = args.action;
+        if (typeof args.profileId === 'string')
+            summary.profileId = args.profileId;
+        if (typeof args.name === 'string') summary.name = args.name;
+        if (typeof args.status === 'string') summary.status = args.status;
+        if (typeof args.group === 'string') summary.group = args.group;
+        if (typeof args.tag === 'string') summary.tag = args.tag;
+        if (typeof args.leaseOwner === 'string')
+            summary.leaseOwner = args.leaseOwner;
+        if (typeof args.checkpointKind === 'string' || typeof args.kind === 'string')
+            summary.checkpointKind = args.checkpointKind || args.kind;
+        if (typeof args.setActive === 'boolean')
+            summary.setActive = args.setActive;
+        if (typeof args.clearCache === 'boolean')
+            summary.clearCache = args.clearCache;
+        if (toolName === 'manage_profile' && args.action === 'import_cookies') {
+            summary.hasCookiePayload = Boolean(
+                args.cookiesText || args.cookies,
+            );
+        }
+        return summary;
+    }
+
+    function extractProfileIdentity(args, result) {
+        const profileId =
+            (typeof result?.profileId === 'string' && result.profileId) ||
+            (typeof result?.activeProfileId === 'string' &&
+                result.activeProfileId) ||
+            (typeof result?.profile?.id === 'string' && result.profile.id) ||
+            (typeof args?.profileId === 'string' && args.profileId) ||
+            undefined;
+        const profileName =
+            (typeof result?.name === 'string' && result.name) ||
+            (typeof result?.profile?.name === 'string' &&
+                result.profile.name) ||
+            (typeof args?.name === 'string' && args.name) ||
+            undefined;
+        return { profileId, profileName };
+    }
+
+    async function executeTool(name, rawArgs) {
+        if (rawArgs !== undefined && !isPlainObject(rawArgs)) {
+            throw createValidationError(
+                'Tool arguments must be a JSON object',
+                'INVALID_ARGUMENTS',
+                400,
+            );
+        }
+        const args = rawArgs || {};
+
+        switch (name) {
+            case 'list_profiles': {
+                const filters = validateProfileListFilters(args);
+                return backend.listProfiles(filters);
+            }
+            case 'start_profile': {
+                return backend.startProfile(validateProfileAction(args, true));
+            }
+            case 'stop_profile': {
+                const selector = validateProfileAction(args);
+                return backend.stopProfile(selector);
+            }
+            case 'switch_active_profile': {
+                const selector = validateProfileAction(args);
+                return backend.switchActiveProfile(selector);
+            }
+            case 'manage_profile': {
+                const validated = validateManageProfileArgs(args);
+                return backend.manageProfile(validated);
+            }
+            default: {
+                const unknownErr = new Error(`Unknown MCP tool: ${String(name)}`);
+                unknownErr.isUnknownTool = true;
+                throw unknownErr;
+            }
+        }
+    }
+
+    async function handleSingleMessage(msg) {
+        const version = requestVersion(msg);
+        if (version && !MCP_VERSIONS.includes(version)) return unsupportedVersion(msg?.id, version);
+        const response = await dispatch(msg);
+        if (version === MODERN_MCP_VERSION && response?.result) response.result.resultType = 'complete';
+        return response;
+    }
+
+    async function dispatch(msg) {
+        if (!isPlainObject(msg) || msg.jsonrpc !== '2.0') {
+            return buildJsonRpcError(
+                isPlainObject(msg) && 'id' in msg ? msg.id : null,
+                -32600,
+                'Invalid JSON-RPC 2.0 request',
+            );
+        }
+
+        const hasId = Object.prototype.hasOwnProperty.call(msg, 'id');
+        if (!hasId) {
+            return null;
+        }
+        const id = msg.id;
+
+        if (typeof msg.method !== 'string' || !msg.method.trim()) {
+            return buildJsonRpcError(id, -32600, 'Missing JSON-RPC method');
+        }
+
+        const method = msg.method;
+        const params = isPlainObject(msg.params) ? msg.params : {};
+
+        try {
+            switch (method) {
+                case 'server/discover':
+                    return buildJsonRpcResult(id, {
+                        resultType: 'complete', supportedVersions: MCP_VERSIONS, capabilities: { tools: {}, resources: {} },
+                        _meta: { 'io.modelcontextprotocol/serverInfo': { name: serverName, version: serverVersion } },
+                    });
+                case 'initialize': {
+                    const requestedVersion =
+                        typeof params.protocolVersion === 'string'
+                            ? params.protocolVersion
+                            : '';
+                    const negotiatedVersion =
+                        SUPPORTED_MCP_PROTOCOL_VERSIONS.includes(requestedVersion)
+                            ? requestedVersion
+                            : DEFAULT_MCP_PROTOCOL_VERSION;
+
+                    return buildJsonRpcResult(id, {
+                        protocolVersion: negotiatedVersion,
+                        capabilities: {
+                            tools: { listChanged: false },
+                            resources: { subscribe: false, listChanged: false },
+                        },
+                        serverInfo: { name: serverName, version: serverVersion },
+                        instructions:
+                            'Cabin manages persistent browser profiles and fail-closed proxy routing. Use start_profile or switch_active_profile to select a profile, then use standard @playwright/mcp, chrome-devtools-mcp, or Playwright connectOverCDP against the profile-specific profileCdpEndpoint or wsEndpoint for all page automation. Keep all page interactions trusted: always use native click, fill, fill_form, type_text, and press_key tools so Guarded CDP shapes realistic pointer curves and keystroke rhythms; never mutate inputs (.value =) or trigger el.click() or dispatchEvent via evaluate_script (reserve evaluate_script for read-only inspection), and prefer type_text or chunked input for >= 100-char fields.',
+                    });
+                }
+
+                case 'ping':
+                    return buildJsonRpcResult(id, {});
+
+                case 'tools/list':
+                    return buildJsonRpcResult(id, { tools: MCP_TOOLS });
+
+                case 'tools/call': {
+                    const toolName =
+                        typeof params.name === 'string' ? params.name.trim() : '';
+                    if (!toolName) {
+                        return buildJsonRpcError(
+                            id,
+                            -32602,
+                            'Missing required parameter: name',
+                        );
+                    }
+                    const startedAt = Date.now();
+                    const safeArgs = isPlainObject(params.arguments)
+                        ? params.arguments
+                        : {};
+                    const actionLabel =
+                        toolName === 'manage_profile' &&
+                        typeof safeArgs.action === 'string'
+                            ? `${toolName}:${safeArgs.action}`
+                            : toolName;
+                    try {
+                        const data = await executeTool(toolName, params.arguments);
+                        const durationMs = Math.max(0, Date.now() - startedAt);
+                        const { profileId, profileName } =
+                            extractProfileIdentity(safeArgs, data);
+                        const targetLabel = profileName
+                            ? ` [${profileName}]`
+                            : '';
+                        emitAudit({
+                            level: 'info',
+                            category: 'automation',
+                            actor: 'mcp',
+                            action: `mcp.${actionLabel}`,
+                            outcome: 'ok',
+                            profileId,
+                            profileName,
+                            durationMs,
+                            message: `MCP 调用 ${actionLabel}${targetLabel} 成功（${durationMs}ms）`,
+                            details: summarizeMcpArgs(toolName, safeArgs),
+                        });
+                        return buildJsonRpcResult(id, buildToolSuccess(data));
+                    } catch (toolErr) {
+                        const durationMs = Math.max(0, Date.now() - startedAt);
+                        const { profileId, profileName } =
+                            extractProfileIdentity(safeArgs, null);
+                        const errMessage = sanitizeAutomationErrorMessage(
+                            toolErr,
+                            'Tool execution failed',
+                        );
+                        emitAudit({
+                            level: 'warn',
+                            category: 'automation',
+                            actor: 'mcp',
+                            action: `mcp.${actionLabel}`,
+                            outcome: 'error',
+                            profileId,
+                            profileName,
+                            durationMs,
+                            message: `MCP 调用 ${actionLabel}${profileName ? ` [${profileName}]` : ''} 失败: ${errMessage}`,
+                            details: {
+                                ...summarizeMcpArgs(toolName, safeArgs),
+                                errorCode:
+                                    toolErr &&
+                                    typeof toolErr === 'object' &&
+                                    typeof toolErr.code === 'string'
+                                        ? toolErr.code
+                                        : 'TOOL_EXECUTION_ERROR',
+                            },
+                        });
+                        if (toolErr && toolErr.isUnknownTool) {
+                            return buildJsonRpcError(id, -32602, toolErr.message);
+                        }
+                        return buildJsonRpcResult(id, buildToolError(toolErr));
+                    }
+                }
+
+                case 'resources/list':
+                    return buildJsonRpcResult(id, { resources: MCP_RESOURCES });
+
+                case 'resources/templates/list':
+                    return buildJsonRpcResult(id, { resourceTemplates: [] });
+
+                case 'resources/read': {
+                    const uri =
+                        typeof params.uri === 'string' ? params.uri.trim() : '';
+                    if (uri === 'multichrome://status') {
+                        const statusData = await backend.getStatus();
+                        return buildJsonRpcResult(id, {
+                            contents: [
+                                {
+                                    uri,
+                                    mimeType: 'application/json',
+                                    text: JSON.stringify(statusData, null, 2),
+                                },
+                            ],
+                        });
+                    }
+                    if (uri === 'multichrome://profiles') {
+                        const profilesData = await backend.listProfiles({});
+                        return buildJsonRpcResult(id, {
+                            contents: [
+                                {
+                                    uri,
+                                    mimeType: 'application/json',
+                                    text: JSON.stringify(profilesData, null, 2),
+                                },
+                            ],
+                        });
+                    }
+                    if (uri === 'multichrome://playbook') {
+                        const playbookLines = [
+                            '# Cabin AI-First Agent Playbook',
+                            '',
+                            '1. Discover ready profiles: call `list_profiles` with `status: "idle"` (excludes busy, leased, and checkpoint-flagged profiles).',
+                            '2. Start safely without stealing focus: call `start_profile` with `leaseOwner: "<agent-id>"` (`background: true` is automatic). Use the returned profile-scoped `wsEndpoint` (`browser.contexts()[0]`) for parallel sessions.',
+                            '3. Keep page interactions trusted: always use native CDP click, scroll, and typing tools so Guarded CDP shapes realistic pointer curves and keystroke rhythms. Avoid `evaluate_script` DOM `el.click()` or synthetic `dispatchEvent(new MouseEvent/KeyboardEvent)` (`isTrusted: false`). For inputs >= 100 chars on Puppeteer/`chrome-devtools-mcp`, prefer `type_text` (or chunked input) because Puppeteer `fill()` falls back to direct `el.value` assignment at 100+ chars.',
+                            '4. Respect rate limits: on HTTP 429, pause the affected task, observe Retry-After when available, and flag the profile with action: "flag_checkpoint", checkpointKind: "rate_limited".',
+                            '5. Never bypass CAPTCHAs: if gated by a CAPTCHA or 2FA challenge, stop page interaction immediately and call `manage_profile` with `action: "flag_checkpoint", checkpointKind: "captcha"` (or `"two_factor"`) so the desktop cockpit highlights the profile for human handoff.',
+                            '6. Clean up: call `stop_profile` (with `leaseOwner`) or `manage_profile(action: "release_lease")` when the task completes.',
+                        ];
+                        return buildJsonRpcResult(id, {
+                            contents: [
+                                {
+                                    uri,
+                                    mimeType: 'text/markdown',
+                                    text: playbookLines.join('\n'),
+                                },
+                            ],
+                        });
+                    }
+                    return buildJsonRpcError(
+                        id,
+                        -32602,
+                        `Unknown resource URI: ${uri || '(empty)'}`,
+                    );
+                }
+
+                case 'prompts/list':
+                    return buildJsonRpcResult(id, { prompts: [] });
+
+                default:
+                    return buildJsonRpcError(
+                        id,
+                        -32601,
+                        `Method not found: ${method}`,
+                    );
+            }
+        } catch (err) {
+            return buildJsonRpcError(id, -32603, err);
+        }
+    }
+
+    async function handlePayload(payload) {
+        if (Array.isArray(payload)) {
+            if (payload.length === 0) {
+                return buildJsonRpcError(
+                    null,
+                    -32600,
+                    'Empty JSON-RPC batch is invalid',
+                );
+            }
+            const responses = [];
+            for (const item of payload) {
+                const res = await handleSingleMessage(item);
+                if (res !== null) {
+                    responses.push(res);
+                }
+            }
+            return responses.length > 0 ? responses : null;
+        }
+        return handleSingleMessage(payload);
+    }
+
+    return { handlePayload };
+}

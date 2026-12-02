@@ -1,0 +1,347 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  # 1. 发布前强制校验：版本号一致、类型检查、Lint、单元与集成测试
+  verify:
+    name: Pre-Release Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify tag matches package.json version and CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          echo "Tag version: $TAG_VERSION, package.json version: $PKG_VERSION"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::Tag v$TAG_VERSION does not match package.json version $PKG_VERSION"
+            exit 1
+          fi
+          node scripts/extract-release-notes.mjs --version "$GITHUB_REF_NAME" --check-only
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check & lint
+        run: |
+          npm run check
+          npm run lint
+
+      - name: Prepare verified sing-box core & run tests
+        run: |
+          npm run prepare:singbox
+          npm test
+
+  # 2. Windows (x64 NSIS) 构建与打包
+  build-windows:
+    name: Build Windows (x64)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build application
+        run: npm run build
+
+      - name: Prepare verified sing-box core
+        run: npm run prepare:singbox
+
+      - name: Verify Windows browser, desktop and MCP clients
+        uses: ./.github/actions/verify-windows
+        env:
+          SKIP_DOTENV: 'true'
+          DOTENV_CONFIG_PATH: '/dev/null'
+
+      - name: Package Windows installer
+        run: npm run package:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Install the NSIS release candidate
+        id: installed
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -Path 'release/Cabin*.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $destination = Join-Path $env:RUNNER_TEMP 'cabin-package-acceptance'
+          $installer = Start-Process -FilePath $installers[0].FullName -ArgumentList @('/S', '/currentuser', "/D=$destination") -WindowStyle Hidden -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Installer returned $($installer.ExitCode)" }
+          $binary = (Resolve-Path -LiteralPath (Join-Path $destination 'Cabin.exe')).Path
+          "executable=$binary" >> $env:GITHUB_OUTPUT
+
+      - name: Test the installed Windows GUI
+        uses: ./.github/actions/verify-desktop-gui
+        with:
+          mode: packaged
+          executable: ${{ steps.installed.outputs.executable }}
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: release/Cabin*.exe
+          if-no-files-found: error
+          retention-days: 5
+
+  # 3. macOS (Apple Silicon arm64 DMG & ZIP) 构建与打包
+  # better-sqlite3 采用 N-API 并内置 prebuilds/darwin-arm64.node（koffi 仅在 win32 加载），
+  # 优先在零排队的 macos-15-intel 交叉构建原生 arm64 安装包并通过 lipo 校验架构，若失败则自动回退 macos-15
+  build-macos:
+    name: Build macOS (arm64 · cross on macos-15-intel)
+    needs: verify
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build application
+        run: npm run build
+
+      - name: Package macOS arm64 installers
+        run: npm run package:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Verify packaged Mach-O binaries are native arm64
+        shell: bash
+        run: |
+          APP_BIN="release/mac-arm64/Cabin.app/Contents/MacOS/Cabin"
+          SQLITE_BIN="release/mac-arm64/Cabin.app/Contents/Resources/app.asar.unpacked/node_modules/better-sqlite3/prebuilds/darwin-arm64.node"
+          test -f "$APP_BIN"
+          test -f "$SQLITE_BIN"
+          APP_ARCH="$(lipo -archs "$APP_BIN")"
+          SQLITE_ARCH="$(lipo -archs "$SQLITE_BIN")"
+          echo "Cabin arch=$APP_ARCH | better-sqlite3 arch=$SQLITE_ARCH"
+          [ "$APP_ARCH" = "arm64" ]
+          [ "$SQLITE_ARCH" = "arm64" ]
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: |
+            release/Cabin*.dmg
+            release/Cabin*.zip
+          if-no-files-found: error
+          retention-days: 5
+
+  build-macos-fallback:
+    name: Build macOS (arm64 · macos-15 fallback)
+    needs: [ verify, build-macos ]
+    if: always() && needs.verify.result == 'success' && needs.build-macos.result != 'success'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build application
+        run: npm run build
+
+      - name: Package macOS arm64 installers
+        run: npm run package:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: |
+            release/Cabin*.dmg
+            release/Cabin*.zip
+          if-no-files-found: error
+          retention-days: 5
+
+  verify-macos-gui:
+    name: Test the candidate DMG on Apple Silicon
+    needs: [ build-macos, build-macos-fallback ]
+    if: ${{ !cancelled() && (needs.build-macos.result == 'success' || needs.build-macos-fallback.result == 'success') }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: 'npm'
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-macos
+          path: release
+      - name: Install Cabin from the candidate DMG
+        id: installed
+        shell: bash
+        run: |
+          shopt -s nullglob
+          images=(release/Cabin*.dmg)
+          [[ ${#images[@]} == 1 ]]
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/cabin-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${images[0]}"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          ditto "$mount_dir/Cabin.app" "$RUNNER_TEMP/Cabin.app"
+          echo "executable=$RUNNER_TEMP/Cabin.app/Contents/MacOS/Cabin" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/verify-desktop-gui
+        with:
+          mode: packaged
+          executable: ${{ steps.installed.outputs.executable }}
+
+  # 4. Linux (x64 AppImage & DEB) 构建与打包
+  build-linux:
+    name: Build Linux (x64)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build application
+        run: npm run build
+
+      - name: Package Linux installers
+        run: npm run package:linux
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Install the candidate DEB
+        shell: bash
+        run: |
+          shopt -s nullglob
+          packages=(./release/cabin_*.deb)
+          [[ ${#packages[@]} == 1 ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y "${packages[0]}"
+          test -x /usr/bin/cabin
+
+      - name: Test the installed Linux GUI
+        uses: ./.github/actions/verify-desktop-gui
+        with:
+          mode: packaged
+          executable: /usr/bin/cabin
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: |
+            release/Cabin*.AppImage
+            release/cabin_*.deb
+          if-no-files-found: error
+          retention-days: 5
+
+  # 5. 汇总三端产物、生成 SHA256SUMS.txt 并自动发布 GitHub Release
+  publish-release:
+    name: Publish Multi-Platform Release
+    needs: [ build-windows, build-linux, verify-macos-gui ]
+    runs-on: ubuntu-latest
+    if: >-
+      always() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.build-windows.result == 'success' &&
+      needs.build-linux.result == 'success' &&
+      needs.verify-macos-gui.result == 'success'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          ls -la
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        continue-on-error: true
+        with:
+          subject-path: |
+            release-assets/*.exe
+            release-assets/*.dmg
+            release-assets/*.zip
+            release-assets/*.AppImage
+            release-assets/*.deb
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          node scripts/extract-release-notes.mjs --version "${GITHUB_REF_NAME}" --output release-notes.md
+          cat release-notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: Cabin ${{ github.ref_name }}
+          body_path: release-notes.md
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.exe
+            release-assets/*.dmg
+            release-assets/*.zip
+            release-assets/*.AppImage
+            release-assets/*.deb
+            release-assets/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

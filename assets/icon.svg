@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Cabin — two orbital capsules</title>
+  <defs>
+    <linearGradient id="space" x2="0.8" y2="1">
+      <stop stop-color="#234671"/>
+      <stop offset="1" stop-color="#101f40"/>
+    </linearGradient>
+    <g id="capsule">
+      <path d="M-20-86h40l5 19h-50z" fill="#f6a65e"/>
+      <path d="M-24-66q24-8 48 0C47-47 72 6 75 46q-75 25-150 0c3-40 28-93 51-112Z" fill="currentColor"/>
+      <circle cy="-2" r="28" fill="#183454"/>
+      <circle cy="-2" r="18" fill="#71d6e3"/>
+      <path d="M-73 56q73 24 146 0l-7 25q-66 22-132 0z" fill="currentColor"/>
+    </g>
+  </defs>
+  <rect x="12" y="12" width="488" height="488" rx="112" fill="url(#space)"/>
+  <path d="m111 96 4 12 12 4-12 4-4 12-4-12-12-4 12-4Zm277 250 4 12 12 4-12 4-4 12-4-12-12-4 12-4Z" fill="#acdbe9"/>
+  <use href="#capsule" color="#8dc7dd" transform="translate(355 164) rotate(24) scale(.90)"/>
+  <use href="#capsule" color="#f2f7fa" transform="translate(185 301) rotate(-21) scale(1.35)"/>
+</svg>

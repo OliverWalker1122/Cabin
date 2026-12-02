@@ -1,0 +1,39 @@
+/* These tokens belong to the title and navigation, including their Fluent controls.
+   Popovers are portaled into the workspace theme. */
+@media not (forced-colors: active) {
+    :root[data-palette='cabin'] .mc-shell-chrome {
+        color-scheme: dark;
+        --colorNeutralForeground1: var(--cabin-hull);
+        --colorNeutralForeground2: var(--cabin-hull);
+        --colorNeutralForeground1Hover: var(--cabin-hull);
+        --colorNeutralForeground2Hover: var(--cabin-hull);
+        --colorNeutralForeground1Pressed: var(--cabin-hull);
+        --colorNeutralForeground2Pressed: var(--cabin-hull);
+        --colorNeutralForegroundDisabled: #8ca1b9;
+        --colorNeutralStroke2: #415878;
+        --colorStrokeFocus2: var(--cabin-porthole);
+        --colorBrandForeground2: var(--cabin-porthole);
+        --colorBrandBackground: var(--cabin-porthole);
+        --colorSubtleBackgroundHover: var(--cabin-ink);
+        --colorSubtleBackgroundPressed: var(--cabin-blue);
+        --colorPaletteGreenForeground1: #83deb4;
+        --colorPaletteMarigoldForeground1: var(--cabin-orange);
+        --colorPaletteRedBackground3: #ff9189;
+        --shell-foreground-muted: #bed6e6;
+        --shell-selection-fill: var(--cabin-blue);
+        --decoration-foreground: var(--cabin-ice);
+        --decoration-warm-foreground: var(--cabin-orange);
+        scrollbar-color: #637d9b transparent;
+    }
+    :root[data-palette='cabin'] .mc-group-popover {
+        --shell-foreground-muted: var(--colorNeutralForeground2);
+        --shell-selection-fill: var(--colorSubtleBackgroundSelected);
+    }
+}
+
+@media (forced-colors: active) {
+    :root[data-palette='cabin'] .mc-shell-chrome [aria-current='page']::before {
+        forced-color-adjust: none;
+        background-color: Highlight;
+    }
+}
