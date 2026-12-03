@@ -336,14 +336,19 @@ test(
     },
 );
 
-test('safeLog 剥离 ANSI 颜色码并准确诊断 REALITY/TLS 错误且忽略本地保活断开噪音', () => {
+test('safeLog 剥离 ANSI 颜色码、输出目标地址与精确耗时，并严格保护上游节点地址与忽略本地保活噪音', () => {
     const realityLine =
         '+0800 2026-11-24 00:08:39 \u001b[31mERROR\u001b[0m [\u001b[38;5;115m1866514531\u001b[0m 258ms] connection: open connection to api.example.com:80 using outbound/vless[proxy]: reality verification failed';
     assert.equal(stripAnsi(realityLine).includes('\u001b['), false);
-    const realityEntry = safeLog(realityLine);
+    const realityEntry = safeLog(realityLine, {
+        upstreamHosts: ['secret-node.example.net'],
+    });
     assert.equal(realityEntry?.level, 'error');
     assert.match(realityEntry?.message || '', /REALITY 握手校验失败/);
-    assert.equal(realityEntry?.message.includes('api.example.com'), false);
+    assert.match(realityEntry?.message || '', /目标 api\.example\.com:80/);
+    assert.match(realityEntry?.message || '', /耗时 258ms/);
+    assert.equal(realityEntry?.durationMs, 258);
+    assert.equal(realityEntry?.details?.target, 'api.example.com:80');
 
     const tlsLine =
         '+0800 2026-11-24 00:08:40 \u001b[31mERROR\u001b[0m connection: tls: failed to verify certificate: x509: certificate signed by unknown authority';
@@ -364,20 +369,80 @@ test('safeLog 剥离 ANSI 颜色码并准确诊断 REALITY/TLS 错误且忽略�
         '+0800 2026-11-25 23:15:22 \u001b[31mERROR\u001b[0m [2111119536 0ms] inbound/http[multichrome-in]: process connection from 127.0.0.1:59400: read http request: wsarecv: An existing connection was forcibly closed by the remote host.';
     assert.equal(safeLog(localReset), null);
 
-    // Genuine outbound EOF must still be reported as an error so stale tunnels recycle
+    // Genuine outbound EOF must still be reported as an error with target + elapsed duration
     const outboundEof =
         '+0800 2026-11-25 23:15:23 \u001b[31mERROR\u001b[0m [2111119537 400ms] connection: open connection to example.com:443 using outbound/http[proxy]: EOF';
     const outboundEofEntry = safeLog(outboundEof);
     assert.equal(outboundEofEntry?.level, 'error');
     assert.match(outboundEofEntry?.message || '', /代理连接中断或上游不可达/);
+    assert.match(outboundEofEntry?.message || '', /目标 example\.com:443/);
+    assert.match(outboundEofEntry?.message || '', /耗时 400ms/);
+    assert.equal(outboundEofEntry?.durationMs, 400);
 
-    // Per-destination upstream HTTP 403 policy rejection is a warning, not a broken tunnel error
+    // Direct mode timeout reports destination host, physical NIC, and exact duration (not misleading proxy error)
+    const directTimeout =
+        '+0800 2026-12-03 23:50:54 \u001b[31mERROR\u001b[0m [918273645 10.02s] connection: open connection to www.gstatic.com:443 using outbound/direct[direct]: dial tcp 198.51.100.8:443: i/o timeout';
+    const directTimeoutEntry = safeLog(directTimeout, {
+        isDirect: true,
+        interfaceName: '以太网',
+        directDnsServer: '223.5.5.5',
+    });
+    assert.equal(directTimeoutEntry?.level, 'error');
+    assert.match(directTimeoutEntry?.message || '', /本机直连超时/);
+    assert.match(directTimeoutEntry?.message || '', /目标 www\.gstatic\.com:443/);
+    assert.match(directTimeoutEntry?.message || '', /网卡 以太网/);
+    assert.match(directTimeoutEntry?.message || '', /耗时 10\.02s/);
+    assert.equal(directTimeoutEntry?.durationMs, 10020);
+    assert.equal(directTimeoutEntry?.details?.stage, 'direct_connect');
+
+    // Direct mode DNS timeout reports domain, public DoH endpoint, NIC, and duration
+    const directDnsTimeout =
+        '+0800 2026-12-03 23:50:56 \u001b[31mERROR\u001b[0m [918273646 5.01s] dns: exchange signup.example.com. IN A: Post "https://223.5.5.5/dns-query": context deadline exceeded';
+    const directDnsEntry = safeLog(directDnsTimeout, {
+        isDirect: true,
+        interfaceName: '以太网',
+        directDnsServer: '223.5.5.5',
+    });
+    assert.equal(directDnsEntry?.level, 'error');
+    assert.match(directDnsEntry?.message || '', /本机直连 DNS 解析超时/);
+    assert.match(directDnsEntry?.message || '', /目标 signup\.example\.com/);
+    assert.match(directDnsEntry?.message || '', /DNS 223\.5\.5\.5\/dns-query/);
+    assert.match(directDnsEntry?.message || '', /耗时 5\.01s/);
+    assert.equal(directDnsEntry?.durationMs, 5010);
+
+    // Route reject (e.g. IPv6 ::/0 reject in ipv4_only mode) must be warn, never upstream config error
+    const routeReject =
+        '+0800 2026-12-03 23:51:04 \u001b[33mWARN\u001b[0m [918273647 2ms] connection: open connection to [2606:4700::1]:443 using outbound/direct[direct]: connection rejected';
+    const routeRejectEntry = safeLog(routeReject, {
+        isDirect: true,
+        interfaceName: '以太网',
+    });
+    assert.equal(routeRejectEntry?.level, 'warn');
+    assert.match(routeRejectEntry?.message || '', /连接已被路由规则拦截/);
+    assert.match(routeRejectEntry?.message || '', /\[2606:4700::1\]:443/);
+    assert.match(routeRejectEntry?.message || '', /耗时 2ms/);
+
+    // Proxy fallback error MUST redact private upstream server host while keeping target + duration
+    const upstreamLeakLine =
+        '+0800 2026-12-03 23:51:09 \u001b[31mERROR\u001b[0m [918273648 1m2.5s] connection: open connection to api.example.org:443 using outbound/vless[proxy]: dial tcp secret-node.example.net:443: strange upstream error';
+    const upstreamEntry = safeLog(upstreamLeakLine, {
+        upstreamHosts: ['secret-node.example.net'],
+    });
+    assert.equal(upstreamEntry?.level, 'error');
+    assert.equal(upstreamEntry?.message.includes('secret-node.example.net'), false);
+    assert.match(upstreamEntry?.message || '', /api\.example\.org:443/);
+    assert.match(upstreamEntry?.message || '', /耗时 1m2\.5s/);
+    assert.equal(upstreamEntry?.durationMs, 62500);
+
+    // Per-destination upstream HTTP 403 policy rejection is a warning with target + duration
     const target403 =
         '+0800 2026-11-25 23:13:02 \u001b[31mERROR\u001b[0m [3372473758 405ms] connection: open connection to tracker.example.invalid:443 using outbound/http[proxy]: unexpected status: 403 Forbidden';
     const target403Entry = safeLog(target403);
     assert.equal(target403Entry?.level, 'warn');
-    assert.equal(target403Entry?.message, '上游代理拒绝了部分目标连接（HTTP 403）');
-    assert.equal(target403Entry?.message.includes('tracker.example.invalid'), false);
+    assert.match(
+        target403Entry?.message || '',
+        /上游代理拒绝了部分目标连接（HTTP 403）.*tracker\.example\.invalid:443.*405ms/,
+    );
 
     // Upstream proxy 407 authentication failure must remain an error
     const auth407 =
@@ -385,6 +450,7 @@ test('safeLog 剥离 ANSI 颜色码并准确诊断 REALITY/TLS 错误且忽略�
     const auth407Entry = safeLog(auth407);
     assert.equal(auth407Entry?.level, 'error');
     assert.match(auth407Entry?.message || '', /上游代理认证失败/);
+    assert.match(auth407Entry?.message || '', /200ms/);
 
     const coloredTarget =
         '+0800 2026-11-24 01:46:51 \u001b[36mINFO\u001b[0m [12345 0ms] outbound/vless[proxy]: outbound connection to example.com:443';

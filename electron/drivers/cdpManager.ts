@@ -1593,9 +1593,15 @@ export class CDPManager {
             throw new Error('浏览器调试端口暂不可达，请确认环境仍在运行');
         }
         const ws = new WebSocket(wsUrl);
+        const wsConnectStart = Date.now();
         await new Promise<void>((resolve, reject) => {
             const timer = setTimeout(() => {
-                reject(new Error('连接浏览器 CDP 超时'));
+                const elapsedMs = Math.max(0, Date.now() - wsConnectStart);
+                reject(
+                    new Error(
+                        `连接浏览器 CDP WebSocket 超时（已等待 ${elapsedMs}ms，上限 4000ms）`,
+                    ),
+                );
             }, 4000);
             ws.once('open', () => {
                 clearTimeout(timer);
@@ -1652,9 +1658,15 @@ export class CDPManager {
                     return;
                 }
                 const id = nextId++;
+                const callStart = Date.now();
                 const timer = setTimeout(() => {
                     pending.delete(id);
-                    reject(new Error(`CDP 命令超时: ${method}`));
+                    const elapsedMs = Math.max(0, Date.now() - callStart);
+                    reject(
+                        new Error(
+                            `CDP 命令超时: ${method}（已等待 ${elapsedMs}ms，上限 5000ms）`,
+                        ),
+                    );
                 }, 5000);
                 pending.set(id, { resolve, reject, timer });
                 try {

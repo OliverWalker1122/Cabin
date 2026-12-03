@@ -51,7 +51,7 @@ class BufferedSocketReader {
                 this.pendingReads = this.pendingReads.filter(
                     (waiter) => waiter.resolve !== resolve,
                 );
-                reject(new Error('socket read timeout'));
+                reject(new Error(`socket read timeout (${timeoutMs}ms)`));
             }, timeoutMs);
             this.pendingReads.push({ size, resolve, reject, timer });
         });
@@ -69,7 +69,7 @@ class BufferedSocketReader {
                 this.pendingReadAll = this.pendingReadAll.filter(
                     (waiter) => waiter.resolve !== resolve,
                 );
-                reject(new Error('socket readAll timeout'));
+                reject(new Error(`socket readAll timeout (${timeoutMs}ms)`));
             }, timeoutMs);
             this.pendingReadAll.push({ resolve, reject, timer });
         });
@@ -208,7 +208,7 @@ function connectPlainSocket(host, port, timeoutMs = 3500, signal) {
         const timer = setTimeout(() => {
             cleanup();
             socket.destroy();
-            reject(new Error('proxy connect timeout'));
+            reject(new Error(`proxy connect timeout (${timeoutMs}ms)`));
         }, timeoutMs);
 
         const handleError = (error) => {
@@ -252,7 +252,7 @@ function connectSecureSocket(host, port, timeoutMs = 3500, signal) {
         const timer = setTimeout(() => {
             cleanup();
             socket.destroy();
-            reject(new Error('secure proxy connect timeout'));
+            reject(new Error(`secure proxy connect timeout (${timeoutMs}ms)`));
         }, timeoutMs);
 
         const handleError = (error) => {
@@ -329,7 +329,10 @@ function readHttpResponseFromStream(stream, timeoutMs) {
                 finish(combined);
                 return;
             }
-            finish(undefined, new Error('proxy response timeout'));
+            finish(
+                undefined,
+                new Error(`proxy response timeout (${timeoutMs}ms)`),
+            );
         }, timeoutMs);
 
         const handleData = (chunk) => {
@@ -382,7 +385,9 @@ function upgradeSocketToTls(socket, servername, timeoutMs, signal) {
         const timer = setTimeout(() => {
             cleanup();
             tlsSocket.destroy();
-            reject(new Error('tls handshake timeout'));
+            reject(
+                new Error(`tls handshake timeout to ${servername} (${timeoutMs}ms)`),
+            );
         }, timeoutMs);
         const handleError = (err) => {
             cleanup();
@@ -430,7 +435,12 @@ async function establishHttpConnectTunnel(proxySocket, proxy, targetHost, target
             else resolve();
         };
         const timer = setTimeout(
-            () => finish(new Error('proxy CONNECT timeout')),
+            () =>
+                finish(
+                    new Error(
+                        `proxy CONNECT timeout to ${targetHost}:${targetPort} (${timeoutMs}ms)`,
+                    ),
+                ),
             timeoutMs,
         );
         const onData = (chunk) => {
@@ -735,22 +745,42 @@ export async function probeProxyExitInfo(
             ? fetchHttpViaSocksProxy(proxy, target, signal, timeoutMs)
             : fetchHttpViaHttpProxy(proxy, target, signal, timeoutMs);
 
-    const probeGeoTarget = async (target, signal) => {
-        const buffer = await fetchBuffer(target, signal);
-        const parsed = parseGeoProbeResponse(buffer);
-        if (!parsed || !parsed.ip) {
-            throw new Error(`invalid geo response from ${target.host}`);
+    const probeStartedAt = Date.now();
+    const targetErrors = [];
+    const recordTargetError = (target, err) => {
+        const reason =
+            err instanceof Error && err.message ? err.message : 'failed';
+        if (reason !== 'probe aborted' && targetErrors.length < 6) {
+            targetErrors.push(`${target.host}: ${reason}`);
         }
-        return parsed;
+    };
+
+    const probeGeoTarget = async (target, signal) => {
+        try {
+            const buffer = await fetchBuffer(target, signal);
+            const parsed = parseGeoProbeResponse(buffer);
+            if (!parsed || !parsed.ip) {
+                throw new Error(`invalid geo response from ${target.host}`);
+            }
+            return parsed;
+        } catch (err) {
+            recordTargetError(target, err);
+            throw err;
+        }
     };
 
     const probeIpTarget = async (target, signal) => {
-        const buffer = await fetchBuffer(target, signal);
-        const ip = extractIPv4FromHttpResponse(buffer);
-        if (!ip) {
-            throw new Error(`empty ip from ${target.host}`);
+        try {
+            const buffer = await fetchBuffer(target, signal);
+            const ip = extractIPv4FromHttpResponse(buffer);
+            if (!ip) {
+                throw new Error(`empty ip from ${target.host}`);
+            }
+            return { ip };
+        } catch (err) {
+            recordTargetError(target, err);
+            throw err;
         }
-        return { ip };
     };
 
     const primaryController = new AbortController();
@@ -814,7 +844,12 @@ export async function probeProxyExitInfo(
     } catch {
         primaryController.abort();
         fallbackController?.abort();
-        logger?.warn?.('[代理预解析] 全部探测节点均未返回有效出口信息');
+        const elapsedMs = Math.max(0, Date.now() - probeStartedAt);
+        const detail =
+            targetErrors.length > 0 ? `：${targetErrors.slice(0, 3).join('；')}` : '';
+        logger?.warn?.(
+            `[代理预解析] 全部探测节点均未返回有效出口信息（耗时 ${elapsedMs}ms，上限 ${timeoutMs}ms）${detail}`,
+        );
         return null;
     }
 }

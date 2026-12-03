@@ -462,3 +462,66 @@ test('L2 Built-in Direct proxy is always pinned, undeletable, resolves auto phys
 
     await service.closeAll();
 });
+
+test('L2 ProxyService forwards structured sing-box target/duration details to audit and keeps direct mode healthy on per-site timeouts', async () => {
+    const store = createMemoryStore();
+    const secretStorage = createFakeSecretStorage();
+    const auditEvents = [];
+    let emitCoreLog = null;
+
+    const fakeCore = {
+        getInfo: () => ({ version: '1.14.4', available: true }),
+        check: async () => {},
+        start: async (_cfg, { onLog, onExit }) => {
+            emitCoreLog = onLog;
+            return {
+                stop: async () => {
+                    onExit?.({ unexpected: false });
+                },
+            };
+        },
+    };
+
+    const service = new ProxyService({
+        store,
+        secretStorage,
+        core: fakeCore,
+        exitProbe: async () => ({ ip: '198.51.100.42', countryCode: 'CN', timezone: 'Asia/Shanghai' }),
+        listNetworkInterfaces: async () => [
+            { name: '以太网', isPhysical: true, isUp: true, hasIpv4: true, recommended: true },
+        ],
+        isInterfaceAvailable: (name) => name === '以太网',
+        directWatchIntervalMs: 0,
+        onAuditEvent: (event) => auditEvents.push(event),
+    });
+
+    await service.ensureStarted(BUILTIN_DIRECT_PROXY_ID);
+    assert.equal(typeof emitCoreLog, 'function');
+
+    emitCoreLog({
+        level: 'error',
+        message: '本机直连超时（目标 blocked.example.invalid:443，网卡 以太网，耗时 10.02s）',
+        durationMs: 10020,
+        details: {
+            stage: 'direct_connect',
+            cause: 'timeout',
+            target: 'blocked.example.invalid:443',
+            directMode: true,
+            interfaceName: '以太网',
+            elapsedText: '10.02s',
+        },
+    });
+
+    const singboxAudit = auditEvents.find((e) => e.action === 'proxy.singbox');
+    assert.ok(singboxAudit, 'Expected proxy.singbox audit entry');
+    assert.equal(singboxAudit.durationMs, 10020);
+    assert.equal(singboxAudit.details.target, 'blocked.example.invalid:443');
+    assert.equal(singboxAudit.details.interfaceName, '以太网');
+
+    // A single blocked destination timing out must NOT mark built-in direct as stale/broken
+    const runtime = service.runtimes.get(BUILTIN_DIRECT_PROXY_ID);
+    assert.equal(runtime.staleReason, null);
+    assert.equal(service.list()[0].status, 'running');
+
+    await service.closeAll();
+});

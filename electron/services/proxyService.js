@@ -867,8 +867,11 @@ export class ProxyService {
                     level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'info';
                 let mergedDuplicates = 0;
                 if (normalizedLevel === 'error' || normalizedLevel === 'warn') {
+                    const dedupBody = String(message || '')
+                        .replace(/，?耗时\s*[0-9.]+(?:h|m(?!s)|s|ms|µs|us|ns)/g, '')
+                        .trim();
                     const verdict = this.auditBurstDeduper.evaluate(
-                        `${proxyId}|${normalizedLevel}|${String(message || '').trim()}`,
+                        `${proxyId}|${normalizedLevel}|${dedupBody}`,
                         this.now(),
                     );
                     if (!verdict.emit) {
@@ -887,6 +890,15 @@ export class ProxyService {
                     prefix && !String(message).startsWith(prefix)
                         ? `${prefix}${message}`
                         : String(message);
+                const mergedDetails =
+                    options.details && typeof options.details === 'object'
+                        ? {
+                              ...options.details,
+                              ...(mergedDuplicates > 0 ? { mergedDuplicates } : {}),
+                          }
+                        : mergedDuplicates > 0
+                          ? { mergedDuplicates }
+                          : undefined;
                 this.onAuditEvent({
                     time,
                     level: normalizedLevel,
@@ -896,10 +908,12 @@ export class ProxyService {
                     outcome: normalizedLevel === 'error' ? 'error' : 'ok',
                     proxyId,
                     proxyName,
-                    message: formattedMessage,
-                    ...(mergedDuplicates > 0
-                        ? { details: { mergedDuplicates } }
+                    ...(typeof options.durationMs === 'number' &&
+                    Number.isFinite(options.durationMs)
+                        ? { durationMs: options.durationMs }
                         : {}),
+                    message: formattedMessage,
+                    ...(mergedDetails ? { details: mergedDetails } : {}),
                 });
             } catch {
                 // ignore audit sink error
@@ -1429,17 +1443,23 @@ export class ProxyService {
             runtime.disconnectReason = null;
             await this.core.check(runtime.config);
             const handle = await this.core.start(runtime.config, {
-                onLog: ({ level, message }) => {
+                onLog: ({ level, message, durationMs, details }) => {
                     this.addLog(record.id, level, message, {
                         persistAudit: level === 'error' || level === 'warn',
                         action: 'proxy.singbox',
+                        durationMs,
+                        details,
                     });
                     if (level === 'error') {
-                        runtime.lastError = message;
-                        if (!runtime.staleReason) {
-                            runtime.staleReason = 'upstream-error';
+                        const isDirectDestinationError =
+                            isDirect && details?.stage !== 'inbound_bind';
+                        if (!isDirectDestinationError) {
+                            runtime.lastError = message;
+                            if (!runtime.staleReason) {
+                                runtime.staleReason = 'upstream-error';
+                            }
+                            this.notifyChange('state', record.id);
                         }
-                        this.notifyChange('state', record.id);
                     }
                 },
                 onExit: ({ unexpected }) => {

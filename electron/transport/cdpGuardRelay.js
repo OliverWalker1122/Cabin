@@ -57,6 +57,7 @@ export {
 
 function fetchInternalJson(port, pathname, timeoutMs = 2000) {
     return new Promise((resolve, reject) => {
+        const startedAt = Date.now();
         const req = http.get(
             `http://127.0.0.1:${port}${pathname}`,
             (res) => {
@@ -67,7 +68,7 @@ function fetchInternalJson(port, pathname, timeoutMs = 2000) {
                     if (res.statusCode !== 200) {
                         reject(
                             new Error(
-                                `Upstream DevTools returned HTTP ${res.statusCode}`,
+                                `Upstream DevTools GET ${pathname} returned HTTP ${res.statusCode}`,
                             ),
                         );
                         return;
@@ -75,15 +76,24 @@ function fetchInternalJson(port, pathname, timeoutMs = 2000) {
                     try {
                         resolve(JSON.parse(text));
                     } catch {
-                        reject(new Error('Invalid JSON from upstream DevTools'));
+                        reject(
+                            new Error(
+                                `Invalid JSON from upstream DevTools GET ${pathname}`,
+                            ),
+                        );
                     }
                 });
             },
         );
         req.on('error', (err) => reject(err));
         req.setTimeout(timeoutMs, () => {
+            const elapsedMs = Math.max(0, Date.now() - startedAt);
             req.destroy();
-            reject(new Error('Upstream DevTools request timed out'));
+            reject(
+                new Error(
+                    `Upstream DevTools GET ${pathname} timed out after ${elapsedMs}ms (limit ${timeoutMs}ms)`,
+                ),
+            );
         });
     });
 }
@@ -771,8 +781,10 @@ export function createCdpGuard({
         }
 
         let opened = false;
+        const connectStartedAt = Date.now();
         const connectTimer = setTimeout(() => {
             if (!opened) {
+                const elapsedMs = Math.max(0, Date.now() - connectStartedAt);
                 try {
                     upstreamWs.terminate?.();
                 } catch {
@@ -786,22 +798,26 @@ export function createCdpGuard({
                     outcome: 'error',
                     profileId: resolved.profileId,
                     profileName: resolved.name,
-                    message: '连接浏览器内部 CDP 端点超时（5000ms）',
+                    durationMs: elapsedMs,
+                    message: `连接浏览器内部 CDP 端点超时（${wsRoute.targetType}，耗时 ${elapsedMs}ms，上限 5000ms）`,
                     details: {
                         errorCode: 'UPSTREAM_CONNECT_TIMEOUT',
                         targetType: wsRoute.targetType,
+                        elapsedMs,
+                        timeoutMs: 5000,
                     },
                 });
                 writeUpgradeError(
                     socket,
                     504,
                     'Gateway Timeout',
-                    'Timed out connecting to browser CDP endpoint',
+                    `Timed out connecting to browser CDP ${wsRoute.targetType} endpoint after ${elapsedMs}ms (limit 5000ms)`,
                     'UPSTREAM_CONNECT_TIMEOUT',
                     {
                         profileId: resolved.profileId,
                         profileName: resolved.name,
                         targetType: wsRoute.targetType,
+                        elapsedMs,
                         timeoutMs: 5000,
                     },
                 );
@@ -1155,13 +1171,18 @@ export function createCdpGuard({
                         return Promise.reject(new Error('CDP session closed'));
                     }
                     const callId = nextSyntheticCallId();
+                    const startedAt = Date.now();
                     return new Promise((resolve, reject) => {
                         const timer = setTimeout(() => {
                             if (entry.pendingSynthetic.has(callId)) {
                                 entry.pendingSynthetic.delete(callId);
+                                const elapsedMs = Math.max(
+                                    0,
+                                    Date.now() - startedAt,
+                                );
                                 reject(
                                     new Error(
-                                        `Synthetic CDP command timed out: ${method}`,
+                                        `Synthetic CDP command timed out: ${method} after ${elapsedMs}ms (limit 5000ms)`,
                                     ),
                                 );
                             }

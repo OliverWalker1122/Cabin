@@ -24,6 +24,7 @@ export function triggerProxyRotation(
     const transport = parsed.protocol === 'https:' ? https : http;
 
     return new Promise((resolve, reject) => {
+        const startedAt = Date.now();
         const req = transport.request(
             {
                 hostname: parsed.hostname.replace(/^\[([^\]]+)\]$/, '$1'),
@@ -98,8 +99,13 @@ export function triggerProxyRotation(
         );
 
         req.on('timeout', () => {
+            const elapsedMs = Math.max(0, Date.now() - startedAt);
             req.destroy();
-            reject(new Error('触发换 IP 请求超时'));
+            reject(
+                new Error(
+                    `触发换 IP 请求超时（耗时 ${elapsedMs}ms，上限 ${timeoutMs}ms）`,
+                ),
+            );
         });
         req.on('error', () => {
             reject(new Error('无法连接代理换 IP 接口'));
