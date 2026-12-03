@@ -583,6 +583,7 @@ export class CDPManager {
         if (method === 'Target.detachedFromTarget') {
             const sessionId = params?.sessionId as string | undefined;
             if (sessionId) {
+                this.clearPendingForSession(envId, sessionId);
                 const sessions = this.envSessions.get(envId);
                 if (sessions) sessions.delete(sessionId);
             }

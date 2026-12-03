@@ -2,6 +2,7 @@ import { APP_VERSION } from '../domain/appVersion.js';
 import { LEGACY_MCP_VERSIONS, MCP_VERSIONS, MODERN_MCP_VERSION, requestVersion, unsupportedVersion } from '../domain/mcpProtocol.js';
 import {
     createValidationError,
+    sanitizeAutomationErrorDetails,
     sanitizeAutomationErrorMessage,
     validateManageProfileArgs,
     validateProfileAction,
@@ -29,10 +30,17 @@ export const MCP_RESOURCES = [
         mimeType: 'application/json',
     },
     {
+        uri: 'multichrome://diagnostics',
+        name: 'Cabin Runtime Diagnostics',
+        description:
+            'Live Guarded CDP sessions, in-flight or stalled commands, recent disconnect reasons, and sanitized runtime warnings and errors.',
+        mimeType: 'application/json',
+    },
+    {
         uri: 'multichrome://playbook',
         name: 'Cabin AI Agent Playbook',
         description:
-            'Token-free AI-First orchestration rules for pooling idle profiles, acquiring leases, managing bound proxies, and handing off checkpoints.',
+            'Token-free AI-First orchestration rules for pooling idle profiles, acquiring leases, inspecting diagnostics, and managing bound proxies.',
         mimeType: 'text/markdown',
     },
 ];
@@ -82,6 +90,11 @@ export const MCP_TOOLS = [
                     enum: ['all', 'running', 'stopped', 'idle', 'attention'],
                     description:
                         'Filter by state (`idle` returns running profiles with zero active sessions, no lease, and no checkpoint; `attention` returns profiles flagged with a checkpoint; defaults to all).',
+                },
+                name: {
+                    type: 'string',
+                    description:
+                        'Optional exact profile name filter (case-insensitive), matching start_profile and switch_active_profile semantics.',
                 },
                 query: {
                     type: 'string',
@@ -346,21 +359,26 @@ function buildToolError(error) {
         error && typeof error === 'object' && typeof error.code === 'string'
             ? error.code
             : 'TOOL_EXECUTION_ERROR';
+    const safeDetails = sanitizeAutomationErrorDetails(
+        error && typeof error === 'object' ? error.details : undefined,
+    );
+    const payload = {
+        ok: false,
+        error: {
+            code: errorCode,
+            message: safeMessage,
+            ...(safeDetails ? { details: safeDetails } : {}),
+        },
+    };
 
     return {
         content: [
             {
                 type: 'text',
-                text: JSON.stringify(
-                    {
-                        ok: false,
-                        error: { code: errorCode, message: safeMessage },
-                    },
-                    null,
-                    2,
-                ),
+                text: JSON.stringify(payload, null, 2),
             },
         ],
+        structuredContent: payload,
         isError: true,
     };
 }
@@ -458,7 +476,10 @@ export function createMcpHandler({
                 return backend.manageProfile(validated);
             }
             default: {
-                const unknownErr = new Error(`Unknown MCP tool: ${String(name)}`);
+                const availableTools = MCP_TOOLS.map((tool) => tool.name).join(', ');
+                const unknownErr = new Error(
+                    `Unknown MCP tool: ${String(name)}. Available tools: ${availableTools}`,
+                );
                 unknownErr.isUnknownTool = true;
                 throw unknownErr;
             }
@@ -520,7 +541,7 @@ export function createMcpHandler({
                         },
                         serverInfo: { name: serverName, version: serverVersion },
                         instructions:
-                            'Cabin manages persistent browser profiles and fail-closed proxy routing. Use start_profile or switch_active_profile to select a profile, then use standard @playwright/mcp, chrome-devtools-mcp, or Playwright connectOverCDP against the profile-specific profileCdpEndpoint or wsEndpoint for all page automation. Keep all page interactions trusted: always use native click, fill, fill_form, type_text, and press_key tools so Guarded CDP shapes realistic pointer curves and keystroke rhythms; never mutate inputs (.value =) or trigger el.click() or dispatchEvent via evaluate_script (reserve evaluate_script for read-only inspection), and prefer type_text or chunked input for >= 100-char fields.',
+                            'Cabin manages persistent browser profiles and fail-closed proxy routing. Use list_profiles, start_profile, or switch_active_profile to select a profile, then use standard @playwright/mcp, chrome-devtools-mcp, or Playwright connectOverCDP against the profile-specific profileCdpEndpoint or wsEndpoint for page automation. Keep page interactions trusted: always use native click, fill, fill_form, type_text, and press_key tools so Guarded CDP shapes realistic pointer curves and keystroke rhythms; never mutate inputs (.value =) or trigger el.click() or dispatchEvent via evaluate_script (reserve evaluate_script for read-only inspection), and prefer type_text or chunked input for >= 100-char fields. Whenever any tool or CDP session errors, disconnects, or stops responding, inspect the returned error.details, list_profiles(name=..., view="detail") diagnostics, or multichrome://diagnostics to see stalled commands and runtime errors before choosing the next action.',
                     });
                 }
 
@@ -638,16 +659,34 @@ export function createMcpHandler({
                             ],
                         });
                     }
+                    if (uri === 'multichrome://diagnostics') {
+                        const diagnosticsData =
+                            typeof backend.getDiagnostics === 'function'
+                                ? await backend.getDiagnostics({})
+                                : {
+                                      generatedAt: new Date().toISOString(),
+                                      cdp: { activeSessions: [], recentClosures: [] },
+                                      recentIssues: [],
+                                  };
+                        return buildJsonRpcResult(id, {
+                            contents: [
+                                {
+                                    uri,
+                                    mimeType: 'application/json',
+                                    text: JSON.stringify(diagnosticsData, null, 2),
+                                },
+                            ],
+                        });
+                    }
                     if (uri === 'multichrome://playbook') {
                         const playbookLines = [
                             '# Cabin AI-First Agent Playbook',
                             '',
-                            '1. Discover ready profiles: call `list_profiles` with `status: "idle"` (excludes busy, leased, and checkpoint-flagged profiles).',
+                            '1. Discover ready profiles: call `list_profiles` with `status: "idle"` (excludes busy, leased, and flagged profiles) or filter directly by `name` or `query`.',
                             '2. Start safely without stealing focus: call `start_profile` with `leaseOwner: "<agent-id>"` (`background: true` is automatic). Use the returned profile-scoped `wsEndpoint` (`browser.contexts()[0]`) for parallel sessions.',
-                            '3. Keep page interactions trusted: always use native CDP click, scroll, and typing tools so Guarded CDP shapes realistic pointer curves and keystroke rhythms. Avoid `evaluate_script` DOM `el.click()` or synthetic `dispatchEvent(new MouseEvent/KeyboardEvent)` (`isTrusted: false`). For inputs >= 100 chars on Puppeteer/`chrome-devtools-mcp`, prefer `type_text` (or chunked input) because Puppeteer `fill()` falls back to direct `el.value` assignment at 100+ chars.',
-                            '4. Respect rate limits: on HTTP 429, pause the affected task, observe Retry-After when available, and flag the profile with action: "flag_checkpoint", checkpointKind: "rate_limited".',
-                            '5. Never bypass CAPTCHAs: if gated by a CAPTCHA or 2FA challenge, stop page interaction immediately and call `manage_profile` with `action: "flag_checkpoint", checkpointKind: "captcha"` (or `"two_factor"`) so the desktop cockpit highlights the profile for human handoff.',
-                            '6. Clean up: call `stop_profile` (with `leaseOwner`) or `manage_profile(action: "release_lease")` when the task completes.',
+                            '3. Keep page interactions trusted: always use native CDP click, scroll, and typing tools so Guarded CDP shapes realistic pointer curves and keystroke rhythms. Avoid `evaluate_script` DOM `el.click()` or synthetic `dispatchEvent(new MouseEvent or KeyboardEvent)` (`isTrusted: false`). For inputs >= 100 chars on Puppeteer or `chrome-devtools-mcp`, prefer `type_text` (or chunked input) because Puppeteer `fill()` falls back to direct `el.value` assignment at 100+ chars.',
+                            '4. Inspect errors and recover autonomously: when any tool call fails or a CDP session stalls or disconnects, inspect the structured `error.details`, call `list_profiles(name="<ProfileName>", view="detail")`, or read `multichrome://diagnostics` to see stalled CDP methods, disconnect reasons, and recent runtime warnings or errors, then decide whether to `rotate_ip`, `import_cookies`, reconnect, or restart the profile.',
+                            '5. Clean up: call `stop_profile` (with `leaseOwner`) or `manage_profile(action: "release_lease")` when the task completes.',
                         ];
                         return buildJsonRpcResult(id, {
                             contents: [

@@ -3,6 +3,8 @@ import http from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
     authenticateAutomationRequest,
+    createValidationError,
+    sanitizeAutomationErrorDetails,
     sanitizeAutomationErrorMessage,
     verifyLoopbackRequestSecurity,
 } from '../domain/automationPolicy.js';
@@ -15,6 +17,9 @@ import {
     buildGuardedBrowserWsUrl,
     buildGuardedPageWsUrl,
     extractCdpFrameSessionKey,
+    extractCdpRequestMeta,
+    extractCdpResponseId,
+    getRawFrameByteLength,
     inspectClientCdpMessage,
     parseCdpHttpRoute,
     parseCdpWsRoute,
@@ -83,11 +88,28 @@ function fetchInternalJson(port, pathname, timeoutMs = 2000) {
     });
 }
 
-function writeUpgradeError(socket, statusCode, statusText, message) {
+function writeUpgradeError(
+    socket,
+    statusCode,
+    statusText,
+    message,
+    errorCode = undefined,
+    details = undefined,
+) {
     try {
+        const safeMessage = sanitizeAutomationErrorMessage(message, statusText);
+        const safeDetails = sanitizeAutomationErrorDetails(details);
+        const code =
+            typeof errorCode === 'string' && errorCode
+                ? errorCode
+                : statusText.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
         const body = JSON.stringify({
             ok: false,
-            error: sanitizeAutomationErrorMessage(message, statusText),
+            error: {
+                code,
+                message: safeMessage,
+                ...(safeDetails ? { details: safeDetails } : {}),
+            },
         });
         socket.write(
             `HTTP/1.1 ${statusCode} ${statusText}\r\n` +
@@ -114,6 +136,8 @@ export function createCdpGuard({
     isHumanizeInputEnabled = () => true,
     humanizeSpeed = 'normal',
     humanizeMaxBudgetMs = 3000,
+    slowCommandWarnMs = 10000,
+    watchdogIntervalMs = 2000,
     randInt = undefined,
     onSessionsChanged = null,
     onAuditEvent = null,
@@ -128,6 +152,85 @@ export function createCdpGuard({
     const wss = new WebSocketServer({ noServer: true });
     /** @type {Set<any>} */
     const sessions = new Set();
+    /** @type {Array<Record<string, any>>} */
+    const recentClosures = [];
+    const MAX_RECENT_CLOSURES = 30;
+
+    function recordSessionClosure(summary) {
+        recentClosures.unshift(summary);
+        if (recentClosures.length > MAX_RECENT_CLOSURES) {
+            recentClosures.length = MAX_RECENT_CLOSURES;
+        }
+    }
+
+    function snapshotPendingCommands(entry, nowMs = Date.now(), limit = 10) {
+        if (!entry?.pendingClientReplies || entry.pendingClientReplies.size === 0) {
+            return [];
+        }
+        return Array.from(entry.pendingClientReplies.values())
+            .map((reqInfo) => ({
+                method: reqInfo.method || 'unknown',
+                ...(reqInfo.sessionId ? { cdpSessionId: reqInfo.sessionId } : {}),
+                phase: reqInfo.phase || 'upstream',
+                elapsedMs: Math.max(0, nowMs - (reqInfo.sentAt || reqInfo.receivedAt || nowMs)),
+                ...(reqInfo.targetDetached ? { targetDetached: true } : {}),
+            }))
+            .sort((a, b) => b.elapsedMs - a.elapsedMs)
+            .slice(0, limit);
+    }
+
+    function buildActiveSessionDiagnostics(entry, nowMs = Date.now()) {
+        const pending = snapshotPendingCommands(entry, nowMs, 10);
+        const stalled =
+            slowCommandWarnMs > 0
+                ? pending.filter((cmd) => cmd.elapsedMs >= slowCommandWarnMs)
+                : [];
+        return {
+            sessionId: entry.auditSessionId,
+            profileId: entry.profileId,
+            profileName: entry.profileName || undefined,
+            targetType: entry.targetType,
+            isActiveSlot: Boolean(entry.isActiveSlot),
+            connectedMs: Math.max(0, nowMs - (entry.startedAt || nowMs)),
+            lastUpstreamActivityMs: Math.max(
+                0,
+                nowMs - (entry.lastUpstreamMessageAt || entry.startedAt || nowMs),
+            ),
+            inFlightCount: entry.pendingClientReplies?.size || 0,
+            inFlightCommands: pending,
+            stalledCommands: stalled,
+            inputErrors: entry.stats?.inputErrors || 0,
+            upstreamErrors: entry.stats?.upstreamErrors || 0,
+            ...(entry.lastUpstreamError
+                ? { lastUpstreamError: { ...entry.lastUpstreamError } }
+                : {}),
+        };
+    }
+
+    function getDiagnosticsSnapshot(profileId = null) {
+        const nowMs = Date.now();
+        const activeSessions = [];
+        for (const entry of sessions) {
+            if (entry.closed) continue;
+            if (profileId && entry.profileId !== profileId) continue;
+            activeSessions.push(buildActiveSessionDiagnostics(entry, nowMs));
+        }
+        const closures = profileId
+            ? recentClosures.filter((item) => item.profileId === profileId)
+            : recentClosures;
+        return {
+            activeSessions,
+            recentClosures: closures.slice(0, profileId ? 5 : 15).map((item) => structuredClone(item)),
+        };
+    }
+
+    function getProfileDiagnostics(profileId) {
+        const snap = getDiagnosticsSnapshot(profileId);
+        return {
+            activeSessions: snap.activeSessions,
+            lastSessionClose: snap.recentClosures[0] || null,
+        };
+    }
 
     function emitAudit(event) {
         if (typeof onAuditEvent !== 'function') return;
@@ -192,6 +295,10 @@ export function createCdpGuard({
         if (!sessions.has(entry)) return;
         sessions.delete(entry);
         entry.closed = true;
+        if (entry.watchdogTimer) {
+            clearInterval(entry.watchdogTimer);
+            entry.watchdogTimer = null;
+        }
         notifySessionsChanged();
 
         if (entry.sessionStates && entry.sessionStates.size > 0) {
@@ -200,31 +307,89 @@ export function createCdpGuard({
             }
         }
 
+        const nowMs = Date.now();
         const durationMs = Math.max(
             0,
-            Date.now() - (entry.startedAt || Date.now()),
+            nowMs - (entry.startedAt || nowMs),
         );
+        const safeReason = sanitizeAutomationErrorMessage(reason, 'Session closed');
+        const abandonedCommands = snapshotPendingCommands(entry, nowMs, 10);
+
+        if (
+            entry.pendingClientReplies &&
+            entry.pendingClientReplies.size > 0 &&
+            entry.clientWs.readyState === WebSocketImpl.OPEN
+        ) {
+            for (const reqInfo of entry.pendingClientReplies.values()) {
+                const waitedMs = Math.max(
+                    0,
+                    nowMs - (reqInfo.sentAt || reqInfo.receivedAt || nowMs),
+                );
+                try {
+                    entry.clientWs.send(
+                        JSON.stringify({
+                            id: reqInfo.id,
+                            ...(reqInfo.sessionId
+                                ? { sessionId: reqInfo.sessionId }
+                                : {}),
+                            error: {
+                                code: -32000,
+                                message: `Cabin CDP Relay closed while waiting for ${reqInfo.method || 'CDP command'} (${waitedMs}ms): ${safeReason}`,
+                            },
+                        }),
+                    );
+                } catch {
+                    break;
+                }
+            }
+        }
+        entry.pendingClientReplies?.clear?.();
+
         const s = entry.stats || {};
         const possibleMouseBypass =
             (s.scriptEvalCalls || 0) >= 3 &&
             (s.mouseClicks || 0) === 0 &&
             (s.mouseMoves || 0) === 0;
+        const topAbandoned = abandonedCommands[0] || null;
+        const abandonedSummary = topAbandoned
+            ? ` · 未响应命令 ${abandonedCommands.length} 条（${topAbandoned.method} 等待 ${topAbandoned.elapsedMs}ms${topAbandoned.targetDetached ? '，目标已分离' : ''}）`
+            : '';
+
+        recordSessionClosure({
+            sessionId: entry.auditSessionId,
+            profileId: entry.profileId,
+            profileName: entry.profileName || undefined,
+            closedAt: new Date(nowMs).toISOString(),
+            closeCode: code,
+            reason: safeReason,
+            durationMs,
+            targetType: entry.targetType,
+            isActiveSlot: Boolean(entry.isActiveSlot),
+            abandonedCommands,
+            stalledCommands: s.stalledCommands || 0,
+            inputErrors: s.inputErrors || 0,
+            upstreamErrors: s.upstreamErrors || 0,
+            ...(entry.lastUpstreamError
+                ? { lastUpstreamError: { ...entry.lastUpstreamError } }
+                : {}),
+        });
+
         emitAudit({
-            level: code === 1011 ? 'warn' : 'info',
+            level: code === 1011 || abandonedCommands.length > 0 ? 'warn' : 'info',
             category: 'automation',
             actor: 'cdp',
             action: 'cdp.session.close',
-            outcome: code === 1011 ? 'error' : 'ok',
+            outcome: code === 1011 || abandonedCommands.length > 0 ? 'error' : 'ok',
             profileId: entry.profileId,
             profileName: entry.profileName,
             sessionId: entry.auditSessionId,
             durationMs,
             message:
-                `CDP 会话结束（${reason}）· 点击 ${s.mouseClicks || 0} 次（合成轨迹 ${(s.mouseMoveSyntheticSteps || 0) + (s.mouseClickSyntheticSteps || 0)} 步）· 滚轮 ${s.mouseWheels || 0} 次 · 输入 ${s.typingBursts || 0} 段 · 守卫拦截 ${s.guardBlocks || 0} 次` +
+                `CDP 会话结束（${safeReason}）${abandonedSummary} · 点击 ${s.mouseClicks || 0} 次（合成轨迹 ${(s.mouseMoveSyntheticSteps || 0) + (s.mouseClickSyntheticSteps || 0)} 步）· 滚轮 ${s.mouseWheels || 0} 次 · 输入 ${s.typingBursts || 0} 段 · 守卫拦截 ${s.guardBlocks || 0} 次` +
                 (possibleMouseBypass ? ' · 检测到脚本调用但无原生鼠标事件' : ''),
             details: {
                 closeCode: code,
-                reason,
+                reason: safeReason,
                 targetType: entry.targetType,
                 isActiveSlot: entry.isActiveSlot,
                 mouseMoves: s.mouseMoves || 0,
@@ -238,6 +403,12 @@ export function createCdpGuard({
                 guardBlocks: s.guardBlocks || 0,
                 scriptEvalCalls: s.scriptEvalCalls || 0,
                 inputErrors: s.inputErrors || 0,
+                stalledCommands: s.stalledCommands || 0,
+                upstreamErrors: s.upstreamErrors || 0,
+                abandonedCommands,
+                ...(entry.lastUpstreamError
+                    ? { lastUpstreamError: { ...entry.lastUpstreamError } }
+                    : {}),
                 possibleMouseBypass,
             },
         });
@@ -361,12 +532,53 @@ export function createCdpGuard({
             isActiveSlot: route.isActiveSlot,
         });
 
-        if (route.kind === 'version') {
-            const rawVersion = await fetchJson(
+        const discoveryPath = route.kind === 'version' ? '/json/version' : '/json/list';
+        let rawPayload;
+        try {
+            rawPayload = await fetchJson(
                 resolved.internalDebugPort,
-                '/json/version',
+                discoveryPath,
             );
-            const payload = rewriteVersionMetadata(rawVersion, {
+        } catch (err) {
+            const safeMsg = sanitizeAutomationErrorMessage(
+                err,
+                'Failed to query upstream browser DevTools endpoint',
+            );
+            const isTimeout = /timed out/i.test(safeMsg);
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.discovery.error',
+                outcome: 'error',
+                profileId: resolved.profileId,
+                profileName: resolved.name,
+                message: `CDP 发现接口查询失败（${discoveryPath}）：${safeMsg}`,
+                details: {
+                    route: discoveryPath,
+                    isActiveSlot: route.isActiveSlot,
+                    errorCode: isTimeout
+                        ? 'UPSTREAM_DEVTOOLS_TIMEOUT'
+                        : 'UPSTREAM_DEVTOOLS_UNAVAILABLE',
+                },
+            });
+            throw createValidationError(
+                `Upstream browser DevTools endpoint failed on ${discoveryPath}: ${safeMsg}`,
+                isTimeout
+                    ? 'UPSTREAM_DEVTOOLS_TIMEOUT'
+                    : 'UPSTREAM_DEVTOOLS_UNAVAILABLE',
+                isTimeout ? 504 : 502,
+                {
+                    profileId: resolved.profileId,
+                    profileName: resolved.name,
+                    route: discoveryPath,
+                    hint: 'Check profile health via list_profiles or diagnostics; restart the profile if Chrome stopped responding.',
+                },
+            );
+        }
+
+        if (route.kind === 'version') {
+            const payload = rewriteVersionMetadata(rawPayload, {
                 boundPort,
                 profileId: resolved.profileId,
                 isActiveSlot: route.isActiveSlot,
@@ -380,11 +592,7 @@ export function createCdpGuard({
             return true;
         }
 
-        const rawList = await fetchJson(
-            resolved.internalDebugPort,
-            '/json/list',
-        );
-        const payload = rewriteTargetList(rawList, {
+        const payload = rewriteTargetList(rawPayload, {
             boundPort,
             profileId: resolved.profileId,
             isActiveSlot: route.isActiveSlot,
@@ -407,6 +615,7 @@ export function createCdpGuard({
                 securityCheck.status,
                 'Forbidden',
                 securityCheck.message,
+                securityCheck.code,
             );
             return;
         }
@@ -424,6 +633,7 @@ export function createCdpGuard({
                 authCheck.status,
                 authCheck.status === 401 ? 'Unauthorized' : 'Bad Request',
                 authCheck.message,
+                authCheck.code,
             );
             return;
         }
@@ -437,6 +647,7 @@ export function createCdpGuard({
                 404,
                 'Not Found',
                 `Unknown CDP WebSocket path: ${pathname}`,
+                'UNKNOWN_CDP_PATH',
             );
             return;
         }
@@ -455,7 +666,18 @@ export function createCdpGuard({
                 },
             );
             if (wsRoute.isActiveSlot && wsRoute.profileId && wsRoute.profileId !== resolved.profileId) {
-                writeUpgradeError(socket, 409, 'Conflict', 'Active profile changed. Refresh discovery.');
+                writeUpgradeError(
+                    socket,
+                    409,
+                    'Conflict',
+                    'Active profile changed. Refresh discovery.',
+                    'ACTIVE_PROFILE_CHANGED',
+                    {
+                        requestedProfileId: wsRoute.profileId,
+                        activeProfileId: resolved.profileId,
+                        activeProfileName: resolved.name,
+                    },
+                );
                 return;
             }
         } catch (err) {
@@ -465,6 +687,14 @@ export function createCdpGuard({
                 Number.isInteger(err.statusCode)
                     ? err.statusCode
                     : 503;
+            const errCode =
+                err && typeof err === 'object' && typeof err.code === 'string'
+                    ? err.code
+                    : statusCode === 409
+                      ? 'CONFLICT'
+                      : 'TARGET_UNAVAILABLE';
+            const errDetails =
+                err && typeof err === 'object' ? err.details : undefined;
             const safeReason = sanitizeAutomationErrorMessage(err);
             logger?.warn?.(
                 `[CDPGuard] Upgrade rejected (${statusCode}): ${safeReason}`,
@@ -479,6 +709,7 @@ export function createCdpGuard({
                 message: `CDP 连接升级被拒绝 (${statusCode}): ${safeReason}`,
                 details: {
                     statusCode,
+                    errorCode: errCode,
                     targetType: wsRoute.targetType,
                     isActiveSlot: wsRoute.isActiveSlot,
                 },
@@ -488,6 +719,8 @@ export function createCdpGuard({
                 statusCode,
                 statusCode === 409 ? 'Conflict' : 'Service Unavailable',
                 err instanceof Error ? err.message : 'Target unavailable',
+                errCode,
+                errDetails,
             );
             return;
         }
@@ -504,11 +737,35 @@ export function createCdpGuard({
                 maxPayload: 128 * 1024 * 1024,
             });
         } catch (err) {
+            const safeMsg = sanitizeAutomationErrorMessage(
+                err,
+                'Upstream connect failed',
+            );
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.upgrade.failed',
+                outcome: 'error',
+                profileId: resolved.profileId,
+                profileName: resolved.name,
+                message: `连接浏览器内部 CDP 端点失败：${safeMsg}`,
+                details: {
+                    errorCode: 'UPSTREAM_CONNECT_FAILED',
+                    targetType: wsRoute.targetType,
+                },
+            });
             writeUpgradeError(
                 socket,
                 502,
                 'Bad Gateway',
-                err instanceof Error ? err.message : 'Upstream connect failed',
+                safeMsg,
+                'UPSTREAM_CONNECT_FAILED',
+                {
+                    profileId: resolved.profileId,
+                    profileName: resolved.name,
+                    targetType: wsRoute.targetType,
+                },
             );
             return;
         }
@@ -521,11 +778,32 @@ export function createCdpGuard({
                 } catch {
                     // ignore
                 }
+                emitAudit({
+                    level: 'warn',
+                    category: 'automation',
+                    actor: 'cdp',
+                    action: 'cdp.upgrade.failed',
+                    outcome: 'error',
+                    profileId: resolved.profileId,
+                    profileName: resolved.name,
+                    message: '连接浏览器内部 CDP 端点超时（5000ms）',
+                    details: {
+                        errorCode: 'UPSTREAM_CONNECT_TIMEOUT',
+                        targetType: wsRoute.targetType,
+                    },
+                });
                 writeUpgradeError(
                     socket,
                     504,
                     'Gateway Timeout',
                     'Timed out connecting to browser CDP endpoint',
+                    'UPSTREAM_CONNECT_TIMEOUT',
+                    {
+                        profileId: resolved.profileId,
+                        profileName: resolved.name,
+                        targetType: wsRoute.targetType,
+                        timeoutMs: 5000,
+                    },
                 );
             }
         }, 5000);
@@ -533,13 +811,35 @@ export function createCdpGuard({
         upstreamWs.once('error', (err) => {
             if (!opened) {
                 clearTimeout(connectTimer);
+                const safeMsg = sanitizeAutomationErrorMessage(
+                    err,
+                    'Failed to connect to browser CDP endpoint',
+                );
+                emitAudit({
+                    level: 'warn',
+                    category: 'automation',
+                    actor: 'cdp',
+                    action: 'cdp.upgrade.failed',
+                    outcome: 'error',
+                    profileId: resolved.profileId,
+                    profileName: resolved.name,
+                    message: `连接浏览器内部 CDP 端点失败：${safeMsg}`,
+                    details: {
+                        errorCode: 'UPSTREAM_CONNECT_ERROR',
+                        targetType: wsRoute.targetType,
+                    },
+                });
                 writeUpgradeError(
                     socket,
                     502,
                     'Bad Gateway',
-                    err instanceof Error
-                        ? err.message
-                        : 'Failed to connect to browser CDP endpoint',
+                    safeMsg,
+                    'UPSTREAM_CONNECT_ERROR',
+                    {
+                        profileId: resolved.profileId,
+                        profileName: resolved.name,
+                        targetType: wsRoute.targetType,
+                    },
                 );
             }
         });
@@ -552,22 +852,39 @@ export function createCdpGuard({
             const snapshot = wsRoute.isActiveSlot && backend.getActiveTargetSnapshot?.();
             if (snapshot && snapshot.activeProfileId !== resolved.profileId) {
                 upstreamWs.terminate();
-                writeUpgradeError(socket, 409, 'Conflict', 'Active profile changed. Refresh discovery.');
+                writeUpgradeError(
+                    socket,
+                    409,
+                    'Conflict',
+                    'Active profile changed. Refresh discovery.',
+                    'ACTIVE_PROFILE_CHANGED',
+                    {
+                        requestedProfileId: resolved.profileId,
+                        activeProfileId: snapshot.activeProfileId,
+                        activeProfileName: snapshot.activeProfileName,
+                    },
+                );
                 return;
             }
             wss.handleUpgrade(req, socket, head, (clientWs) => {
+                const startedAt = Date.now();
                 const entry = {
                     profileId: resolved.profileId,
                     profileName: resolved.name || '',
                     targetType: wsRoute.targetType,
                     isActiveSlot: wsRoute.isActiveSlot,
                     auditSessionId: randomUUID().slice(0, 8),
-                    startedAt: Date.now(),
+                    startedAt,
+                    lastClientMessageAt: startedAt,
+                    lastUpstreamMessageAt: startedAt,
+                    lastUpstreamError: null,
+                    watchdogTimer: null,
                     clientWs,
                     upstreamWs,
                     closed: false,
                     syntheticSeq: 1000000000,
                     pendingSynthetic: new Map(),
+                    pendingClientReplies: new Map(),
                     abortListeners: new Set(),
                     sessionStates: new Map(),
                     stats: {
@@ -582,10 +899,59 @@ export function createCdpGuard({
                         guardBlocks: 0,
                         scriptEvalCalls: 0,
                         inputErrors: 0,
+                        stalledCommands: 0,
+                        upstreamErrors: 0,
                     },
                 };
                 sessions.add(entry);
                 notifySessionsChanged();
+
+                if (slowCommandWarnMs > 0) {
+                    const intervalMs = Math.max(50, Number(watchdogIntervalMs) || 2000);
+                    entry.watchdogTimer = setInterval(() => {
+                        if (entry.closed || entry.pendingClientReplies.size === 0) {
+                            return;
+                        }
+                        const nowMs = Date.now();
+                        for (const reqInfo of entry.pendingClientReplies.values()) {
+                            if (reqInfo.warned) continue;
+                            const elapsedMs = Math.max(
+                                0,
+                                nowMs - (reqInfo.sentAt || reqInfo.receivedAt || nowMs),
+                            );
+                            if (elapsedMs >= slowCommandWarnMs) {
+                                reqInfo.warned = true;
+                                entry.stats.stalledCommands += 1;
+                                const lastUpstreamAgeMs = Math.max(
+                                    0,
+                                    nowMs - (entry.lastUpstreamMessageAt || entry.startedAt),
+                                );
+                                emitAudit({
+                                    level: 'warn',
+                                    category: 'automation',
+                                    actor: 'cdp',
+                                    action: 'cdp.command.slow',
+                                    outcome: 'error',
+                                    profileId: entry.profileId,
+                                    profileName: entry.profileName,
+                                    sessionId: entry.auditSessionId,
+                                    durationMs: elapsedMs,
+                                    message: `CDP 命令长时间无响应：${reqInfo.method}（已等待 ${elapsedMs}ms${reqInfo.targetDetached ? '，目标已分离' : ''}）`,
+                                    details: {
+                                        method: reqInfo.method,
+                                        cdpSessionId: reqInfo.sessionId || undefined,
+                                        phase: reqInfo.phase,
+                                        elapsedMs,
+                                        inFlightCount: entry.pendingClientReplies.size,
+                                        lastUpstreamAgeMs,
+                                        targetDetached: Boolean(reqInfo.targetDetached),
+                                    },
+                                });
+                            }
+                        }
+                    }, intervalMs);
+                    entry.watchdogTimer.unref?.();
+                }
 
                 const initialHumanizeEnabled = Boolean(
                     isHumanizeInputEnabled?.(),
@@ -606,6 +972,93 @@ export function createCdpGuard({
                         humanizeInput: initialHumanizeEnabled,
                     },
                 });
+
+                function trackPendingClientReply(meta, phase = 'upstream') {
+                    if (!meta || meta.id === undefined || meta.id === null) {
+                        return;
+                    }
+                    const nowMs = Date.now();
+                    entry.pendingClientReplies.set(meta.id, {
+                        id: meta.id,
+                        method: meta.method || 'unknown',
+                        sessionId: meta.sessionId || undefined,
+                        receivedAt: nowMs,
+                        sentAt: nowMs,
+                        phase,
+                        warned: false,
+                        targetDetached: false,
+                    });
+                }
+
+                function forwardToUpstream(frameData, isBinary, meta = null) {
+                    if (meta && meta.id !== undefined && meta.id !== null) {
+                        const existing = entry.pendingClientReplies.get(meta.id);
+                        if (existing) {
+                            existing.phase = 'upstream';
+                            existing.sentAt = Date.now();
+                        } else {
+                            trackPendingClientReply(meta, 'upstream');
+                        }
+                    }
+                    if (upstreamWs.readyState !== WebSocketImpl.OPEN) {
+                        if (meta && meta.id !== undefined && meta.id !== null) {
+                            entry.pendingClientReplies.delete(meta.id);
+                            sendClientErrorReply(
+                                meta.id,
+                                meta.sessionId,
+                                new Error(
+                                    `Upstream browser CDP socket is not open while forwarding ${meta.method || 'CDP command'}`,
+                                ),
+                            );
+                        }
+                        closeSessionPair(
+                            entry,
+                            1011,
+                            'Upstream browser CDP socket is not open',
+                        );
+                        return false;
+                    }
+                    try {
+                        upstreamWs.send(frameData, { binary: Boolean(isBinary) });
+                        return true;
+                    } catch (sendErr) {
+                        const safeMsg = sanitizeAutomationErrorMessage(
+                            sendErr,
+                            'Failed to forward CDP command to browser',
+                        );
+                        if (meta && meta.id !== undefined && meta.id !== null) {
+                            entry.pendingClientReplies.delete(meta.id);
+                            sendClientErrorReply(
+                                meta.id,
+                                meta.sessionId,
+                                new Error(
+                                    `Failed to forward ${meta.method || 'CDP command'} to browser: ${safeMsg}`,
+                                ),
+                            );
+                        }
+                        emitAudit({
+                            level: 'warn',
+                            category: 'automation',
+                            actor: 'cdp',
+                            action: 'cdp.forward.error',
+                            outcome: 'error',
+                            profileId: entry.profileId,
+                            profileName: entry.profileName,
+                            sessionId: entry.auditSessionId,
+                            message: `转发 CDP 命令到浏览器失败（${meta?.method || 'unknown'}）：${safeMsg}`,
+                            details: {
+                                method: meta?.method || 'unknown',
+                                cdpSessionId: meta?.sessionId || undefined,
+                            },
+                        });
+                        closeSessionPair(
+                            entry,
+                            1011,
+                            `Browser forward error: ${safeMsg}`,
+                        );
+                        return false;
+                    }
+                }
 
                 function isEntryHealthy() {
                     if (entry.closed) return false;
@@ -630,6 +1083,9 @@ export function createCdpGuard({
                 }
 
                 function sendClientReply(payload) {
+                    if (payload && payload.id !== undefined && payload.id !== null) {
+                        entry.pendingClientReplies.delete(payload.id);
+                    }
                     try {
                         if (
                             !entry.closed &&
@@ -867,6 +1323,8 @@ export function createCdpGuard({
                     if (!isEntryHealthy()) {
                         return;
                     }
+                    entry.lastClientMessageAt = Date.now();
+                    let requestMeta = null;
 
                     if (!isBinary) {
                         const humanizeActive = Boolean(
@@ -910,6 +1368,14 @@ export function createCdpGuard({
 
                         if (verdict.action === 'humanize_insert_text') {
                             const sessionKey = verdict.sessionId || '__root__';
+                            trackPendingClientReply(
+                                {
+                                    id: verdict.id,
+                                    method: 'Input.insertText',
+                                    sessionId: verdict.sessionId,
+                                },
+                                'shaping',
+                            );
                             enqueueSessionWork(
                                 sessionKey,
                                 async (state) => {
@@ -1029,6 +1495,12 @@ export function createCdpGuard({
 
                         if (verdict.action === 'pace_single_insert') {
                             const sessionKey = verdict.sessionId || '__root__';
+                            const meta = {
+                                id: verdict.id,
+                                method: 'Input.insertText',
+                                sessionId: verdict.sessionId,
+                            };
+                            trackPendingClientReply(meta, 'shaping');
                             enqueueSessionWork(
                                 sessionKey,
                                 async (state) => {
@@ -1086,7 +1558,7 @@ export function createCdpGuard({
                                     state.lastWasPause = Boolean(
                                         verdict.isPauseBoundary,
                                     );
-                                    upstreamWs.send(data, { binary: false });
+                                    forwardToUpstream(data, false, meta);
                                 },
                                 {
                                     id: verdict.id,
@@ -1099,6 +1571,12 @@ export function createCdpGuard({
 
                         if (verdict.action === 'pace_key_event') {
                             const sessionKey = verdict.sessionId || '__root__';
+                            const meta = {
+                                id: verdict.id,
+                                method: 'Input.dispatchKeyEvent',
+                                sessionId: verdict.sessionId,
+                            };
+                            trackPendingClientReply(meta, 'shaping');
                             enqueueSessionWork(
                                 sessionKey,
                                 async (state) => {
@@ -1162,9 +1640,7 @@ export function createCdpGuard({
                                         state.lastDownPauseBoundary = Boolean(
                                             verdict.isPauseBoundary,
                                         );
-                                        upstreamWs.send(data, {
-                                            binary: false,
-                                        });
+                                        forwardToUpstream(data, false, meta);
                                         return;
                                     }
 
@@ -1209,7 +1685,7 @@ export function createCdpGuard({
                                             verdict.isPauseBoundary,
                                     );
                                     state.lastKeyDownAt = 0;
-                                    upstreamWs.send(data, { binary: false });
+                                    forwardToUpstream(data, false, meta);
                                 },
                                 {
                                     id: verdict.id,
@@ -1223,6 +1699,12 @@ export function createCdpGuard({
                         // Preserve strict FIFO ordering if a typing burst is currently draining on this session
                         if (verdict.action === 'track_mouse_drag') {
                             const sessionKey = verdict.sessionId || '__root__';
+                            const meta = {
+                                id: verdict.id,
+                                method: 'Input.dispatchMouseEvent',
+                                sessionId: verdict.sessionId,
+                            };
+                            trackPendingClientReply(meta, 'shaping');
                             enqueueSessionWork(
                                 sessionKey,
                                 async (state) => {
@@ -1230,7 +1712,7 @@ export function createCdpGuard({
                                     state.cursorX = verdict.x;
                                     state.cursorY = verdict.y;
                                     state.lastMouseMoveAt = Date.now();
-                                    upstreamWs.send(data, { binary: false });
+                                    forwardToUpstream(data, false, meta);
                                 },
                                 {
                                     id: verdict.id,
@@ -1243,6 +1725,12 @@ export function createCdpGuard({
 
                         if (verdict.action === 'humanize_mouse_move') {
                             const sessionKey = verdict.sessionId || '__root__';
+                            const meta = {
+                                id: verdict.id,
+                                method: 'Input.dispatchMouseEvent',
+                                sessionId: verdict.sessionId,
+                            };
+                            trackPendingClientReply(meta, 'shaping');
                             enqueueSessionWork(
                                 sessionKey,
                                 async (state) => {
@@ -1378,7 +1866,7 @@ export function createCdpGuard({
                                             },
                                         });
                                     }
-                                    upstreamWs.send(data, { binary: false });
+                                    forwardToUpstream(data, false, meta);
                                 },
                                 {
                                     id: verdict.id,
@@ -1391,6 +1879,12 @@ export function createCdpGuard({
 
                         if (verdict.action === 'humanize_mouse_press') {
                             const sessionKey = verdict.sessionId || '__root__';
+                            const meta = {
+                                id: verdict.id,
+                                method: 'Input.dispatchMouseEvent',
+                                sessionId: verdict.sessionId,
+                            };
+                            trackPendingClientReply(meta, 'shaping');
                             enqueueSessionWork(
                                 sessionKey,
                                 async (state) => {
@@ -1566,9 +2060,11 @@ export function createCdpGuard({
                                             ? { sessionId: verdict.sessionId }
                                             : {}),
                                     };
-                                    upstreamWs.send(JSON.stringify(rewritten), {
-                                        binary: false,
-                                    });
+                                    forwardToUpstream(
+                                        JSON.stringify(rewritten),
+                                        false,
+                                        meta,
+                                    );
                                 },
                                 {
                                     id: verdict.id,
@@ -1581,6 +2077,12 @@ export function createCdpGuard({
 
                         if (verdict.action === 'humanize_mouse_release') {
                             const sessionKey = verdict.sessionId || '__root__';
+                            const meta = {
+                                id: verdict.id,
+                                method: 'Input.dispatchMouseEvent',
+                                sessionId: verdict.sessionId,
+                            };
+                            trackPendingClientReply(meta, 'shaping');
                             enqueueSessionWork(
                                 sessionKey,
                                 async (state) => {
@@ -1675,9 +2177,11 @@ export function createCdpGuard({
                                             ? { sessionId: verdict.sessionId }
                                             : {}),
                                     };
-                                    upstreamWs.send(JSON.stringify(rewritten), {
-                                        binary: false,
-                                    });
+                                    forwardToUpstream(
+                                        JSON.stringify(rewritten),
+                                        false,
+                                        meta,
+                                    );
                                 },
                                 {
                                     id: verdict.id,
@@ -1690,6 +2194,12 @@ export function createCdpGuard({
 
                         if (verdict.action === 'humanize_mouse_wheel') {
                             const sessionKey = verdict.sessionId || '__root__';
+                            const meta = {
+                                id: verdict.id,
+                                method: 'Input.dispatchMouseEvent',
+                                sessionId: verdict.sessionId,
+                            };
+                            trackPendingClientReply(meta, 'shaping');
                             enqueueSessionWork(
                                 sessionKey,
                                 async (state) => {
@@ -1715,9 +2225,7 @@ export function createCdpGuard({
 
                                     if (steps.length <= 1) {
                                         if (!isEntryHealthy()) return;
-                                        upstreamWs.send(data, {
-                                            binary: false,
-                                        });
+                                        forwardToUpstream(data, false, meta);
                                         return;
                                     }
 
@@ -1796,11 +2304,10 @@ export function createCdpGuard({
                                             ? { sessionId: verdict.sessionId }
                                             : {}),
                                     };
-                                    upstreamWs.send(
+                                    forwardToUpstream(
                                         JSON.stringify(finalFrame),
-                                        {
-                                            binary: false,
-                                        },
+                                        false,
+                                        meta,
                                     );
                                 },
                                 {
@@ -1812,17 +2319,23 @@ export function createCdpGuard({
                             return;
                         }
 
+                        requestMeta = extractCdpRequestMeta(data);
+
                         const rawFrameText = Buffer.isBuffer(data)
                             ? data.toString('utf8')
                             : typeof data === 'string'
                               ? data
                               : '';
                         if (
-                            rawFrameText &&
-                            (rawFrameText.includes('"Runtime.evaluate"') ||
-                                rawFrameText.includes(
-                                    '"Runtime.callFunctionOn"',
-                                ))
+                            (requestMeta &&
+                                (requestMeta.method === 'Runtime.evaluate' ||
+                                    requestMeta.method ===
+                                        'Runtime.callFunctionOn')) ||
+                            (rawFrameText &&
+                                (rawFrameText.includes('"Runtime.evaluate"') ||
+                                    rawFrameText.includes(
+                                        '"Runtime.callFunctionOn"',
+                                    )))
                         ) {
                             entry.stats.scriptEvalCalls += 1;
                         }
@@ -1830,6 +2343,7 @@ export function createCdpGuard({
                         if (entry.sessionStates.size > 0) {
                             const sessionKey =
                                 verdict.sessionId ||
+                                requestMeta?.sessionId ||
                                 extractCdpFrameSessionKey(data);
                             const existingState =
                                 entry.sessionStates.get(sessionKey);
@@ -1838,13 +2352,20 @@ export function createCdpGuard({
                                 // `Runtime.callFunctionOn` between fields; reset typing burst state so each
                                 // field gets its own natural cadence and independent timeout budget.
                                 const isFieldTransition =
-                                    Boolean(rawFrameText) &&
-                                    (rawFrameText.includes('"DOM.focus"') ||
-                                        rawFrameText.includes(
-                                            '"Runtime.callFunctionOn"',
-                                        ));
+                                    requestMeta?.method === 'DOM.focus' ||
+                                    requestMeta?.method ===
+                                        'Runtime.callFunctionOn' ||
+                                    (Boolean(rawFrameText) &&
+                                        (rawFrameText.includes('"DOM.focus"') ||
+                                            rawFrameText.includes(
+                                                '"Runtime.callFunctionOn"',
+                                            )));
 
                                 if (existingState.pendingCount > 0) {
+                                    trackPendingClientReply(
+                                        requestMeta,
+                                        'shaping',
+                                    );
                                     enqueueSessionWork(
                                         sessionKey,
                                         async (state) => {
@@ -1855,10 +2376,20 @@ export function createCdpGuard({
                                                     'field_transition',
                                                 );
                                             }
-                                            upstreamWs.send(data, {
-                                                binary: false,
-                                            });
+                                            forwardToUpstream(
+                                                data,
+                                                false,
+                                                requestMeta,
+                                            );
                                         },
+                                        requestMeta
+                                            ? {
+                                                  id: requestMeta.id,
+                                                  sessionId:
+                                                      requestMeta.sessionId,
+                                                  action: 'queued_passthrough',
+                                              }
+                                            : null,
                                     );
                                     return;
                                 }
@@ -1872,44 +2403,127 @@ export function createCdpGuard({
                         }
                     }
 
-                    if (upstreamWs.readyState === WebSocketImpl.OPEN) {
-                        upstreamWs.send(data, { binary: Boolean(isBinary) });
-                    }
+                    forwardToUpstream(data, Boolean(isBinary), requestMeta);
                 });
 
                 upstreamWs.on('message', (data, isBinary) => {
-                    if (!isBinary && entry.pendingSynthetic.size > 0) {
-                        const byteLen = Buffer.isBuffer(data)
-                            ? data.length
-                            : typeof data === 'string'
-                              ? Buffer.byteLength(data)
-                              : 2048;
-                        if (byteLen <= 1024) {
-                            try {
-                                const text = Buffer.isBuffer(data)
-                                    ? data.toString('utf8')
-                                    : String(data);
-                                const parsed = JSON.parse(text);
-                                if (
-                                    parsed &&
-                                    typeof parsed.id === 'number' &&
-                                    entry.pendingSynthetic.has(parsed.id)
-                                ) {
-                                    const pending = entry.pendingSynthetic.get(
-                                        parsed.id,
-                                    );
-                                    entry.pendingSynthetic.delete(parsed.id);
+                    const nowMs = Date.now();
+                    entry.lastUpstreamMessageAt = nowMs;
+
+                    if (!isBinary) {
+                        const responseId = extractCdpResponseId(data);
+                        if (
+                            responseId !== null &&
+                            entry.pendingSynthetic.size > 0 &&
+                            entry.pendingSynthetic.has(responseId)
+                        ) {
+                            const byteLen = getRawFrameByteLength(data);
+                            if (byteLen <= 262144) {
+                                try {
+                                    const text = Buffer.isBuffer(data)
+                                        ? data.toString('utf8')
+                                        : String(data);
+                                    const parsed = JSON.parse(text);
+                                    const pending =
+                                        entry.pendingSynthetic.get(responseId);
+                                    entry.pendingSynthetic.delete(responseId);
                                     clearTimeout(pending.timer);
                                     pending.resolve(parsed);
                                     return;
+                                } catch {
+                                    // fall through to pass-through
                                 }
-                            } catch {
-                                // fall through to pass-through
+                            }
+                        }
+
+                        if (
+                            responseId !== null &&
+                            entry.pendingClientReplies.has(responseId)
+                        ) {
+                            const reqInfo =
+                                entry.pendingClientReplies.get(responseId);
+                            entry.pendingClientReplies.delete(responseId);
+                            const byteLen = getRawFrameByteLength(data);
+                            if (byteLen > 0 && byteLen <= 8192) {
+                                const text = Buffer.isBuffer(data)
+                                    ? data.toString('utf8')
+                                    : typeof data === 'string'
+                                      ? data
+                                      : '';
+                                if (text.includes('"error"')) {
+                                    try {
+                                        const parsed = JSON.parse(text);
+                                        if (parsed && parsed.error) {
+                                            entry.stats.upstreamErrors += 1;
+                                            entry.lastUpstreamError = {
+                                                at: new Date(nowMs).toISOString(),
+                                                method: reqInfo.method,
+                                                ...(reqInfo.sessionId
+                                                    ? {
+                                                          cdpSessionId:
+                                                              reqInfo.sessionId,
+                                                      }
+                                                    : {}),
+                                                code:
+                                                    typeof parsed.error.code ===
+                                                    'number'
+                                                        ? parsed.error.code
+                                                        : undefined,
+                                                message:
+                                                    sanitizeAutomationErrorMessage(
+                                                        parsed.error.message,
+                                                        'Upstream CDP error',
+                                                    ),
+                                            };
+                                        }
+                                    } catch {
+                                        // ignore malformed frame
+                                    }
+                                }
+                            }
+                        } else if (
+                            responseId === null &&
+                            entry.pendingClientReplies.size > 0
+                        ) {
+                            const byteLen = getRawFrameByteLength(data);
+                            if (byteLen > 0 && byteLen <= 4096) {
+                                const text = Buffer.isBuffer(data)
+                                    ? data.toString('utf8')
+                                    : typeof data === 'string'
+                                      ? data
+                                      : '';
+                                if (text.includes('"Target.detachedFromTarget"')) {
+                                    try {
+                                        const parsed = JSON.parse(text);
+                                        const detachedId =
+                                            parsed?.params?.sessionId;
+                                        if (
+                                            typeof detachedId === 'string' &&
+                                            detachedId
+                                        ) {
+                                            for (const reqInfo of entry.pendingClientReplies.values()) {
+                                                if (
+                                                    reqInfo.sessionId ===
+                                                    detachedId
+                                                ) {
+                                                    reqInfo.targetDetached = true;
+                                                }
+                                            }
+                                        }
+                                    } catch {
+                                        // ignore malformed event
+                                    }
+                                }
                             }
                         }
                     }
+
                     if (clientWs.readyState === WebSocketImpl.OPEN) {
-                        clientWs.send(data, { binary: Boolean(isBinary) });
+                        try {
+                            clientWs.send(data, { binary: Boolean(isBinary) });
+                        } catch {
+                            // close handler will clean up the broken socket pair
+                        }
                     }
                 });
 
@@ -1956,5 +2570,7 @@ export function createCdpGuard({
             return count;
         },
         getAllProfileSessionCounts,
+        getProfileDiagnostics,
+        getDiagnosticsSnapshot,
     };
 }

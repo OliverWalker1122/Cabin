@@ -104,7 +104,7 @@ export function buildAgentPlaybook({
                   '1. 筛选空闲账号池：调用 `GET /api/v1/profiles?status=idle`，仅选取运行中、无活跃连接、未租用且无异常标记的环境。',
                   '2. 原子租约与后台启动：调用 `POST /api/v1/profiles/start`，传入 `{ "name": "<环境名>", "leaseOwner": "<agent-id>" }`；默认后台静默启动不抢焦点，且自动保护其他活跃会话。',
                   '3. 连接专属受保护端点：使用返回的 `data.wsEndpoint` 调用 `chromium.connectOverCDP`，始终复用 `browser.contexts()[0]` 登录态（禁止新建无痕上下文）。键鼠与滚轮操作由网关自动拟人化整形。',
-                  '4. 限流自愈与验证移交：遇到 HTTP 429 限流时调用 `POST /api/v1/profiles/<id>/rotate-ip` 触发换 IP 并重测出口；遇到人机验证或二次核验时严禁硬闯，立即停止操作并调用 `POST /api/v1/profiles/<id>/checkpoint`（`checkpointKind: "captcha"` 或 `"two_factor"`）交由人工处理。',
+                  '4. 错误诊断与自主恢复：当请求报错、CDP 会话超时或断连时，读取返回中的 `error.details`、`GET /api/v1/profiles?name=<环境名>` 的诊断字段或 `GET /api/v1/diagnostics` 查看卡住的 CDP 指令、断连原因与近期运行告警，再按需调用 `POST /api/v1/profiles/<id>/rotate-ip` 换 IP、导入 Cookie 或重启环境。',
                   '5. 收尾释放：任务完成后调用 `POST /api/v1/profiles/stop`（传 `leaseOwner`）或 `DELETE /api/v1/profiles/<id>/lease` 归还租约。',
               ].join('\n')
             : [
@@ -114,7 +114,7 @@ export function buildAgentPlaybook({
                   '1. Pool idle profiles: call `GET /api/v1/profiles?status=idle` to select running profiles with zero active sessions, no lease, and no checkpoint.',
                   '2. Acquire lease & launch silently: call `POST /api/v1/profiles/start` with `{ "name": "<ProfileName>", "leaseOwner": "<agent-id>" }`. Launches in background without stealing OS focus.',
                   '3. Attach to profile-scoped Guarded CDP: connect to `data.wsEndpoint` via `chromium.connectOverCDP` and reuse `browser.contexts()[0]` (never create incognito contexts). Keyboard, mouse, and wheel inputs are humanized automatically.',
-                  '4. Self-heal rate limits & hand off CAPTCHAs: on HTTP 429 or soft blocks, call `POST /api/v1/profiles/<id>/rotate-ip`; if gated by a CAPTCHA or 2FA prompt, stop immediately and call `POST /api/v1/profiles/<id>/checkpoint` (`checkpointKind: "captcha"` or `"two_factor"`).',
+                  '4. Diagnose errors and recover autonomously: on any API error, CDP disconnect, or stalled command, inspect `error.details`, `GET /api/v1/profiles?name=<ProfileName>` diagnostics, or `GET /api/v1/diagnostics`, then decide whether to call `POST /api/v1/profiles/<id>/rotate-ip`, refresh cookies, reconnect, or restart the profile.',
                   '5. Release cleanly: call `POST /api/v1/profiles/stop` (with `leaseOwner`) or `DELETE /api/v1/profiles/<id>/lease` when finished.',
               ].join('\n');
     }
@@ -126,19 +126,19 @@ export function buildAgentPlaybook({
         ? [
               `# Cabin AI-First 自动化编排规则（cabin MCP + ${pageMcpLabel} MCP）`,
               '',
-              '1. 查找空闲环境：优先调用 `cabin` 的 `list_profiles(status="idle")`，避免与其他并发 Agent 争抢同一账号。',
+              '1. 查找空闲环境：优先调用 `cabin` 的 `list_profiles(status="idle")`，或直接按 `name` 查询目标环境，避免与其他并发 Agent 争抢同一账号。',
               '2. 租约锁定与无感启动：调用 `start_profile(name="<环境名>", leaseOwner="<agent-id>")`；默认后台启动不抢夺系统焦点，也不会踢断其他正在运行的 Agent 会话。',
-              `3. 页面交互：需要切换默认槽位时调用 \`switch_active_profile\`，随后使用 \`${pageMcpLabel}\` MCP 执行网页浏览、点击与填表（Guarded CDP 网关会自动完成指纹保护与键鼠拟人化整形）。严禁用 \`evaluate_script\` 强行调 \`el.click()\` 或伪造 \`MouseEvent/KeyboardEvent\`（会绕过整形且留下 \`isTrusted=false\`）；超过 100 字符的输入请改用 \`type_text\` 或分段输入。`,
-              '4. 基础设施自愈与风控移交：遇到接口限流时调用 `manage_profile(action="rotate_ip")` 换 IP 自愈；需要更新登录态时调用 `manage_profile(action="import_cookies")`；遇到人机验证或短信验证时立即停手，调用 `manage_profile(action="flag_checkpoint", checkpointKind="captcha")` 标记待处理。',
+              `3. 页面交互：需要切换默认槽位时调用 \`switch_active_profile\`，随后使用 \`${pageMcpLabel}\` MCP 执行网页浏览、点击与填表（Guarded CDP 网关会自动完成指纹保护与键鼠拟人化整形）。严禁用 \`evaluate_script\` 强行调 \`el.click()\` 或伪造 \`MouseEvent 与 KeyboardEvent\`（会绕过整形且留下 \`isTrusted=false\`）；超过 100 字符的输入请改用 \`type_text\` 或分段输入。`,
+              '4. 报错透传与自主恢复：遇到工具报错、CDP 断连或命令长时间无响应时，直接读取返回的 `error.details`、`list_profiles(name="<环境名>", view="detail")` 里的诊断信息或 `multichrome://diagnostics` 资源，根据卡住的 CDP 指令、代理状态与近期错误自行决定换 IP（`manage_profile(action="rotate_ip")`）、导入 Cookie（`import_cookies`）、重连或重启环境。',
               '5. 任务收尾：执行完毕后调用 `stop_profile(leaseOwner="<agent-id>")` 或 `manage_profile(action="release_lease")` 释放环境。',
           ].join('\n')
         : [
               `# Cabin AI-First Agent Playbook (cabin MCP + ${pageMcpLabel} MCP)`,
               '',
-              '1. Discover ready profiles: call `list_profiles(status="idle")` on `cabin` so concurrent agents never collide on leased or flagged profiles.',
+              '1. Discover ready profiles: call `list_profiles(status="idle")` on `cabin` or query a specific profile by `name` so concurrent agents never collide on leased profiles.',
               '2. Lease & launch in background: call `start_profile(name="<ProfileName>", leaseOwner="<agent-id>")` (launches without stealing OS focus and preserves other active sessions).',
-              `3. Drive pages safely: call \`switch_active_profile\` when targeting the shared slot, then use \`${pageMcpLabel}\` MCP for navigation, clicks, and forms (Guarded CDP automatically protects fingerprints and humanizes keyboard, pointer, and wheel actions). Avoid \`evaluate_script\` \`el.click()\` or synthetic \`MouseEvent/KeyboardEvent\` dispatch (\`isTrusted=false\`); for >= 100-char fields, use \`type_text\` or chunked input.`,
-              '4. Self-heal & hand off: on rate limits, call `manage_profile(action="rotate_ip")`; to refresh sessions, call `manage_profile(action="import_cookies")`; if gated by a CAPTCHA or 2FA challenge, stop immediately and call `manage_profile(action="flag_checkpoint", checkpointKind="captcha")`.',
+              `3. Drive pages safely: call \`switch_active_profile\` when targeting the shared slot, then use \`${pageMcpLabel}\` MCP for navigation, clicks, and forms (Guarded CDP automatically protects fingerprints and humanizes keyboard, pointer, and wheel actions). Avoid \`evaluate_script\` \`el.click()\` or synthetic \`MouseEvent or KeyboardEvent\` dispatch (\`isTrusted=false\`); for >= 100-char fields, use \`type_text\` or chunked input.`,
+              '4. Inspect errors and recover autonomously: on tool errors, CDP disconnects, or stalled commands, inspect `error.details`, `list_profiles(name="<ProfileName>", view="detail")` diagnostics, or `multichrome://diagnostics` to see stalled CDP methods and runtime errors, then decide whether to call `manage_profile(action="rotate_ip")`, `import_cookies`, reconnect, or restart the profile.',
               '5. Clean up: call `stop_profile(leaseOwner="<agent-id>")` or `manage_profile(action="release_lease")` when done.',
           ].join('\n');
 }

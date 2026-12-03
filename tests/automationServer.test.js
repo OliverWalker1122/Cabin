@@ -16,6 +16,8 @@ import {
 import { AutomationConfigManager } from '../electron/repositories/automationConfigRepository.js';
 import {
     IGNORED_CDP_OVERRIDE_METHODS,
+    extractCdpRequestMeta,
+    extractCdpResponseId,
     inspectClientCdpMessage,
     parseCdpHttpRoute,
     parseCdpWsRoute,
@@ -1711,4 +1713,213 @@ test('Guarded CDP Pointer Shaper + Live Session Tracking + Symmetric Control Pla
     });
     assert.equal(restClearCache.status, 200);
     assert.equal(restClearCache.json.data.cleared, true);
+});
+
+test('cdpGuardPolicy: extractCdpRequestMeta and O(1) extractCdpResponseId handle large responses and ignore nested event IDs', () => {
+    const reqMeta = extractCdpRequestMeta(
+        JSON.stringify({
+            id: 42,
+            method: 'Page.captureScreenshot',
+            sessionId: 'sess-1',
+            params: { format: 'png' },
+        }),
+    );
+    assert.deepEqual(reqMeta, {
+        id: 42,
+        method: 'Page.captureScreenshot',
+        sessionId: 'sess-1',
+    });
+
+    // Multi-megabyte screenshot response still extracts id cleanly from prefix
+    const hugeScreenshot = Buffer.from(
+        `{"id":42,"sessionId":"sess-1","result":{"data":"${'A'.repeat(2 * 1024 * 1024)}"}}`,
+    );
+    assert.equal(extractCdpResponseId(hugeScreenshot), 42);
+
+    // Response with sessionId before id
+    assert.equal(
+        extractCdpResponseId(
+            JSON.stringify({ sessionId: 'sess-1', id: 99, result: {} }),
+        ),
+        99,
+    );
+
+    // Event containing nested "id" inside params must NOT be mistaken for a response id
+    const targetEvent = JSON.stringify({
+        method: 'Target.targetCreated',
+        params: { targetInfo: { id: 'target-123', targetId: 'target-123' } },
+    });
+    assert.equal(extractCdpResponseId(targetEvent), null);
+});
+
+test('Guarded CDP Relay tracks stalled commands, exposes live diagnostics, and fails pending IDs explicitly on disconnect', async (t) => {
+    const auditEvents = [];
+    let hangScreenshot = true;
+
+    const httpServer = http.createServer((req, res) => {
+        const port = httpServer.address().port;
+        if (req.url === '/json/version') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+                JSON.stringify({
+                    Browser: 'Chrome/142.0.0.0',
+                    webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/hang-test`,
+                }),
+            );
+            return;
+        }
+        res.writeHead(404).end();
+    });
+    const wss = new WebSocketServer({ server: httpServer });
+    wss.on('connection', (ws) => {
+        ws.on('message', (raw) => {
+            const msg = JSON.parse(raw.toString('utf8'));
+            if (msg.method === 'Page.captureScreenshot' && hangScreenshot) {
+                // Intentionally never reply to simulate a stalled Chromium command
+                return;
+            }
+            ws.send(
+                JSON.stringify({
+                    id: msg.id,
+                    ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+                    result: { ok: true },
+                }),
+            );
+        });
+    });
+    await new Promise((resolve) =>
+        httpServer.listen(0, '127.0.0.1', () => resolve()),
+    );
+    t.after(async () => {
+        for (const c of wss.clients) c.terminate();
+        await new Promise((r) => wss.close(r));
+        await new Promise((r) => httpServer.close(r));
+    });
+
+    const upstreamPort = httpServer.address().port;
+    const proxyState = {
+        id: PROXY_1,
+        name: 'DiagProxy',
+        status: 'running',
+        exitInfo: { status: 'ready', ip: '198.51.100.30' },
+    };
+    const backend = createAutomationBackend({
+        chromeManager: {
+            runningProcesses: new Map([
+                [PROFILE_1, { debugPort: upstreamPort, proxyId: PROXY_1 }],
+            ]),
+            getAllEnvironments: async () => [
+                {
+                    id: PROFILE_1,
+                    name: 'stall-test-profile',
+                    groupName: 'pool',
+                    proxyId: PROXY_1,
+                    browserEngine: 'fingerprint-chromium',
+                    isRunning: true,
+                },
+            ],
+            getAutomationConnectionInfo: async () => ({
+                debugPort: upstreamPort,
+                wsEndpoint: `ws://127.0.0.1:${upstreamPort}/devtools/browser/hang-test`,
+            }),
+        },
+        proxyManager: {
+            list: () => [structuredClone(proxyState)],
+            isRunning: () => proxyState.status === 'running',
+        },
+    });
+
+    const server = new AutomationServer({
+        backend,
+        cdpGuardOptions: {
+            slowCommandWarnMs: 70,
+            watchdogIntervalMs: 25,
+        },
+        onAuditEvent: (event) => auditEvents.push(event),
+    });
+    const { port } = await server.start({ port: 0 });
+    t.after(async () => {
+        await server.stop();
+    });
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/devtools/browser/${PROFILE_1}`);
+    await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+    });
+
+    const receivedReplies = [];
+    ws.on('message', (raw) => {
+        receivedReplies.push(JSON.parse(raw.toString('utf8')));
+    });
+
+    // Normal command completes cleanly
+    ws.send(JSON.stringify({ id: 1, method: 'Browser.getVersion', params: {} }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(receivedReplies.some((m) => m.id === 1 && m.result?.ok), true);
+
+    // Send stalled command and wait past slowCommandWarnMs (70ms)
+    ws.send(
+        JSON.stringify({
+            id: 2,
+            sessionId: 'page-sess-1',
+            method: 'Page.captureScreenshot',
+            params: { format: 'png' },
+        }),
+    );
+    await new Promise((r) => setTimeout(r, 140));
+
+    // 1. Watchdog emitted slow command warning
+    const slowAudit = auditEvents.find((e) => e.action === 'cdp.command.slow');
+    assert.ok(slowAudit, 'Expected cdp.command.slow audit event');
+    assert.equal(slowAudit.details.method, 'Page.captureScreenshot');
+
+    // 2. Live diagnostics expose the stalled command to the AI
+    const liveDiag = await httpRequest({
+        port,
+        path: `/api/v1/diagnostics?name=stall-test-profile`,
+    });
+    assert.equal(liveDiag.status, 200);
+    assert.equal(liveDiag.json.data.cdp.activeSessions.length, 1);
+    assert.equal(
+        liveDiag.json.data.cdp.activeSessions[0].stalledCommands[0].method,
+        'Page.captureScreenshot',
+    );
+
+    // 3. When bound proxy disconnects (Fail-Closed), Relay explicitly fails pending ID 2 BEFORE closing WS
+    const closedPromise = new Promise((resolve) => ws.once('close', resolve));
+    proxyState.status = 'stopped';
+    server.cdpGuard.disconnectProfileSessions(
+        PROFILE_1,
+        'Bound proxy disconnected (Fail-Closed)',
+    );
+    await closedPromise;
+
+    const failReply = receivedReplies.find((m) => m.id === 2);
+    assert.ok(failReply, 'Expected explicit CDP JSON-RPC error reply for stalled command');
+    assert.equal(failReply.sessionId, 'page-sess-1');
+    assert.equal(failReply.error.code, -32000);
+    assert.match(failReply.error.message, /Page\.captureScreenshot/);
+    assert.match(failReply.error.message, /Bound proxy disconnected \(Fail-Closed\)/);
+
+    // 4. Post-close diagnostics & session close audit retain abandonedCommands
+    const closeAudit = auditEvents.find((e) => e.action === 'cdp.session.close');
+    assert.ok(closeAudit);
+    assert.equal(closeAudit.level, 'warn');
+    assert.match(closeAudit.message, /Page\.captureScreenshot/);
+    assert.equal(
+        closeAudit.details.abandonedCommands[0].method,
+        'Page.captureScreenshot',
+    );
+
+    const postDiag = await httpRequest({
+        port,
+        path: `/api/v1/diagnostics?profileId=${PROFILE_1}`,
+    });
+    assert.equal(postDiag.status, 200);
+    assert.equal(
+        postDiag.json.data.cdp.recentClosures[0].abandonedCommands[0].method,
+        'Page.captureScreenshot',
+    );
+    hangScreenshot = false;
 });

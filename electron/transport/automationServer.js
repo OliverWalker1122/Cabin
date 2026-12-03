@@ -5,6 +5,7 @@ import {
     DEFAULT_AUTOMATION_PORT,
     authenticateAutomationRequest,
     formatAutomationBindError,
+    sanitizeAutomationErrorDetails,
     sanitizeAutomationErrorMessage,
     validateAutomationPort,
     validateManageProfileArgs,
@@ -55,7 +56,15 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
     res.end(body);
 }
 
-function sendError(res, statusCode, code, message, extraHeaders = {}) {
+function sendError(
+    res,
+    statusCode,
+    code,
+    message,
+    extraHeaders = {},
+    details = undefined,
+) {
+    const safeDetails = sanitizeAutomationErrorDetails(details);
     sendJson(
         res,
         statusCode,
@@ -67,6 +76,7 @@ function sendError(res, statusCode, code, message, extraHeaders = {}) {
                     message,
                     'Request failed',
                 ),
+                ...(safeDetails ? { details: safeDetails } : {}),
             },
         },
         extraHeaders,
@@ -516,7 +526,9 @@ export class AutomationServer {
                 err && typeof err === 'object' && typeof err.code === 'string'
                     ? err.code
                     : 'INTERNAL_ERROR';
-            sendError(res, statusCode, code, err);
+            const details =
+                err && typeof err === 'object' ? err.details : undefined;
+            sendError(res, statusCode, code, err, {}, details);
         }
     }
 
@@ -596,10 +608,49 @@ export class AutomationServer {
             return;
         }
 
+        if (method === 'GET' && pathname === '/api/v1/diagnostics') {
+            const rawProfileId = urlObj.searchParams.get('profileId');
+            const rawName = urlObj.searchParams.get('name');
+            const rawLimit = urlObj.searchParams.get('limit');
+            const limit =
+                rawLimit !== null && rawLimit !== ''
+                    ? Number(rawLimit)
+                    : undefined;
+            if (
+                limit !== undefined &&
+                (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+            ) {
+                sendError(
+                    res,
+                    400,
+                    'INVALID_FILTER',
+                    'limit must be an integer between 1 and 100',
+                    {},
+                    { field: 'limit', min: 1, max: 100 },
+                );
+                return;
+            }
+            const data =
+                typeof this.backend.getDiagnostics === 'function'
+                    ? await this.backend.getDiagnostics({
+                          profileId: rawProfileId || undefined,
+                          name: rawName || undefined,
+                          limit,
+                      })
+                    : {
+                          generatedAt: new Date().toISOString(),
+                          cdp: { activeSessions: [], recentClosures: [] },
+                          recentIssues: [],
+                      };
+            sendJson(res, 200, { ok: true, data });
+            return;
+        }
+
         if (method === 'GET' && pathname === '/api/v1/profiles') {
             const filters = validateProfileListFilters({
                 group: urlObj.searchParams.get('group') ?? undefined,
                 tag: urlObj.searchParams.get('tag') ?? undefined,
+                name: urlObj.searchParams.get('name') ?? undefined,
                 status: urlObj.searchParams.get('status') ?? undefined,
                 query: urlObj.searchParams.get('query') ?? undefined,
                 view: urlObj.searchParams.get('view') ?? undefined,

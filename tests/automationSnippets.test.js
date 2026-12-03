@@ -146,7 +146,7 @@ test('CDP script generates Playwright connectOverCDP code with and without auth 
     );
 });
 
-test('buildAgentPlaybook generates token-free bilingual orchestration rules for REST and MCP modes', () => {
+test('buildAgentPlaybook generates token-free neutral orchestration rules for REST and MCP modes', () => {
     for (const tab of ['cdpCode', 'devtoolsMcp', 'playwrightMcp']) {
         for (const locale of ['en-US', 'zh-CN']) {
             const playbook = buildAgentPlaybook({
@@ -157,7 +157,8 @@ test('buildAgentPlaybook generates token-free bilingual orchestration rules for 
             assert.equal(playbook.includes('mc_live_'), false);
             assert.match(playbook, /idle/);
             assert.match(playbook, /leaseOwner/);
-            assert.match(playbook, /captcha/);
+            assert.match(playbook, /diagnostics/);
+            assert.equal(/captcha/i.test(playbook), false);
         }
     }
 });

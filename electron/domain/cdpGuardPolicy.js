@@ -66,6 +66,152 @@ function decodeRawText(rawData) {
     return null;
 }
 
+function decodePrefixText(rawData, maxBytes = 256) {
+    if (typeof rawData === 'string') {
+        return rawData.slice(0, maxBytes);
+    }
+    if (Buffer.isBuffer(rawData)) {
+        return rawData.subarray(0, maxBytes).toString('utf8');
+    }
+    if (rawData instanceof ArrayBuffer) {
+        return Buffer.from(rawData, 0, Math.min(rawData.byteLength, maxBytes)).toString('utf8');
+    }
+    if (Array.isArray(rawData) && rawData.length > 0) {
+        const chunks = [];
+        let collected = 0;
+        for (const chunk of rawData) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            const take = Math.min(buf.length, maxBytes - collected);
+            if (take > 0) {
+                chunks.push(buf.subarray(0, take));
+                collected += take;
+            }
+            if (collected >= maxBytes) break;
+        }
+        return Buffer.concat(chunks).toString('utf8');
+    }
+    return null;
+}
+
+export function getRawFrameByteLength(rawData) {
+    if (typeof rawData === 'string') {
+        return Buffer.byteLength(rawData);
+    }
+    if (Buffer.isBuffer(rawData)) {
+        return rawData.length;
+    }
+    if (rawData instanceof ArrayBuffer) {
+        return rawData.byteLength;
+    }
+    if (Array.isArray(rawData)) {
+        let total = 0;
+        for (const chunk of rawData) {
+            total += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+        }
+        return total;
+    }
+    return 0;
+}
+
+const CDP_RESPONSE_PREFIX_ID_RE =
+    /^\s*\{\s*(?:"sessionId"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"id"\s*:\s*(\d+|"(?:[^"\\]|\\.)*")/;
+
+/**
+ * Extract CDP request metadata (`id`, `method`, `sessionId`) from a client->browser frame.
+ *
+ * @param {unknown} rawData
+ * @returns {{ id: number | string, method: string, sessionId?: string } | null}
+ */
+export function extractCdpRequestMeta(rawData) {
+    const byteLen = getRawFrameByteLength(rawData);
+    if (byteLen === 0) return null;
+    if (byteLen <= 65536) {
+        const text = decodeRawText(rawData);
+        if (!text || !text.includes('"id"')) return null;
+        try {
+            const parsed = JSON.parse(text);
+            if (
+                parsed &&
+                typeof parsed === 'object' &&
+                !Array.isArray(parsed) &&
+                (typeof parsed.id === 'number' || typeof parsed.id === 'string') &&
+                typeof parsed.method === 'string' &&
+                parsed.method
+            ) {
+                return {
+                    id: parsed.id,
+                    method: parsed.method,
+                    sessionId:
+                        typeof parsed.sessionId === 'string' && parsed.sessionId
+                            ? parsed.sessionId
+                            : undefined,
+                };
+            }
+        } catch {
+            return null;
+        }
+        return null;
+    }
+
+    const prefix = decodePrefixText(rawData, 512);
+    if (!prefix) return null;
+    const idMatch = prefix.match(/"id"\s*:\s*(\d+|"(?:[^"\\]|\\.)*")/);
+    const methodMatch = prefix.match(/"method"\s*:\s*"([^"]+)"/);
+    if (!idMatch || !methodMatch) return null;
+    let id;
+    try {
+        id = idMatch[1].startsWith('"') ? JSON.parse(idMatch[1]) : Number(idMatch[1]);
+    } catch {
+        return null;
+    }
+    const sessionMatch = prefix.match(/"sessionId"\s*:\s*"([^"]+)"/);
+    return {
+        id,
+        method: methodMatch[1],
+        sessionId: sessionMatch ? sessionMatch[1] : undefined,
+    };
+}
+
+/**
+ * Extract top-level JSON-RPC response `id` from an upstream Chromium CDP frame in O(1)
+ * without parsing multi-megabyte screenshot or DOM snapshot payloads.
+ *
+ * @param {unknown} rawData
+ * @returns {number | string | null}
+ */
+export function extractCdpResponseId(rawData) {
+    const prefix = decodePrefixText(rawData, 256);
+    if (!prefix) return null;
+    const match = CDP_RESPONSE_PREFIX_ID_RE.exec(prefix);
+    if (match) {
+        try {
+            return match[1].startsWith('"') ? JSON.parse(match[1]) : Number(match[1]);
+        } catch {
+            return null;
+        }
+    }
+    const byteLen = getRawFrameByteLength(rawData);
+    if (byteLen > 0 && byteLen <= 2048) {
+        const text = decodeRawText(rawData);
+        if (text && text.includes('"id"') && !text.includes('"method"')) {
+            try {
+                const parsed = JSON.parse(text);
+                if (
+                    parsed &&
+                    typeof parsed === 'object' &&
+                    !Array.isArray(parsed) &&
+                    (typeof parsed.id === 'number' || typeof parsed.id === 'string')
+                ) {
+                    return parsed.id;
+                }
+            } catch {
+                return null;
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * Extract CDP `sessionId` string from a client frame when a session queue is draining.
  *

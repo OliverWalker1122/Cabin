@@ -296,6 +296,7 @@ const buildAutomationBackend = createAutomationBackend as unknown as (options: {
     proxyManager: ProxyService;
     proxyIntegration: ProxyCoordinator;
     kernelManager: KernelService;
+    auditLogService: AuditLogService;
     appVersion: string;
 }) => ReturnType<typeof createAutomationBackend>;
 
@@ -304,6 +305,7 @@ const automationBackend = buildAutomationBackend({
     proxyManager: proxyService,
     proxyIntegration: proxyCoordinator,
     kernelManager: kernelService,
+    auditLogService,
     appVersion: automationAppVersion,
 });
 

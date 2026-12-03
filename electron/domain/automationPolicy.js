@@ -428,24 +428,8 @@ export function sanitizeProfileForAutomation(
     return result;
 }
 
-export function sanitizeAutomationErrorMessage(
-    error,
-    fallbackMessage = 'Operation failed',
-) {
-    const raw =
-        error instanceof Error
-            ? error.message
-            : typeof error === 'string'
-              ? error
-              : '';
-    if (!raw || !raw.trim()) {
-        return fallbackMessage;
-    }
-    const firstLine = raw.split(/\r?\n/)[0].trim();
-    if (!firstLine) {
-        return fallbackMessage;
-    }
-    return firstLine
+function redactSensitiveText(text) {
+    return text
         .replace(/\/t\/[^/\s"'?#]+/g, '/t/[redacted]')
         .replace(/mc_live_[A-Za-z0-9_-]+/g, 'mc_live_[redacted]')
         .replace(
@@ -460,8 +444,77 @@ export function sanitizeAutomationErrorMessage(
             /\b((?:[0-9]{1,3}\.){3}[0-9]{1,3}):(\d{1,5}):([^:\s]+):([^\s]+)/g,
             (full, ip, port) => (isIP(ip) ? `${ip}:${port}:[redacted]` : full),
         )
-        .replace(/([A-Za-z]:\\Users\\|\/Users\/|\/home\/)[^\\/\s]+/g, '$1[user]')
-        .slice(0, 500);
+        .replace(/([A-Za-z]:\\Users\\|\/Users\/|\/home\/)[^\\/\s]+/g, '$1[user]');
+}
+
+export function sanitizeAutomationErrorMessage(
+    error,
+    fallbackMessage = 'Operation failed',
+) {
+    const raw =
+        error instanceof Error
+            ? error.message
+            : typeof error === 'string'
+              ? error
+              : '';
+    if (!raw || !raw.trim()) {
+        return fallbackMessage;
+    }
+    const meaningfulLines = raw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !/^at\s+/.test(line))
+        .slice(0, 6);
+    if (meaningfulLines.length === 0) {
+        return fallbackMessage;
+    }
+    return redactSensitiveText(meaningfulLines.join(' | ')).slice(0, 800);
+}
+
+const REDACTED_DETAIL_KEY_RE =
+    /(token|secret|password|passwd|cookie|authorization|credential|apikey|api_key|privatekey|private_key)/i;
+
+export function sanitizeAutomationErrorDetails(value, depth = 0) {
+    if (value === undefined || value === null) {
+        return undefined;
+    }
+    if (typeof value === 'boolean' || typeof value === 'number') {
+        return Number.isNaN(value) ? undefined : value;
+    }
+    if (typeof value === 'string') {
+        return redactSensitiveText(value.replace(/\r?\n/g, ' ').trim()).slice(
+            0,
+            500,
+        );
+    }
+    if (depth >= 4) {
+        return undefined;
+    }
+    if (Array.isArray(value)) {
+        return value
+            .slice(0, 25)
+            .map((item) => sanitizeAutomationErrorDetails(item, depth + 1))
+            .filter((item) => item !== undefined);
+    }
+    if (typeof value === 'object') {
+        const out = {};
+        let count = 0;
+        for (const [k, v] of Object.entries(value)) {
+            if (count >= 25) break;
+            if (REDACTED_DETAIL_KEY_RE.test(k)) {
+                out[k] = '[redacted]';
+                count += 1;
+                continue;
+            }
+            const clean = sanitizeAutomationErrorDetails(v, depth + 1);
+            if (clean !== undefined) {
+                out[k] = clean;
+                count += 1;
+            }
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+    }
+    return undefined;
 }
 
 const UUID_REGEX =
@@ -478,10 +531,14 @@ export function createValidationError(
     message,
     code = 'VALIDATION_ERROR',
     statusCode = 400,
+    details = undefined,
 ) {
     const error = new Error(message);
     error.code = code;
     error.statusCode = statusCode;
+    if (details && typeof details === 'object') {
+        error.details = details;
+    }
     return error;
 }
 
@@ -530,8 +587,17 @@ export function validateOptionalString(
 }
 
 function checkKeys(args, keys) {
-    if (Object.keys(args).some((key) => !keys.includes(key))) {
-        throw createValidationError('Unknown tool argument', 'INVALID_INPUT', 400);
+    const unknownKeys = Object.keys(args).filter((key) => !keys.includes(key));
+    if (unknownKeys.length > 0) {
+        throw createValidationError(
+            `Unknown tool argument(s): ${unknownKeys.join(', ')}. Allowed arguments: ${keys.join(', ')}`,
+            'INVALID_INPUT',
+            400,
+            {
+                unknownKeys,
+                allowedKeys: [...keys],
+            },
+        );
     }
 }
 
@@ -611,7 +677,7 @@ export function validateProfileListFilters(raw = {}) {
             400,
         );
     }
-    checkKeys(raw, ['group', 'tag', 'query', 'status', 'view', 'limit', 'offset']);
+    checkKeys(raw, ['group', 'tag', 'name', 'query', 'status', 'view', 'limit', 'offset']);
     if (raw.view !== undefined && !['summary', 'detail'].includes(raw.view)) {
         throw createValidationError('Invalid profile view', 'INVALID_FILTER', 400);
     }
@@ -622,6 +688,7 @@ export function validateProfileListFilters(raw = {}) {
     }
     const group = validateOptionalString(raw.group, 'group', { maxLength: 120 });
     const tag = validateOptionalString(raw.tag, 'tag', { maxLength: 60 });
+    const name = validateOptionalString(raw.name, 'name', { maxLength: 120 });
     const query = validateOptionalString(raw.query, 'query', { maxLength: 200 });
     const rawStatus =
         raw.status === undefined || raw.status === null || raw.status === ''
@@ -640,6 +707,7 @@ export function validateProfileListFilters(raw = {}) {
     return {
         group: group || undefined,
         tag: tag || undefined,
+        name: name || undefined,
         status: rawStatus,
         query: query || undefined,
         ...(raw.view && { view: raw.view }),

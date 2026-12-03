@@ -17,6 +17,7 @@ import {
     DEFAULT_AUTOMATION_PORT,
     createValidationError,
     normalizeCdpConnectionInfo,
+    sanitizeAutomationErrorDetails,
     sanitizeAutomationErrorMessage,
     sanitizeProfileForAutomation,
     sanitizeProxyForAutomation,
@@ -108,6 +109,7 @@ export function createAutomationBackend({
     chromeManager,
     proxyManager = null,
     proxyIntegration = null,
+    auditLogService = null,
     appVersion = APP_VERSION,
     fetchWsEndpoint = fetchDevToolsWsEndpoint,
 }) {
@@ -170,6 +172,50 @@ export function createAutomationBackend({
         };
     }
 
+    function collectRecentIssues({ profileId = undefined, limit = 10 } = {}) {
+        if (!auditLogService || typeof auditLogService.getSessionEntries !== 'function') {
+            return [];
+        }
+        try {
+            const entries = auditLogService.getSessionEntries({
+                ...(profileId ? { profileId, includeBoundProxy: true } : {}),
+            });
+            if (!Array.isArray(entries) || entries.length === 0) {
+                return [];
+            }
+            const boundedLimit = Math.max(1, Math.min(100, Number(limit) || 10));
+            const issues = [];
+            for (let i = entries.length - 1; i >= 0 && issues.length < boundedLimit; i -= 1) {
+                const item = entries[i];
+                if (!item || (item.level !== 'warn' && item.level !== 'error')) {
+                    continue;
+                }
+                const safeDetails = sanitizeAutomationErrorDetails(item.details);
+                issues.push({
+                    ts: item.ts || undefined,
+                    level: item.level,
+                    category: item.category || 'app',
+                    actor: item.actor || 'system',
+                    action: item.action || 'event',
+                    ...(item.outcome ? { outcome: item.outcome } : {}),
+                    ...(item.profileId ? { profileId: item.profileId } : {}),
+                    ...(item.profileName ? { profileName: item.profileName } : {}),
+                    ...(typeof item.durationMs === 'number'
+                        ? { durationMs: item.durationMs }
+                        : {}),
+                    message: sanitizeAutomationErrorMessage(
+                        item.message,
+                        'Diagnostic event',
+                    ),
+                    ...(safeDetails ? { details: safeDetails } : {}),
+                });
+            }
+            return issues;
+        } catch {
+            return [];
+        }
+    }
+
     function assertLeasePermitted(env, requesterOwner, force = false) {
         if (force) return;
         const check = evaluateLeaseAccess(
@@ -181,6 +227,13 @@ export function createAutomationBackend({
                 `Profile "${env.name}" is currently leased by "${check.holder}" until ${check.expiresAt}`,
                 'PROFILE_LEASED',
                 409,
+                {
+                    profileId: env.id,
+                    profileName: env.name,
+                    leaseOwner: check.holder,
+                    expiresAt: check.expiresAt,
+                    hint: 'Pass the matching leaseOwner, wait for expiry, pick another idle profile, or pass forceLease: true.',
+                },
             );
         }
     }
@@ -277,10 +330,17 @@ export function createAutomationBackend({
             await new Promise((resolve) => setTimeout(resolve, 100));
         }
 
+        const recentIssues = collectRecentIssues({ profileId: envId, limit: 5 });
         throw createValidationError(
             'Browser launched, but internal CDP endpoint did not become ready in time',
             'CDP_NOT_READY',
             504,
+            {
+                profileId: envId,
+                timeoutMs,
+                ...(recentIssues.length > 0 ? { recentIssues } : {}),
+                hint: 'Inspect diagnostics or stop_profile then start_profile again.',
+            },
         );
     }
 
@@ -295,6 +355,21 @@ export function createAutomationBackend({
                 `Bound proxy for profile "${env.name}" is not running (Fail-Closed)`,
                 'PROXY_NOT_RUNNING',
                 503,
+                {
+                    profileId: env.id,
+                    profileName: env.name,
+                    proxyId: env.proxyId,
+                    proxyName: summary?.name || undefined,
+                    proxyStatus: summary?.status || 'missing',
+                    ...(summary?.lastError
+                        ? {
+                              proxyError: sanitizeAutomationErrorMessage(
+                                  summary.lastError,
+                              ),
+                          }
+                        : {}),
+                    hint: 'Start or fix the bound proxy, or call start_profile to auto-start its managed proxy.',
+                },
             );
         }
     }
@@ -317,6 +392,7 @@ export function createAutomationBackend({
                     `Profile not found: ${normalizedId}`,
                     'PROFILE_NOT_FOUND',
                     404,
+                    { profileId: normalizedId, availableProfileCount: list.length },
                 );
             }
             return { env: found, allEnvs: list };
@@ -333,6 +409,13 @@ export function createAutomationBackend({
                     `Multiple profiles share name "${target}"; specify profileId`,
                     'AMBIGUOUS_PROFILE_NAME',
                     409,
+                    {
+                        name: target,
+                        matches: exact.map((item) => ({
+                            id: item.id,
+                            name: item.name,
+                        })),
+                    },
                 );
             }
             const lower = target.toLowerCase();
@@ -347,12 +430,24 @@ export function createAutomationBackend({
                     `Multiple profiles match "${target}"; specify profileId`,
                     'AMBIGUOUS_PROFILE_NAME',
                     409,
+                    {
+                        name: target,
+                        matches: insensitive.map((item) => ({
+                            id: item.id,
+                            name: item.name,
+                        })),
+                    },
                 );
             }
             throw createValidationError(
                 `Profile not found by name: "${target}"`,
                 'PROFILE_NOT_FOUND',
                 404,
+                {
+                    name: target,
+                    availableProfileCount: list.length,
+                    hint: 'Call list_profiles to inspect exact profile names and IDs.',
+                },
             );
         }
 
@@ -513,6 +608,11 @@ export function createAutomationBackend({
                         `Profile "${targetEnv.name}" is not running. Start it in Cabin or call start_profile first.`,
                         'PROFILE_NOT_RUNNING',
                         409,
+                        {
+                            profileId: targetEnv.id,
+                            profileName: targetEnv.name,
+                            isRunning: false,
+                        },
                     );
                 }
             } else {
@@ -524,6 +624,7 @@ export function createAutomationBackend({
                         `No Cabin profile is currently running. Launch one via Cabin MCP (${baseUrl}/mcp -> list_profiles, start_profile) or HTTP (GET ${baseUrl}/api/v1/profiles, POST ${baseUrl}/api/v1/profiles/start with {"name":"<profileName>"}).`,
                         'NO_RUNNING_PROFILE',
                         503,
+                        { runningCount: 0 },
                     );
                 }
                 targetEnv = computeEffectiveActiveEnv(list);
@@ -532,6 +633,12 @@ export function createAutomationBackend({
                         `Multiple Cabin profiles are running. Switch target via Cabin MCP (${baseUrl}/mcp -> switch_active_profile) or POST ${baseUrl}/api/v1/active-profile with {"name":"<profileName>"}.`,
                         'AMBIGUOUS_ACTIVE_PROFILE',
                         409,
+                        {
+                            runningProfiles: running.map((item) => ({
+                                id: item.id,
+                                name: item.name,
+                            })),
+                        },
                     );
                 }
             }
@@ -587,12 +694,21 @@ export function createAutomationBackend({
             const activeEnv = computeEffectiveActiveEnv(list);
             const port = getBoundPort();
             const baseUrl = `http://127.0.0.1:${port}`;
+            const cdpSnap = cdpGuard?.getDiagnosticsSnapshot?.() || {
+                activeSessions: [],
+                recentClosures: [],
+            };
+            const stalledCdpSessions = cdpSnap.activeSessions.filter(
+                (s) => Array.isArray(s.stalledCommands) && s.stalledCommands.length > 0,
+            ).length;
+            const recentIssues = collectRecentIssues({ limit: 5 });
 
             return {
                 status: 'ok',
                 version: appVersion,
                 cdpEndpoint: baseUrl,
                 mcpEndpoint: `${baseUrl}/mcp`,
+                diagnosticsEndpoint: `${baseUrl}/api/v1/diagnostics`,
                 activeProfileId: activeEnv ? activeEnv.id : null,
                 activeProfileName: activeEnv ? activeEnv.name : null,
                 profiles: {
@@ -600,6 +716,42 @@ export function createAutomationBackend({
                     running: runningCount,
                     stopped: Math.max(0, list.length - runningCount),
                 },
+                diagnosticsSummary: {
+                    activeCdpSessions: cdpSnap.activeSessions.length,
+                    stalledCdpSessions,
+                    recentIssueCount: recentIssues.length,
+                },
+                ...(recentIssues.length > 0 ? { recentIssues } : {}),
+            };
+        },
+
+        async getDiagnostics({ profileId = undefined, name = undefined, limit = 30 } = {}) {
+            let resolvedProfileId;
+            let resolvedProfileName;
+            if (profileId || name) {
+                const { env } = await findProfileBySelector({ profileId, name });
+                resolvedProfileId = env.id;
+                resolvedProfileName = env.name;
+            }
+            const boundedLimit = Math.max(1, Math.min(100, Number(limit) || 30));
+            const cdp = cdpGuard?.getDiagnosticsSnapshot?.(resolvedProfileId || null) || {
+                activeSessions: [],
+                recentClosures: [],
+            };
+            const recentIssues = collectRecentIssues({
+                profileId: resolvedProfileId,
+                limit: boundedLimit,
+            });
+            return {
+                generatedAt: new Date().toISOString(),
+                ...(resolvedProfileId
+                    ? {
+                          profileId: resolvedProfileId,
+                          profileName: resolvedProfileName,
+                      }
+                    : {}),
+                cdp,
+                recentIssues,
             };
         },
 
@@ -620,6 +772,12 @@ export function createAutomationBackend({
                     !matchesTagFilter(env.tags || [], filters.tag)
                 ) {
                     return false;
+                }
+                if (filters.name) {
+                    const targetName = filters.name.toLowerCase();
+                    if ((env.name || '').toLowerCase() !== targetName) {
+                        return false;
+                    }
                 }
                 const sessionCount = env.isRunning
                     ? Math.max(
@@ -701,7 +859,7 @@ export function createAutomationBackend({
                             (env.proxyId ? 'unknown' : null),
                     };
                 }
-                return sanitizeProfileForAutomation(
+                const sanitized = sanitizeProfileForAutomation(
                     env,
                     guardedCdp,
                     proxySummary,
@@ -709,6 +867,24 @@ export function createAutomationBackend({
                     sessionCount,
                     gov,
                 );
+                const cdpDiag = cdpGuard?.getProfileDiagnostics?.(env.id);
+                const recentIssues = collectRecentIssues({
+                    profileId: env.id,
+                    limit: 5,
+                });
+                if (
+                    (cdpDiag &&
+                        (cdpDiag.activeSessions.length > 0 ||
+                            cdpDiag.lastSessionClose)) ||
+                    recentIssues.length > 0
+                ) {
+                    sanitized.diagnostics = {
+                        activeSessions: cdpDiag?.activeSessions || [],
+                        lastSessionClose: cdpDiag?.lastSessionClose || null,
+                        recentIssues,
+                    };
+                }
+                return sanitized;
             });
 
             return {

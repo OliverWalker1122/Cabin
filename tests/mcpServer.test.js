@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { PassThrough } from 'node:stream';
 import { AutomationServer } from '../electron/transport/automationServer.js';
+import { AuditLogService } from '../electron/services/auditLogService.js';
 import { createAutomationBackend } from '../electron/services/automationService.js';
 import {
     createMcpHandler,
@@ -634,4 +635,152 @@ test('mcpStdioBridge handles URL validation, malformed JSON, 202 accepted, SSE p
     );
     assert.equal(unauthErr.status, 401);
     assert.equal(unauthErr.response.error.data.status, 401);
+});
+
+test('list_profiles supports exact name filter, unknown args return actionable details, and diagnostics surface recent sanitized issues', async (t) => {
+    const baseBackend = createBackendFixture();
+    const auditLogService = new AuditLogService();
+    const backend = createAutomationBackend({
+        chromeManager: baseBackend.__fixture.chromeManager,
+        proxyManager: baseBackend.__fixture.proxyManager,
+        auditLogService,
+        appVersion: '0.18.2',
+    });
+
+    const server = new AutomationServer({
+        backend,
+        onAuditEvent: (event) => auditLogService.record(event),
+    });
+    const { port } = await server.start({ port: 0 });
+    t.after(async () => {
+        await server.stop();
+    });
+
+    const handler = createMcpHandler({
+        backend,
+        onAuditEvent: (event) => auditLogService.record(event),
+    });
+
+    // 1. list_profiles accepts `name` (case-insensitive exact match)
+    const byName = await handler.handlePayload({
+        jsonrpc: '2.0',
+        id: 101,
+        method: 'tools/call',
+        params: {
+            name: 'list_profiles',
+            arguments: { name: 'WORK-US' },
+        },
+    });
+    assert.equal(byName.result.isError, false);
+    assert.equal(byName.result.structuredContent.count, 1);
+    assert.equal(byName.result.structuredContent.profiles[0].id, PROFILE_1);
+
+    // 2. Truly unknown argument returns exact unknownKeys and allowedKeys in error message and details
+    const unknownArg = await handler.handlePayload({
+        jsonrpc: '2.0',
+        id: 102,
+        method: 'tools/call',
+        params: {
+            name: 'list_profiles',
+            arguments: { profileName: 'work-us' },
+        },
+    });
+    assert.equal(unknownArg.result.isError, true);
+    const errPayload = JSON.parse(unknownArg.result.content[0].text);
+    assert.equal(errPayload.error.code, 'INVALID_INPUT');
+    assert.match(errPayload.error.message, /profileName/);
+    assert.match(errPayload.error.message, /Allowed arguments:.*name/);
+    assert.deepEqual(errPayload.error.details.unknownKeys, ['profileName']);
+    assert.equal(errPayload.error.details.allowedKeys.includes('name'), true);
+    assert.deepEqual(
+        unknownArg.result.structuredContent.error.details.unknownKeys,
+        ['profileName'],
+    );
+
+    // 3. Unknown tool reports all available tool names
+    const unknownTool = await handler.handlePayload({
+        jsonrpc: '2.0',
+        id: 103,
+        method: 'tools/call',
+        params: {
+            name: 'get_profile_logs',
+            arguments: {},
+        },
+    });
+    assert.equal(unknownTool.error.code, -32602);
+    assert.match(unknownTool.error.message, /Available tools:.*list_profiles/);
+
+    // 4. Record a proxy error and verify both multichrome://diagnostics and list_profiles(name=...) surface it sanitized
+    auditLogService.record({
+        level: 'error',
+        category: 'proxy',
+        actor: 'system',
+        action: 'proxy.exit.error',
+        profileId: PROFILE_1,
+        profileName: 'work-us',
+        message: 'Proxy upstream failed for Bearer mc_live_secret_token_12345678901234567890',
+        details: {
+            token: 'mc_live_secret_token_12345678901234567890',
+            reason: 'socks5 handshake timeout',
+        },
+    });
+
+    const diagRes = await handler.handlePayload({
+        jsonrpc: '2.0',
+        id: 104,
+        method: 'resources/read',
+        params: { uri: 'multichrome://diagnostics' },
+    });
+    assert.equal(diagRes.result.contents[0].mimeType, 'application/json');
+    const diagJson = JSON.parse(diagRes.result.contents[0].text);
+    assert.ok(Array.isArray(diagJson.recentIssues));
+    assert.ok(diagJson.recentIssues.length >= 2);
+    assert.equal(JSON.stringify(diagJson).includes('mc_live_secret_token'), false);
+    assert.ok(
+        diagJson.recentIssues.some((issue) => issue.action === 'proxy.exit.error'),
+    );
+
+    // 5. list_profiles(name="work-us") includes profile-scoped diagnostics automatically
+    const detailWithDiag = await handler.handlePayload({
+        jsonrpc: '2.0',
+        id: 105,
+        method: 'tools/call',
+        params: {
+            name: 'list_profiles',
+            arguments: { name: 'work-us', view: 'detail' },
+        },
+    });
+    const profileDiag = detailWithDiag.result.structuredContent.profiles[0].diagnostics;
+    assert.ok(profileDiag);
+    assert.ok(
+        profileDiag.recentIssues.some((issue) => issue.action === 'proxy.exit.error'),
+    );
+
+    // 6. Symmetric REST GET /api/v1/diagnostics?name=work-us and GET /api/v1/profiles?name=work-us
+    const restDiag = await fetch(
+        `http://127.0.0.1:${port}/api/v1/diagnostics?name=work-us`,
+    ).then((r) => r.json());
+    assert.equal(restDiag.ok, true);
+    assert.equal(restDiag.data.profileId, PROFILE_1);
+    assert.ok(
+        restDiag.data.recentIssues.some((issue) => issue.action === 'proxy.exit.error'),
+    );
+
+    const restProfiles = await fetch(
+        `http://127.0.0.1:${port}/api/v1/profiles?name=work-us`,
+    ).then((r) => r.json());
+    assert.equal(restProfiles.ok, true);
+    assert.equal(restProfiles.data.count, 1);
+    assert.equal(restProfiles.data.profiles[0].id, PROFILE_1);
+
+    // 7. Playbook stays neutral (no CAPTCHA workflow prescription) and points agents to diagnostics
+    const playbookRes = await handler.handlePayload({
+        jsonrpc: '2.0',
+        id: 106,
+        method: 'resources/read',
+        params: { uri: 'multichrome://playbook' },
+    });
+    const playbookText = playbookRes.result.contents[0].text;
+    assert.match(playbookText, /multichrome:\/\/diagnostics/);
+    assert.equal(/captcha/i.test(playbookText), false);
 });
