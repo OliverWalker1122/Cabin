@@ -616,8 +616,31 @@ export class BrowserLaunchService {
                 '--no-default-browser-check',
                 `--remote-debugging-port=${debugPort}`,
                 '--disable-blink-features=AutomationControlled',
+                '--disable-backgrounding-occluded-windows',
+                '--disable-renderer-backgrounding',
+                '--disable-background-timer-throttling',
                 '--test-type',
             ];
+            if (process.platform === 'win32') {
+                const disablePrefix = '--disable-features=';
+                const existingIdx = args.findIndex((a) =>
+                    a.startsWith(disablePrefix),
+                );
+                if (existingIdx >= 0) {
+                    const list = args[existingIdx]
+                        .slice(disablePrefix.length)
+                        .split(',')
+                        .filter(Boolean);
+                    if (!list.includes('CalculateNativeWinOcclusion')) {
+                        list.push('CalculateNativeWinOcclusion');
+                    }
+                    args[existingIdx] = `${disablePrefix}${list.join(',')}`;
+                } else {
+                    args.push(
+                        `${disablePrefix}CalculateNativeWinOcclusion`,
+                    );
+                }
+            }
             const windowTitleTag = sanitizeWindowTitleTag(env.name);
             if (windowTitleTag) {
                 args.push(`--window-name=${windowTitleTag}`);

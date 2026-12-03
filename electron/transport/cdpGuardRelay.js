@@ -929,6 +929,7 @@ export function createCdpGuard({
                             return;
                         }
                         const nowMs = Date.now();
+                        const newlySlowByMethod = new Map();
                         for (const reqInfo of entry.pendingClientReplies.values()) {
                             if (reqInfo.warned) continue;
                             const elapsedMs = Math.max(
@@ -938,10 +939,41 @@ export function createCdpGuard({
                             if (elapsedMs >= slowCommandWarnMs) {
                                 reqInfo.warned = true;
                                 entry.stats.stalledCommands += 1;
-                                const lastUpstreamAgeMs = Math.max(
-                                    0,
-                                    nowMs - (entry.lastUpstreamMessageAt || entry.startedAt),
-                                );
+                                const methodKey = reqInfo.method || 'unknown';
+                                let group = newlySlowByMethod.get(methodKey);
+                                if (!group) {
+                                    group = {
+                                        method: methodKey,
+                                        count: 0,
+                                        maxElapsedMs: 0,
+                                        cdpSessionId: reqInfo.sessionId || undefined,
+                                        phase: reqInfo.phase,
+                                        targetDetached: false,
+                                    };
+                                    newlySlowByMethod.set(methodKey, group);
+                                }
+                                group.count += 1;
+                                if (elapsedMs >= group.maxElapsedMs) {
+                                    group.maxElapsedMs = elapsedMs;
+                                    group.cdpSessionId =
+                                        reqInfo.sessionId || group.cdpSessionId;
+                                    group.phase = reqInfo.phase;
+                                }
+                                if (reqInfo.targetDetached) {
+                                    group.targetDetached = true;
+                                }
+                            }
+                        }
+                        if (newlySlowByMethod.size > 0) {
+                            const lastUpstreamAgeMs = Math.max(
+                                0,
+                                nowMs - (entry.lastUpstreamMessageAt || entry.startedAt),
+                            );
+                            for (const group of newlySlowByMethod.values()) {
+                                const countLabel =
+                                    group.count > 1
+                                        ? ` 等 ${group.count} 条并发请求`
+                                        : '';
                                 emitAudit({
                                     level: 'warn',
                                     category: 'automation',
@@ -951,16 +983,18 @@ export function createCdpGuard({
                                     profileId: entry.profileId,
                                     profileName: entry.profileName,
                                     sessionId: entry.auditSessionId,
-                                    durationMs: elapsedMs,
-                                    message: `CDP 命令长时间无响应：${reqInfo.method}（已等待 ${elapsedMs}ms${reqInfo.targetDetached ? '，目标已分离' : ''}）`,
+                                    durationMs: group.maxElapsedMs,
+                                    message: `CDP 命令长时间无响应：${group.method}${countLabel}（${group.count > 1 ? '最长' : ''}已等待 ${group.maxElapsedMs}ms${group.targetDetached ? '，目标已分离' : ''}）`,
                                     details: {
-                                        method: reqInfo.method,
-                                        cdpSessionId: reqInfo.sessionId || undefined,
-                                        phase: reqInfo.phase,
-                                        elapsedMs,
-                                        inFlightCount: entry.pendingClientReplies.size,
+                                        method: group.method,
+                                        stalledCount: group.count,
+                                        cdpSessionId: group.cdpSessionId,
+                                        phase: group.phase,
+                                        elapsedMs: group.maxElapsedMs,
+                                        inFlightCount:
+                                            entry.pendingClientReplies.size,
                                         lastUpstreamAgeMs,
-                                        targetDetached: Boolean(reqInfo.targetDetached),
+                                        targetDetached: group.targetDetached,
                                     },
                                 });
                             }
@@ -1246,6 +1280,45 @@ export function createCdpGuard({
                         throw wrapped;
                     }
                     return ack;
+                }
+
+                async function dispatchPipelinedSyntheticSteps(
+                    stepDescriptors,
+                    sessionId,
+                ) {
+                    let firstError = null;
+                    const inflight = [];
+                    let dispatched = 0;
+
+                    for (const step of stepDescriptors) {
+                        if (firstError) break;
+                        if (step.delayBeforeMs > 0) {
+                            const ok = await sleepAbortable(step.delayBeforeMs);
+                            if (!ok) {
+                                return { completed: false, dispatched };
+                            }
+                        } else if (!isEntryHealthy()) {
+                            return { completed: false, dispatched };
+                        }
+                        if (firstError) break;
+                        const pending = sendSyntheticChecked(
+                            step.method,
+                            step.params,
+                            sessionId,
+                        ).catch((err) => {
+                            if (!firstError) firstError = err;
+                        });
+                        inflight.push(pending);
+                        dispatched += 1;
+                    }
+
+                    if (inflight.length > 0) {
+                        await Promise.all(inflight);
+                    }
+                    if (firstError) {
+                        throw firstError;
+                    }
+                    return { completed: isEntryHealthy(), dispatched };
                 }
 
                 function getSessionState(sessionKey) {
@@ -1779,33 +1852,26 @@ export function createCdpGuard({
                                                 randInt,
                                             );
                                         if (steps.length > 1) {
-                                            for (
-                                                let i = 0;
-                                                i < steps.length - 1;
-                                                i += 1
-                                            ) {
-                                                const s = steps[i];
-                                                if (s.delayBeforeMs > 0) {
-                                                    const ok =
-                                                        await sleepAbortable(
-                                                            s.delayBeforeMs,
-                                                        );
-                                                    if (!ok) return;
-                                                } else if (!isEntryHealthy()) {
-                                                    return;
-                                                }
-                                                await sendSyntheticChecked(
-                                                    'Input.dispatchMouseEvent',
-                                                    {
+                                            const descriptors = steps
+                                                .slice(0, -1)
+                                                .map((s) => ({
+                                                    delayBeforeMs:
+                                                        s.delayBeforeMs,
+                                                    method: 'Input.dispatchMouseEvent',
+                                                    params: {
                                                         ...verdict.params,
                                                         type: 'mouseMoved',
                                                         x: s.x,
                                                         y: s.y,
                                                     },
+                                                }));
+                                            const pipeRes =
+                                                await dispatchPipelinedSyntheticSteps(
+                                                    descriptors,
                                                     verdict.sessionId,
                                                 );
-                                                syntheticSteps += 1;
-                                            }
+                                            if (!pipeRes.completed) return;
+                                            syntheticSteps = pipeRes.dispatched;
                                             const finalDelay =
                                                 steps[steps.length - 1]
                                                     .delayBeforeMs;
@@ -1945,29 +2011,25 @@ export function createCdpGuard({
                                                 },
                                                 randInt,
                                             );
-                                        for (const s of steps) {
-                                            if (s.delayBeforeMs > 0) {
-                                                const ok = await sleepAbortable(
-                                                    s.delayBeforeMs,
-                                                );
-                                                if (!ok) return;
-                                            } else if (!isEntryHealthy()) {
-                                                return;
-                                            }
-                                            await sendSyntheticChecked(
-                                                'Input.dispatchMouseEvent',
-                                                {
-                                                    type: 'mouseMoved',
-                                                    x: s.x,
-                                                    y: s.y,
-                                                    button: 'none',
-                                                    buttons: 0,
-                                                    modifiers: moveModifiers,
-                                                },
+                                        const descriptors = steps.map((s) => ({
+                                            delayBeforeMs: s.delayBeforeMs,
+                                            method: 'Input.dispatchMouseEvent',
+                                            params: {
+                                                type: 'mouseMoved',
+                                                x: s.x,
+                                                y: s.y,
+                                                button: 'none',
+                                                buttons: 0,
+                                                modifiers: moveModifiers,
+                                            },
+                                        }));
+                                        const pipeRes =
+                                            await dispatchPipelinedSyntheticSteps(
+                                                descriptors,
                                                 verdict.sessionId,
                                             );
-                                            pressApproachSteps += 1;
-                                        }
+                                        if (!pipeRes.completed) return;
+                                        pressApproachSteps = pipeRes.dispatched;
                                         state.cursorX = adjusted.x;
                                         state.cursorY = adjusted.y;
                                         state.lastMouseMoveAt = Date.now();
@@ -2250,33 +2312,25 @@ export function createCdpGuard({
                                         return;
                                     }
 
-                                    let syntheticFrames = 0;
-                                    for (
-                                        let i = 0;
-                                        i < steps.length - 1;
-                                        i += 1
-                                    ) {
-                                        const s = steps[i];
-                                        if (s.delayBeforeMs > 0) {
-                                            const ok = await sleepAbortable(
-                                                s.delayBeforeMs,
-                                            );
-                                            if (!ok) return;
-                                        } else if (!isEntryHealthy()) {
-                                            return;
-                                        }
-                                        await sendSyntheticChecked(
-                                            'Input.dispatchMouseEvent',
-                                            {
+                                    const descriptors = steps
+                                        .slice(0, -1)
+                                        .map((s) => ({
+                                            delayBeforeMs: s.delayBeforeMs,
+                                            method: 'Input.dispatchMouseEvent',
+                                            params: {
                                                 ...verdict.params,
                                                 type: 'mouseWheel',
                                                 deltaX: s.deltaX,
                                                 deltaY: s.deltaY,
                                             },
+                                        }));
+                                    const pipeRes =
+                                        await dispatchPipelinedSyntheticSteps(
+                                            descriptors,
                                             verdict.sessionId,
                                         );
-                                        syntheticFrames += 1;
-                                    }
+                                    if (!pipeRes.completed) return;
+                                    const syntheticFrames = pipeRes.dispatched;
 
                                     const lastStep = steps[steps.length - 1];
                                     if (lastStep.delayBeforeMs > 0) {

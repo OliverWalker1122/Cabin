@@ -187,6 +187,34 @@ test('buildFingerprintChromiumArgs preserves native DeviceBoundSessions so exist
     assert.equal(disabledFeatures.includes('EnableBoundSessionCredentials'), false);
 });
 
+test('browserLaunchService disables occluded/background renderer throttling and merges Win32 CalculateNativeWinOcclusion cleanly', () => {
+    const src = fs.readFileSync(
+        path.resolve('electron/services/browserLaunchService.ts'),
+        'utf8',
+    );
+    assert.ok(
+        src.includes("'--disable-backgrounding-occluded-windows'"),
+        'Expected --disable-backgrounding-occluded-windows in browserLaunchService.ts',
+    );
+    assert.ok(
+        src.includes("'--disable-renderer-backgrounding'"),
+        'Expected --disable-renderer-backgrounding in browserLaunchService.ts',
+    );
+    assert.ok(
+        src.includes("'--disable-background-timer-throttling'"),
+        'Expected --disable-background-timer-throttling in browserLaunchService.ts',
+    );
+    assert.ok(
+        src.includes("CalculateNativeWinOcclusion"),
+        'Expected Win32 CalculateNativeWinOcclusion feature disable in browserLaunchService.ts',
+    );
+    assert.equal(
+        src.includes('DeviceBoundSessions'),
+        false,
+        'browserLaunchService.ts must not disable DeviceBoundSessions',
+    );
+});
+
 test('CDPManager fails closed when Emulation timezone ACK times out and symmetrically resets cached + uncached restored tabs', async () => {
     const CDPManager = loadCDPManagerClass();
     const cdp = new CDPManager();

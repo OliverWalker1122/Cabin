@@ -452,6 +452,58 @@ test('safeLog 剥离 ANSI 颜色码、输出目标地址与精确耗时，并严
     assert.match(auth407Entry?.message || '', /上游代理认证失败/);
     assert.match(auth407Entry?.message || '', /200ms/);
 
+    // Upstream proxy HTTP 401 authentication failure must remain an error
+    const auth401 =
+        '+0800 2026-11-25 23:13:04 \u001b[31mERROR\u001b[0m [3372473760 180ms] connection: open connection to example.com:443 using outbound/http[proxy]: HTTP/1.1 401 Unauthorized';
+    const auth401Entry = safeLog(auth401);
+    assert.equal(auth401Entry?.level, 'error');
+    assert.match(auth401Entry?.message || '', /上游代理认证失败/);
+
+    // Digits 407/401 inside sing-box connection IDs must NEVER trigger false proxy auth errors
+    const directConnIdWith407 =
+        '+0800 2026-12-03 23:52:01 \u001b[31mERROR\u001b[0m [2840712345 5.01s] connection: open connection to tile.example.invalid:443 using outbound/direct[direct]: dial tcp 198.51.100.12:443: i/o timeout';
+    const direct407Entry = safeLog(directConnIdWith407, {
+        isDirect: true,
+        interfaceName: '以太网',
+    });
+    assert.equal(direct407Entry?.level, 'error');
+    assert.match(direct407Entry?.message || '', /本机直连超时/);
+    assert.equal(
+        /上游代理认证失败/.test(direct407Entry?.message || ''),
+        false,
+        `Connection ID digits must not misclassify direct timeout as proxy auth failure: ${direct407Entry?.message}`,
+    );
+
+    const proxyConnIdWith401 =
+        '+0800 2026-12-03 23:52:02 \u001b[31mERROR\u001b[0m [1940188765 5.02s] connection: open connection to api.example.invalid:443 using outbound/socks[proxy]: dial tcp 198.51.100.20:443: i/o timeout';
+    const proxy401Entry = safeLog(proxyConnIdWith401);
+    assert.equal(proxy401Entry?.level, 'error');
+    assert.match(proxy401Entry?.message || '', /代理连接超时/);
+    assert.equal(/上游代理认证失败/.test(proxy401Entry?.message || ''), false);
+
+    // DNS NXDOMAIN and ipv4_only empty result are warnings, not proxy errors
+    const dnsNxdomain =
+        '+0800 2026-12-03 23:52:05 \u001b[31mERROR\u001b[0m [918273700 42ms] dns: lookup dead.example.invalid: NXDOMAIN';
+    const dnsNxdomainEntry = safeLog(dnsNxdomain, {
+        isDirect: true,
+        interfaceName: '以太网',
+    });
+    assert.equal(dnsNxdomainEntry?.level, 'warn');
+    assert.match(dnsNxdomainEntry?.message || '', /DNS 域名不存在/);
+    assert.match(dnsNxdomainEntry?.message || '', /dead\.example\.invalid/);
+    assert.equal(dnsNxdomainEntry?.details?.cause, 'nxdomain');
+
+    const dnsEmpty =
+        '+0800 2026-12-03 23:52:06 \u001b[31mERROR\u001b[0m [918273701 38ms] dns: lookup ipv6.example.invalid: empty result';
+    const dnsEmptyEntry = safeLog(dnsEmpty, {
+        isDirect: true,
+        interfaceName: '以太网',
+    });
+    assert.equal(dnsEmptyEntry?.level, 'warn');
+    assert.match(dnsEmptyEntry?.message || '', /DNS 无匹配记录/);
+    assert.match(dnsEmptyEntry?.message || '', /ipv6\.example\.invalid/);
+    assert.equal(dnsEmptyEntry?.details?.cause, 'dns_empty');
+
     const coloredTarget =
         '+0800 2026-11-24 01:46:51 \u001b[36mINFO\u001b[0m [12345 0ms] outbound/vless[proxy]: outbound connection to example.com:443';
     assert.deepEqual(safeLog(coloredTarget), {

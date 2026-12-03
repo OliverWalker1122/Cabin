@@ -1923,3 +1923,261 @@ test('Guarded CDP Relay tracks stalled commands, exposes live diagnostics, and f
     );
     hangScreenshot = false;
 });
+
+test('Guarded CDP Relay pipelines synthetic mouse/wheel steps under slow upstream ACKs and aggregates concurrent slow-command watchdog bursts', async (t) => {
+    const auditEvents = [];
+    const upstreamFrames = [];
+    const upstreamTimers = new Set();
+    let mouseAckDelayMs = 110;
+    let failNextSyntheticMove = false;
+    let hangCallFunction = false;
+
+    const httpServer = http.createServer((req, res) => {
+        const port = httpServer.address().port;
+        if (req.url === '/json/version') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+                JSON.stringify({
+                    Browser: 'Chrome/142.0.0.0',
+                    webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/pipe-test`,
+                }),
+            );
+            return;
+        }
+        res.writeHead(404).end();
+    });
+    const wss = new WebSocketServer({ server: httpServer });
+    wss.on('connection', (ws) => {
+        ws.on('message', (raw) => {
+            const msg = JSON.parse(raw.toString('utf8'));
+            upstreamFrames.push(msg);
+
+            if (msg.method === 'Runtime.callFunctionOn' && hangCallFunction) {
+                return;
+            }
+
+            const isSynthetic =
+                typeof msg.id === 'number' && msg.id >= 1000000000;
+            if (
+                msg.method === 'Input.dispatchMouseEvent' &&
+                isSynthetic &&
+                failNextSyntheticMove
+            ) {
+                failNextSyntheticMove = false;
+                ws.send(
+                    JSON.stringify({
+                        id: msg.id,
+                        ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+                        error: {
+                            code: -32000,
+                            message: 'Target crashed during pipelined pointer step',
+                        },
+                    }),
+                );
+                return;
+            }
+
+            const delayMs =
+                msg.method === 'Input.dispatchMouseEvent' ? mouseAckDelayMs : 0;
+            const reply = () => {
+                if (ws.readyState !== WebSocket.OPEN) return;
+                ws.send(
+                    JSON.stringify({
+                        id: msg.id,
+                        ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+                        result: { ok: true },
+                    }),
+                );
+            };
+            if (delayMs > 0) {
+                const timer = setTimeout(() => {
+                    upstreamTimers.delete(timer);
+                    reply();
+                }, delayMs);
+                upstreamTimers.add(timer);
+            } else {
+                reply();
+            }
+        });
+    });
+    await new Promise((resolve) =>
+        httpServer.listen(0, '127.0.0.1', () => resolve()),
+    );
+    t.after(async () => {
+        for (const timer of upstreamTimers) clearTimeout(timer);
+        upstreamTimers.clear();
+        for (const c of wss.clients) c.terminate();
+        await new Promise((r) => wss.close(r));
+        await new Promise((r) => httpServer.close(r));
+    });
+
+    const upstreamPort = httpServer.address().port;
+    const backend = createAutomationBackend({
+        chromeManager: {
+            runningProcesses: new Map([
+                [PROFILE_1, { debugPort: upstreamPort, proxyId: PROXY_1 }],
+            ]),
+            getAllEnvironments: async () => [
+                {
+                    id: PROFILE_1,
+                    name: 'pipe-test-profile',
+                    groupName: 'pool',
+                    proxyId: PROXY_1,
+                    browserEngine: 'fingerprint-chromium',
+                    isRunning: true,
+                },
+            ],
+            getAutomationConnectionInfo: async () => ({
+                debugPort: upstreamPort,
+                wsEndpoint: `ws://127.0.0.1:${upstreamPort}/devtools/browser/pipe-test`,
+            }),
+        },
+        proxyManager: {
+            list: () => [
+                {
+                    id: PROXY_1,
+                    name: 'PipeProxy',
+                    status: 'running',
+                    exitInfo: { status: 'ready', ip: '198.51.100.31' },
+                },
+            ],
+            isRunning: () => true,
+        },
+    });
+
+    const server = new AutomationServer({
+        backend,
+        cdpGuardOptions: {
+            humanizeInput: true,
+            humanizeSpeed: 'fast',
+            slowCommandWarnMs: 80,
+            watchdogIntervalMs: 30,
+        },
+        onAuditEvent: (event) => auditEvents.push(event),
+    });
+    const { port } = await server.start({ port: 0 });
+    t.after(async () => {
+        await server.stop();
+    });
+
+    const ws = new WebSocket(
+        `ws://127.0.0.1:${port}/devtools/browser/${PROFILE_1}`,
+    );
+    await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+    });
+    t.after(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.close();
+    });
+
+    // 1. Long Bezier mouseMoved (>= 8 steps) with 110ms upstream ACK latency must pipeline
+    //    instead of serially waiting N * 110ms (>= 900ms+).
+    upstreamFrames.length = 0;
+    const tMove0 = Date.now();
+    const moveReply = await sendWsRpc(ws, {
+        id: 701,
+        sessionId: 'pipe-sess-1',
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseMoved', x: 760, y: 520, button: 'none', buttons: 0 },
+    });
+    const moveElapsedMs = Date.now() - tMove0;
+    assert.deepEqual(moveReply.result, { ok: true });
+    const moveFrames = upstreamFrames.filter(
+        (f) =>
+            f.method === 'Input.dispatchMouseEvent' &&
+            f.params.type === 'mouseMoved',
+    );
+    assert.ok(
+        moveFrames.length >= 8,
+        `Expected >= 8 Bezier mouseMoved steps, got ${moveFrames.length}`,
+    );
+    assert.equal(moveFrames[moveFrames.length - 1].id, 701);
+    assert.equal(moveFrames[moveFrames.length - 1].params.x, 760);
+    assert.equal(moveFrames[moveFrames.length - 1].params.y, 520);
+    // Serial dispatch would require moveFrames.length * 110ms + cadence (>= 1000ms).
+    // Pipelined dispatch overlaps intermediate ACKs and finishes well below serial floor.
+    assert.ok(
+        moveElapsedMs < moveFrames.length * mouseAckDelayMs * 0.72,
+        `Expected pipelined move (${moveFrames.length} steps @ ${mouseAckDelayMs}ms ACK) to finish well below serial floor, took ${moveElapsedMs}ms`,
+    );
+
+    // 2. Momentum mouseWheel (4 frames) also pipelines cleanly and preserves exact deltaY sum
+    upstreamFrames.length = 0;
+    const tWheel0 = Date.now();
+    const wheelReply = await sendWsRpc(ws, {
+        id: 702,
+        sessionId: 'pipe-sess-1',
+        method: 'Input.dispatchMouseEvent',
+        params: {
+            type: 'mouseWheel',
+            x: 760,
+            y: 520,
+            deltaX: 0,
+            deltaY: 420,
+        },
+    });
+    const wheelElapsedMs = Date.now() - tWheel0;
+    assert.deepEqual(wheelReply.result, { ok: true });
+    const wheelFrames = upstreamFrames.filter(
+        (f) =>
+            f.method === 'Input.dispatchMouseEvent' &&
+            f.params.type === 'mouseWheel',
+    );
+    assert.equal(wheelFrames.length, 4);
+    assert.equal(
+        wheelFrames.reduce((acc, f) => acc + f.params.deltaY, 0),
+        420,
+    );
+    assert.ok(
+        wheelElapsedMs < wheelFrames.length * mouseAckDelayMs * 0.9,
+        `Expected pipelined wheel to finish faster than serial, took ${wheelElapsedMs}ms`,
+    );
+
+    // 3. Synthetic error inside a pipelined trajectory aborts cleanly and replies with JSON-RPC error
+    mouseAckDelayMs = 10;
+    failNextSyntheticMove = true;
+    await new Promise((r) => setTimeout(r, 30));
+    const errReply = await sendWsRpc(ws, {
+        id: 703,
+        sessionId: 'pipe-sess-1',
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseMoved', x: 80, y: 90, button: 'none', buttons: 0 },
+    });
+    assert.equal(errReply.id, 703);
+    assert.equal(errReply.error?.code, -32000);
+    assert.match(
+        errReply.error?.message || '',
+        /Target crashed during pipelined pointer step/,
+    );
+
+    // 4. Watchdog burst aggregation: 5 concurrent stalled Runtime.callFunctionOn commands
+    //    must emit ONE aggregated cdp.command.slow audit entry with stalledCount === 5
+    auditEvents.length = 0;
+    hangCallFunction = true;
+    for (let i = 0; i < 5; i += 1) {
+        ws.send(
+            JSON.stringify({
+                id: 800 + i,
+                sessionId: 'pipe-sess-1',
+                method: 'Runtime.callFunctionOn',
+                params: { functionDeclaration: '() => 1' },
+            }),
+        );
+    }
+    await new Promise((r) => setTimeout(r, 150));
+
+    const slowBursts = auditEvents.filter(
+        (e) =>
+            e.action === 'cdp.command.slow' &&
+            e.details?.method === 'Runtime.callFunctionOn',
+    );
+    assert.equal(
+        slowBursts.length,
+        1,
+        `Expected 1 aggregated cdp.command.slow alert for 5 concurrent stalled calls, got ${slowBursts.length}`,
+    );
+    assert.equal(slowBursts[0].details?.stalledCount, 5);
+    assert.match(slowBursts[0].message, /等 5 条并发请求/);
+    hangCallFunction = false;
+});

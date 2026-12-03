@@ -266,7 +266,7 @@ export function safeLog(line, context = {}) {
             upstreamHosts,
         });
         const isDns =
-            /\bdns-query\b|\bexchange\s+[a-z0-9._-]+\.?\s+IN\s+|\blookup\s+[a-z0-9._-]+|no such host|server misbehaving|\bdns:/i.test(
+            /\bdns-query\b|\bexchange\s+[a-z0-9._-]+\.?\s+IN\s+|\blookup\s+[a-z0-9._-]+|no such host|\bnxdomain\b|server misbehaving|\bdns:/i.test(
                 clean,
             );
         const dnsEndpoint = isDns
@@ -309,7 +309,12 @@ export function safeLog(line, context = {}) {
                 'reality_verification_failed',
             );
         }
-        if (/authentication|authenticate|407|401/i.test(clean)) {
+        if (
+            !directMode &&
+            /authentication|authenticate|\b(?:unexpected\s+status|http(?:\/1\.[01])?|status(?:\s+code)?)\s*:?\s*(?:407|401)\b|\b407\s+proxy|\b401\s+unauthorized/i.test(
+                clean,
+            )
+        ) {
             return buildResult(
                 'error',
                 `上游代理认证失败${meta}，请检查认证配置`,
@@ -354,12 +359,20 @@ export function safeLog(line, context = {}) {
                     'dns_timeout',
                 );
             }
-            if (/no such host/i.test(clean)) {
+            if (/no such host|\bnxdomain\b/i.test(clean)) {
                 return buildResult(
                     'warn',
                     `DNS 域名不存在${meta}`,
                     'dns',
                     'nxdomain',
+                );
+            }
+            if (/\bempty result\b/i.test(clean)) {
+                return buildResult(
+                    'warn',
+                    `DNS 无匹配记录${meta}`,
+                    'dns',
+                    'dns_empty',
                 );
             }
             const safeCause = sanitizeCauseTail(clean, { upstreamHosts });
