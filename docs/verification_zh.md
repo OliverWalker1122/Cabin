@@ -44,6 +44,8 @@ Windows 的 L2、L3 和 L4 直接通过表中的 npm 命令在本机或 GitHub �
 
 Windows 和 Linux 两项任务结束后，发布其中构建及安装后 GUI 验收通过的平台，未通过的平台暂不发布。此阶段不再等待 macOS 分配机器、构建或验收；macOS 仍须通过 Apple Silicon 上的 DMG 验收，随后补充到同一个 Release。发布说明列出各平台是否可下载。发布任务串行更新，保留已有安装包并合并 `SHA256SUMS.txt`；重试不得用不同内容替换已发布的同名安装包。部分平台发布不代表三端全部通过，失败的平台任务继续在 Actions 中明确显示。
 
+安装包上传仅在 GitHub Actions 中执行，不从本地手动上传。若旧标签的发布任务被其他平台阻塞，可在主分支触发 [Resume verified release](../.github/workflows/resume-release.yml)，提供标签及原 Release run ID。工作流核对仓库、标签提交、原流水线及各平台的安装后 GUI 验收，只下载并发布通过验收且尚未过期的原始 Actions 产物。该过程不移动标签、不在本机构建，也不把恢复操作声明为一次新的构建溯源；源构建链接保留在任务摘要中。
+
 ## 桌面 GUI 验收
 
 在有显示会话的本地构建上运行 `npm run test:ui -- --desktop-only`。该组以临时用户目录打开 Cabin 的 Electron 主窗口，检查导航和键盘焦点、分组、代理导入、设置弹窗及主题持久化。部分场景通过 IPC 准备测试数据，语言切换还会命中真实按钮并发送鼠标按下与松开事件。Windows 的 `npm run test:ui` 继续覆盖外部浏览器窗口与 MCP 客户端。

@@ -83,9 +83,25 @@ function gh(args) {
         return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 });
     } catch (error) {
         // Do not forward command lines, headers, or raw authenticated tool output.
-        const failure = new Error(`GitHub ${args[0]} command failed (exit ${error.status ?? 'unknown'})`);
-        failure.notFound = /HTTP 404/.test(String(error.stderr || ''));
+        const operation = args[0] === 'release' ? `release ${args[1]}` : args[0];
+        const failure = new Error(`GitHub ${operation} command failed (exit ${error.status ?? 'unknown'})`);
+        failure.notFound = /HTTP 404|^release not found\s*$/m.test(String(error.stderr || ''));
         throw failure;
+    }
+}
+
+function getRelease(repo, tag, runGh) {
+    // The tag endpoint omits drafts. Let gh locate the draft, then fetch its
+    // REST representation by numeric ID to retain asset SHA-256 digests.
+    const { databaseId } = JSON.parse(runGh(['release', 'view', tag, '--repo', repo, '--json', 'databaseId']));
+    if (!Number.isSafeInteger(databaseId) || databaseId <= 0) throw new Error('Invalid release ID');
+    try {
+        return JSON.parse(runGh(['api', `repos/${repo}/releases/${databaseId}`]));
+    } catch (error) {
+        // Once a release was located, a metadata failure must not create a
+        // second draft with the same tag.
+        error.notFound = false;
+        throw error;
     }
 }
 
@@ -107,7 +123,7 @@ export async function publishPlatform({ repo, tag, platform, directory }, runGh 
     try {
         let release;
         try {
-            release = JSON.parse(runGh(['api', `repos/${repo}/releases/tags/${tag}`]));
+            release = getRelease(repo, tag, runGh);
         } catch (error) {
             if (!error.notFound) throw error;
             const changelog = await fs.readFile('CHANGELOG.md', 'utf8');
@@ -137,7 +153,7 @@ export async function publishPlatform({ repo, tag, platform, directory }, runGh 
         const sumsPath = path.join(temporary, 'SHA256SUMS.txt');
         await fs.writeFile(sumsPath, sums);
         runGh(['release', 'upload', tag, sumsPath, '--repo', repo, '--clobber']);
-        const uploaded = JSON.parse(runGh(['api', `repos/${repo}/releases/tags/${tag}`]));
+        const uploaded = getRelease(repo, tag, runGh);
         for (const entry of entries) {
             const asset = uploaded.assets.find(asset => asset.name === entry.name);
             if (!asset || asset.size <= 0 || (asset.digest && asset.digest !== `sha256:${entry.digest}`)) {
@@ -158,6 +174,7 @@ export async function publishPlatform({ repo, tag, platform, directory }, runGh 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+    if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('Release uploads must run in GitHub Actions');
     const [repo, tag, platform, directory, ...extra] = process.argv.slice(2);
     if (extra.length || !directory) throw new Error('Usage: node scripts/publish-release-platform.mjs <owner/repo> <tag> <platform> <artifact-directory>');
     publishPlatform({ repo, tag, platform, directory }).catch(error => {

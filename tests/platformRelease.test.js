@@ -55,8 +55,12 @@ test('Windows and Linux publish while macOS is unavailable, then macOS appends w
     const release = { id: 1, draft: true, body: 'Existing audited release notes', assets: [] };
     const edits = [];
     const runGh = args => {
-        if (args[0] === 'api') return JSON.stringify(release);
+        if (args[0] === 'api') {
+            assert.equal(args[1], 'repos/example/cabin/releases/1', 'drafts must be fetched by ID');
+            return JSON.stringify(release);
+        }
         if (args[0] !== 'release') throw new Error('Unexpected command');
+        if (args[1] === 'view') return JSON.stringify({ databaseId: release.id });
         if (args[1] === 'upload') {
             const file = args[3];
             const name = path.basename(file);
@@ -105,5 +109,27 @@ test('Windows and Linux publish while macOS is unavailable, then macOS appends w
     } finally {
         assert.equal(path.dirname(temporary), parent);
         fs.rmSync(temporary, { recursive: true, force: true });
+    }
+});
+
+test('a draft metadata failure never creates a second release for the same tag', async () => {
+    const parent = fs.realpathSync(os.tmpdir());
+    const directory = fs.mkdtempSync(path.join(parent, 'cabin-release-test-'));
+    fs.writeFileSync(path.join(directory, 'Cabin.Setup.1.2.3.exe'), 'synthetic installer');
+    const calls = [];
+    const runGh = args => {
+        calls.push(args);
+        if (args[0] === 'release' && args[1] === 'view') return JSON.stringify({ databaseId: 1 });
+        const error = new Error('metadata unavailable');
+        error.notFound = true;
+        throw error;
+    };
+    try {
+        await assert.rejects(publishPlatform({ repo: 'example/cabin', tag: 'v1.2.3', platform: 'windows', directory }, runGh), /metadata unavailable/);
+        assert.equal(calls.length, 2);
+        assert.deepEqual(calls[1], ['api', 'repos/example/cabin/releases/1']);
+    } finally {
+        assert.equal(path.dirname(directory), parent);
+        fs.rmSync(directory, { recursive: true, force: true });
     }
 });
