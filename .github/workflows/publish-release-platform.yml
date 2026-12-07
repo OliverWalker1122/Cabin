@@ -1,0 +1,65 @@
+name: Publish verified platform
+
+on:
+  workflow_call:
+    inputs:
+      windows:
+        type: boolean
+        default: false
+      linux:
+        type: boolean
+        default: false
+      macos:
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The caller serializes this job with the later macOS publisher and other
+    # release runs for this tag, preserving the shared manifest and notes.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+      - uses: actions/download-artifact@v8
+        if: inputs.windows
+        with:
+          name: release-windows
+          path: release-assets/windows
+      - uses: actions/download-artifact@v8
+        if: inputs.linux
+        with:
+          name: release-linux
+          path: release-assets/linux
+      - uses: actions/download-artifact@v8
+        if: inputs.macos
+        with:
+          name: release-macos
+          path: release-assets/macos
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        continue-on-error: true
+        with:
+          subject-path: release-assets/**/*
+      - name: Publish Windows and merge release checksums
+        if: ${{ !cancelled() && inputs.windows }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-release-platform.mjs "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" windows release-assets/windows
+      - name: Publish Linux and merge release checksums
+        if: ${{ !cancelled() && inputs.linux }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-release-platform.mjs "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" linux release-assets/linux
+      - name: Publish macOS and merge release checksums
+        if: ${{ !cancelled() && inputs.macos }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-release-platform.mjs "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" macos release-assets/macos
