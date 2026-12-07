@@ -2,6 +2,23 @@
 
 This file records Cabin releases and earlier MultiChrome history.
 
+## [0.19.0] - 2026-12-08
+
+### Added
+
+- Import supported Clash YAML configurations directly from the clipboard, alongside share links and JSON, through a unified two-tab proxy editor.
+- Add a built-in direct connection and per-proxy outbound IP stack selection, with IPv4-preferred exit discovery.
+- Unify docked and dialog log views with profile and proxy filtering, a proxy traffic console, and clearer connection diagnostics.
+- Add profile name filtering to `list_profiles` and structured MCP/REST errors with Guarded CDP stall diagnostics.
+
+### Fixed
+
+- Measure exit probe latency using one request round trip after TLS setup.
+- Include sanitized target, endpoint, stage, and elapsed time in proxy and CDP timeout diagnostics, and correct sing-box log severity classification.
+- Pipeline guarded pointer trajectories and prevent Windows browser occlusion throttling from stalling background automation.
+- Preserve proxy attribution in audit logs and improve direct-connection badge readability.
+- Exclude direct connections when automatically selecting managed proxies for live release verification.
+
 ## [0.18.2] - 2026-12-01
 
 ### Added

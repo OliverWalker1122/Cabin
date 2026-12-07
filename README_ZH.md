@@ -16,9 +16,11 @@ Cabin 是一款开源、AI 优先（AI-First）、本地优先（Local-First）�
   <img src="docs/images/overview-zh.png" alt="Cabin 桌面显示常用环境、各环境绑定的代理和浏览器运行状态" width="100%" />
 </p>
 
-## 开始使用 0.18.2
+## 开始使用 0.19.0
 
 安装 Git 及 CI 使用的 Node.js 22.23.4 后，即可从源码启动。桌面安装包发布后可在 [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases) 获取。
+
+0.19.0 新增 Clash YAML 导入、内置直连、出站 IP 协议栈选择、统一日志视图和更完整的自动化诊断。具体变更见[更新日志](CHANGELOG.md#0190---2026-12-08)。下方平台结果保留为 0.18.2 的历史验证记录，本次构建及安装包检查以 GitHub Actions 记录为准。
 
 ```bash
 git clone https://github.com/OliverWalker1122/Cabin.git

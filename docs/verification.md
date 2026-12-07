@@ -40,7 +40,7 @@ The table records eight observations on Windows with one proxy. The masking resu
 ## 3. CI & Automated Releases
 
 - **Continuous Integration ([ci.yml](../.github/workflows/ci.yml))**: Every push or pull request targeting `main` runs type checks, linting, verified sing-box preparation, unit and integration tests with V8 coverage, a build and desktop GUI checks on Windows, macOS and Linux. Each run reports its coverage in the Actions job summary.
-- **Release Pipeline ([release.yml](../.github/workflows/release.yml))**: Pushing a `v*` tag matching `package.json` (`git tag -a v0.18.2 -m "Cabin v0.18.2" && git push origin v0.18.2`) runs pre-release checks, builds Windows (`.exe`), macOS (`.dmg` / `.zip`), and Linux (`.AppImage` / `.deb`) installers in parallel, generates `SHA256SUMS.txt` + SLSA build provenance attestations, and publishes to GitHub Releases.
+- **Release Pipeline ([release.yml](../.github/workflows/release.yml))**: Pushing a `v*` tag matching `package.json` (`git tag -a v0.19.0 -m "Cabin v0.19.0" && git push origin v0.19.0`) runs pre-release checks, builds Windows (`.exe`), macOS (`.dmg` / `.zip`), and Linux (`.AppImage` / `.deb`) installers in parallel, generates `SHA256SUMS.txt` + SLSA build provenance attestations, and publishes to GitHub Releases.
 
 ## Desktop GUI verification
 

@@ -674,6 +674,8 @@ async function selectAutoWorkingProxies(proxyManager, maxCount) {
     const selected = [];
     for (const candidate of all) {
         if (selected.length >= maxCount) break;
+        // A direct outbound cannot verify behavior through a real managed proxy.
+        if (candidate.protocol === 'direct' || candidate.isBuiltin) continue;
         try {
             await proxyManager.ensureStarted(candidate.id);
             const exit = await Promise.race([

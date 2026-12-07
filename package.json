@@ -1,6 +1,6 @@
 {
     "name": "cabin",
-    "version": "0.18.2",
+    "version": "0.19.0",
     "type": "module",
     "description": "Open-source, AI-first, local-first browser for isolated profiles and guarded automation",
     "main": "dist/electron/main.js",

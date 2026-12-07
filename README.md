@@ -19,9 +19,11 @@ Cabin is an open-source, AI-first, local-first browser. It keeps cookies, local 
   </picture>
 </p>
 
-## Get started with 0.18.2
+## Get started with 0.19.0
 
 You can run this version from source with Git and Node.js 22.23.4, the version used in CI. Published installers will appear on [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases).
+
+Version 0.19.0 adds Clash YAML import, a built-in direct connection, outbound IP stack selection, unified log views, and more detailed automation diagnostics. See the [changelog](CHANGELOG.md#0190---2026-12-08) for the release changes. The platform results below remain the dated 0.18.2 verification record; current build and package checks are recorded in GitHub Actions.
 
 ```bash
 git clone https://github.com/OliverWalker1122/Cabin.git
