@@ -62,6 +62,10 @@ External automation is off by default and listens on the loopback interface when
 
 For repeatable checks, `npm run ci` runs the base suite and build. In a desktop session, `npm run test:ui -- --desktop-only` opens the real Electron window and exercises navigation, profile management and settings. The verification guide documents the dates, prerequisites, covered browser builds and package-installation checks. [Test commands and results](docs/verification.md)
 
+## Community
+
+[LINUX DO](https://linux.do/)
+
 ## Project
 
 - [Product scope](docs/product.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)

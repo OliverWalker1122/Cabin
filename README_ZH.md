@@ -59,6 +59,10 @@ Cabin 目前以桌面应用运行。在具有图形会话的 Linux 主机上，�
 
 `npm run ci` 可运行基础检查、测试和构建。在图形会话中运行 `npm run test:ui -- --desktop-only` 会打开真实的 Electron 窗口，操作导航、环境管理和设置。验证文档记录了测试日期、前置条件、浏览器版本及各类安装包的验证范围。[测试命令与记录](docs/verification_zh.md)
 
+## 社区
+
+[LINUX DO](https://linux.do/)
+
 ## 项目文档
 
 - [产品定位](docs/product_zh.md) · [路线图](ROADMAP_ZH.md) · [更新日志](CHANGELOG.md)
