@@ -2,6 +2,25 @@
 
 This file records Cabin releases and earlier MultiChrome history.
 
+## [0.19.2] - 2026-12-11
+
+### Fixed
+
+- Explicitly ad-hoc sign macOS ARM64 applications and native modules instead of silently skipping code signing. Keep Hardened Runtime with the Electron JIT and library-loading entitlements required by ad-hoc builds.
+- Verify strict signature integrity, embedded entitlements and version in the application, extracted ZIP and mounted DMG before uploading macOS artifacts. Recovery also requires this verification, so older unsigned artifacts cannot pass the new macOS release gate.
+
+### macOS installation
+
+- Replace the previous application in Applications with the new `Cabin.app`. These packages are **ad-hoc signed, not Apple-notarized**; if macOS blocks an unverified developer, use **System Settings → Privacy & Security → Open Anyway** for the trusted GitHub download, as described in [Apple's instructions](https://support.apple.com/en-us/102445).
+- Package verification runs on the existing build host. No additional native GUI test runner is required, and no M3/Tahoe runtime acceptance is claimed.
+
+### 中文说明
+
+- 修复 macOS 打包时完全跳过代码签名的问题，显式使用 ad-hoc 签名，并保留 Electron 运行所需的 JIT 与动态库权限。
+- 发布前检查应用本体、ZIP 解包内容及 DMG 挂载内容的签名完整性、权限和版本；补发也要求通过该检查，避免再次发布未签名的旧包。
+- 将新版 `Cabin.app` 拖入“应用程序”并替换旧版。本版本有 ad-hoc 签名，**未经过 Apple 公证**；若提示无法验证开发者，可按 Apple 指引在“系统设置 → 隐私与安全 → 仍要打开”中允许可信来源的应用。
+- 校验在现有构建机执行，不额外申请 GUI 测试机，也不宣称已在 M3/Tahoe 上完成运行验收。
+
 ## [0.19.1] - 2026-12-11
 
 ### Added

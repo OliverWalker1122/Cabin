@@ -42,7 +42,7 @@ test('platform availability distinguishes unpublished macOS and preserves existi
     const partial = updatePlatformNotes(body, ['Cabin.Setup.1.2.3.exe']);
     assert.match(partial, /Windows x64 \| 已发布/);
     assert.match(partial, /macOS Apple Silicon \| 待构建/);
-    assert.match(partial, /Awaiting build and architecture checks/);
+    assert.match(partial, /Awaiting build, architecture and signature checks/);
     const complete = updatePlatformNotes(partial, ['Cabin.Setup.1.2.3.exe', 'Cabin-1.2.3-arm64.dmg', 'Cabin-1.2.3-arm64.zip']);
     assert.match(complete, /macOS Apple Silicon \| 已发布/);
     assert.match(complete, /no native GUI acceptance/);

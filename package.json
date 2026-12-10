@@ -1,6 +1,6 @@
 {
     "name": "cabin",
-    "version": "0.19.1",
+    "version": "0.19.2",
     "type": "module",
     "description": "Open-source, AI-first, local-first browser for isolated profiles and guarded automation",
     "main": "dist/electron/main.js",
@@ -110,7 +110,13 @@
                 "zip"
             ],
             "category": "public.app-category.utilities",
-            "icon": "assets/icon.icns"
+            "icon": "assets/icon.icns",
+            "identity": "-",
+            "forceCodeSigning": true,
+            "hardenedRuntime": true,
+            "entitlements": "assets/entitlements.mac.plist",
+            "entitlementsInherit": "assets/entitlements.mac.plist",
+            "notarize": false
         },
         "linux": {
             "target": [

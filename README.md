@@ -19,11 +19,13 @@ Cabin is an open-source, AI-first, local-first browser. It keeps cookies, local 
   </picture>
 </p>
 
-## Get started with 0.19.1
+## Get started with 0.19.2
 
 You can run this version from source with Git and Node.js 22.23.4, the version used in CI. Published installers will appear on [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases).
 
-Version 0.19.1 adds first-run data directory selection, explicit copy-or-switch storage controls, legacy configuration merging, component source links and a custom Chrome path. See the [changelog](CHANGELOG.md#0191---2026-12-11) for the release changes. The platform results below remain the dated 0.18.2 verification record; current build and package checks are recorded in GitHub Actions.
+Version 0.19.2 fixes skipped macOS code signing and verifies the signed application inside both DMG and ZIP packages. It includes 0.19.1's data directory controls, legacy configuration merging and component settings. See the [changelog](CHANGELOG.md#0192---2026-12-11). The platform results below remain the dated 0.18.2 verification record; current build and package checks are recorded in GitHub Actions.
+
+macOS packages target Apple Silicon and use ad-hoc signatures, **without Apple notarization**. Replace the old app in Applications. If macOS blocks an unverified developer, follow [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445) for the trusted GitHub download. Signature integrity checks do not replace native runtime testing.
 
 ```bash
 git clone https://github.com/OliverWalker1122/Cabin.git

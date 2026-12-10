@@ -42,11 +42,14 @@ Windows 的 L2、L3 和 L4 直接通过表中的 npm 命令在本机或 GitHub �
 ## 3. 自动化构建与发布
 
 - **CI 流水线（[ci.yml](../.github/workflows/ci.yml)）**：每次向 `main` 推送或提交 PR 时，会在 Windows 和 Linux 上做类型检查、lint、sing-box 下载校验、带 V8 覆盖率的单元与集成测试、构建和桌面 GUI 检查。覆盖率见该次 Actions 任务摘要。macOS 在 Release 中执行构建与架构校验，CI 不再额外申请 macOS 测试机。
-- **Release 流水线（[release.yml](../.github/workflows/release.yml)）**：推送与 `package.json` 版本号一致的 `v*` 标签（如 `git tag -a v0.19.1 -m "Cabin v0.19.1" && git push origin v0.19.1`）后，自动完成发布前校验，并行构建 Windows (`.exe`)、macOS (`.dmg` / `.zip`)、Linux (`.AppImage` / `.deb`) 安装包，生成 `SHA256SUMS.txt` 与 SLSA 构建溯源证明并发布到 GitHub Releases.
+- **Release 流水线（[release.yml](../.github/workflows/release.yml)）**：推送与 `package.json` 版本号一致的 `v*` 标签（如 `git tag -a v0.19.2 -m "Cabin v0.19.2" && git push origin v0.19.2`）后，自动完成发布前校验，并行构建 Windows (`.exe`)、macOS (`.dmg` / `.zip`)、Linux (`.AppImage` / `.deb`) 安装包，生成 `SHA256SUMS.txt` 与 SLSA 构建溯源证明并发布到 GitHub Releases.
 
 Windows 和 Linux 两项任务结束后，发布其中构建及安装后 GUI 验收通过的平台，未通过的平台暂不发布。此阶段不等待 macOS。macOS 的 DMG 和 ZIP 在打包成功、应用及 SQLite 二进制通过 ARM64 架构检查、产物校验通过后补发；Intel 交叉构建和 ARM64 备用构建均执行这些检查，不再额外启动原生 GUI 验收任务。发布说明明确标注 macOS“仅构建与架构校验，未做实机运行验收”。发布任务串行更新，保留已有安装包并合并 `SHA256SUMS.txt`；重试不得用不同内容替换已发布的同名安装包。构建成功不代表 macOS 启动、权限或密钥库行为已经过运行测试，失败的平台任务继续在 Actions 中明确显示。
 
 安装包上传仅在 GitHub Actions 中执行，不从本地手动上传。若旧标签的发布任务被其他平台阻塞，可在主分支触发 [Resume verified release](../.github/workflows/resume-release.yml)，提供标签及原 Release run ID。工作流核对仓库、标签提交、原流水线与发布前校验；Windows/Linux 仍须通过安装后 GUI 验收，macOS 须通过打包、ARM64 架构检查和产物上传。历史 macOS GUI 任务取消不再阻止符合上述条件的构建补发。只发布符合要求且尚未过期的原始 Actions 产物，不移动标签、不在本机构建，也不把恢复操作声明为一次新的构建溯源；源构建链接保留在任务摘要中。
+
+
+从 0.19.2 起，macOS 构建显式使用 ad-hoc 签名，并通过 `node scripts/verify-mac-package.mjs release` 校验应用本体、ZIP 解包内容和只读挂载的 DMG 中的签名、Electron 权限与版本；该检查是上传与补发的必需步骤。构建机即可执行这些检查，不启动应用 GUI。ad-hoc 签名不提供 Apple 开发者身份认证，也不等于公证；首次打开仍可能需要按 [Apple 指引](https://support.apple.com/en-us/102445)在“隐私与安全”中允许打开。
 
 ## 桌面 GUI 验收
 

@@ -22,6 +22,7 @@ export function verifyReleaseSource({ repo, tag, sha, run, jobs }) {
         ].some(name => passed(name, [
             'Package macOS arm64 installers',
             'Verify packaged Mach-O binaries are native arm64',
+            'Verify macOS signatures and distributable integrity',
             'Upload macOS artifacts',
         ])),
     };

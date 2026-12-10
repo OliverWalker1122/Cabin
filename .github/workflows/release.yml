@@ -156,6 +156,9 @@ jobs:
           [ "$APP_ARCH" = "arm64" ]
           [ "$SQLITE_ARCH" = "arm64" ]
 
+      - name: Verify macOS signatures and distributable integrity
+        run: node scripts/verify-mac-package.mjs release
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -203,6 +206,9 @@ jobs:
           echo "Cabin arch=$APP_ARCH | better-sqlite3 arch=$SQLITE_ARCH"
           [ "$APP_ARCH" = "arm64" ]
           [ "$SQLITE_ARCH" = "arm64" ]
+
+      - name: Verify macOS signatures and distributable integrity
+        run: node scripts/verify-mac-package.mjs release
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v7

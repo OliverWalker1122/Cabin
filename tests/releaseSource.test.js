@@ -17,6 +17,7 @@ function source() {
             job('Build macOS (arm64 · cross on macos-15-intel)', [
                 'Package macOS arm64 installers',
                 'Verify packaged Mach-O binaries are native arm64',
+                'Verify macOS signatures and distributable integrity',
                 'Upload macOS artifacts',
             ]),
             { name: 'Test the candidate DMG on Apple Silicon', conclusion: 'cancelled', steps: [] },

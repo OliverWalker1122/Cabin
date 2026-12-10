@@ -16,11 +16,13 @@ Cabin 是一款开源、AI 优先（AI-First）、本地优先（Local-First）�
   <img src="docs/images/overview-zh.png" alt="Cabin 桌面显示常用环境、各环境绑定的代理和浏览器运行状态" width="100%" />
 </p>
 
-## 开始使用 0.19.1
+## 开始使用 0.19.2
 
 安装 Git 及 CI 使用的 Node.js 22.23.4 后，即可从源码启动。桌面安装包发布后可在 [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases) 获取。
 
-0.19.1 新增首次启动选择数据目录、明确的“仅改指向 / 复制数据”选项、旧配置合并、组件来源链接和系统 Chrome 自定义路径。具体变更见[更新日志](CHANGELOG.md#0191---2026-12-11)。下方平台结果保留为 0.18.2 的历史验证记录，本次构建及安装包检查以 GitHub Actions 记录为准。
+0.19.2 修复 macOS 打包时跳过代码签名的问题，并校验 DMG 和 ZIP 内应用的签名完整性；包含 0.19.1 的数据目录选择、旧配置合并和组件设置改进。具体变更见[更新日志](CHANGELOG.md#0192---2026-12-11)。下方平台结果保留为 0.18.2 的历史验证记录，本次构建及安装包检查以 GitHub Actions 记录为准。
+
+macOS 安装包适用于 Apple Silicon，采用 ad-hoc 签名，**未经过 Apple 公证**。请替换“应用程序”中的旧版；若提示无法验证开发者，可按 [Apple 的“仍要打开”指引](https://support.apple.com/en-us/102445)允许从官方 GitHub 下载的应用。签名完整性校验不等于实机运行验收。
 
 ```bash
 git clone https://github.com/OliverWalker1122/Cabin.git
