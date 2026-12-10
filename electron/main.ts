@@ -6,7 +6,6 @@ import {
     powerMonitor,
     safeStorage,
 } from 'electron';
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import log from 'electron-log';

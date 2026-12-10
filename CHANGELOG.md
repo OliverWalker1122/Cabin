@@ -2,6 +2,32 @@
 
 This file records Cabin releases and earlier MultiChrome history.
 
+## [0.19.1] - 2026-12-11
+
+### Added
+
+- Choose the data directory during first-run setup before installing `sing-box` and `fingerprint-chromium`, with a suggested location beside installations on a non-system drive.
+- Show official component source links and allow a custom executable path for an installed Google Chrome.
+- Merge legacy settings into the existing browser data directory on request, without moving profiles or kernels; preserve the original configuration and refuse to overwrite conflicting files.
+
+### Changed
+
+- Unify storage controls under **Settings → General → Data Directory**. Changing to an empty folder defaults to switching the directory pointer without copying existing data. Copying settings, encrypted proxies, profiles and components is a separate, explicit option that keeps the source as a backup.
+- Reconnect an existing Cabin directory without copying its contents, preserving legacy configurations that point to a separate data directory. Relocate managed profile and kernel paths when a complete data directory has been moved, while retaining external custom paths.
+- Publish verified Windows and Linux installers independently of macOS availability. Upload installers only through GitHub Actions after each platform's installation and GUI checks; add macOS assets after native acceptance.
+
+### Fixed
+
+- Prevent storage action labels from wrapping and remove the inactive save button from General settings.
+- Preserve encrypted configuration and browser data during directory changes, reject unsafe or unrelated destination directories, and wait for initial page targets in concurrent-window UI checks.
+
+### 中文说明
+
+- 首次启动即可选择数据目录，再安装浏览器内核和 `sing-box`；组件设置增加官方来源链接与系统 Chrome 自定义路径。
+- 更改为空目录时，默认仅改目录指向、不复制现有文件；只有主动选择“复制当前数据”才会复制，原目录保留作备份。已有 Cabin 目录可直接接回，兼容旧版配置与数据分盘存放。
+- 支持主动将旧配置合并到当前数据目录，不搬动已有浏览器环境和内核，不覆盖冲突文件；整目录换盘后自动重定位受管路径，并修复“打开旧目录”等按钮换行。
+- 正式安装包由 GitHub Actions 构建、安装验收和上传；Windows/Linux 可先发布，macOS 通过原生验收后补充。
+
 ## [0.19.0] - 2026-12-08
 
 ### Added

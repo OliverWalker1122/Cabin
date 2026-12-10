@@ -42,7 +42,7 @@ Windows 的 L2、L3 和 L4 直接通过表中的 npm 命令在本机或 GitHub �
 ## 3. 自动化构建与发布
 
 - **CI 流水线（[ci.yml](../.github/workflows/ci.yml)）**：每次向 `main` 推送或提交 PR 时，会在 Windows、macOS 和 Linux 上做类型检查、lint、sing-box 下载校验、带 V8 覆盖率的单元与集成测试、构建和桌面 GUI 检查。覆盖率见该次 Actions 任务摘要。
-- **Release 流水线（[release.yml](../.github/workflows/release.yml)）**：推送与 `package.json` 版本号一致的 `v*` 标签（如 `git tag -a v0.19.0 -m "Cabin v0.19.0" && git push origin v0.19.0`）后，自动完成发布前校验，并行构建 Windows (`.exe`)、macOS (`.dmg` / `.zip`)、Linux (`.AppImage` / `.deb`) 安装包，生成 `SHA256SUMS.txt` 与 SLSA 构建溯源证明并发布到 GitHub Releases.
+- **Release 流水线（[release.yml](../.github/workflows/release.yml)）**：推送与 `package.json` 版本号一致的 `v*` 标签（如 `git tag -a v0.19.1 -m "Cabin v0.19.1" && git push origin v0.19.1`）后，自动完成发布前校验，并行构建 Windows (`.exe`)、macOS (`.dmg` / `.zip`)、Linux (`.AppImage` / `.deb`) 安装包，生成 `SHA256SUMS.txt` 与 SLSA 构建溯源证明并发布到 GitHub Releases.
 
 Windows 和 Linux 两项任务结束后，发布其中构建及安装后 GUI 验收通过的平台，未通过的平台暂不发布。此阶段不再等待 macOS 分配机器、构建或验收；macOS 仍须通过 Apple Silicon 上的 DMG 验收，随后补充到同一个 Release。发布说明列出各平台是否可下载。发布任务串行更新，保留已有安装包并合并 `SHA256SUMS.txt`；重试不得用不同内容替换已发布的同名安装包。部分平台发布不代表三端全部通过，失败的平台任务继续在 Actions 中明确显示。
 

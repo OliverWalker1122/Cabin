@@ -16,11 +16,11 @@ Cabin 是一款开源、AI 优先（AI-First）、本地优先（Local-First）�
   <img src="docs/images/overview-zh.png" alt="Cabin 桌面显示常用环境、各环境绑定的代理和浏览器运行状态" width="100%" />
 </p>
 
-## 开始使用 0.19.0
+## 开始使用 0.19.1
 
 安装 Git 及 CI 使用的 Node.js 22.23.4 后，即可从源码启动。桌面安装包发布后可在 [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases) 获取。
 
-0.19.0 新增 Clash YAML 导入、内置直连、出站 IP 协议栈选择、统一日志视图和更完整的自动化诊断。具体变更见[更新日志](CHANGELOG.md#0190---2026-12-08)。下方平台结果保留为 0.18.2 的历史验证记录，本次构建及安装包检查以 GitHub Actions 记录为准。
+0.19.1 新增首次启动选择数据目录、明确的“仅改指向 / 复制数据”选项、旧配置合并、组件来源链接和系统 Chrome 自定义路径。具体变更见[更新日志](CHANGELOG.md#0191---2026-12-11)。下方平台结果保留为 0.18.2 的历史验证记录，本次构建及安装包检查以 GitHub Actions 记录为准。
 
 ```bash
 git clone https://github.com/OliverWalker1122/Cabin.git
@@ -32,6 +32,8 @@ npm run dev
 首次打开会引导安装 `sing-box` 和 `fingerprint-chromium`，并提供官方 GitHub 链接供核实来源；也可以选择稍后安装。你可以在**设置 → 组件**管理组件，或指定本机 Google Chrome 的可执行文件路径。两种浏览器均使用 Chromium 的 Blink 渲染引擎。桌面默认使用黑白配色，可选的 Cabin 配色取自太空舱图标的深蓝、青蓝和橙色。两套配色都支持浅色和深色外观。
 
 全新安装默认使用 `Cabin` 统一数据目录（Windows 为 `%APPDATA%\Cabin`），首次打开引导即可在下载 `sing-box` 和 `fingerprint-chromium` 前更改到其他盘符（例如 `D:\CabinData`）；升级时继续读取已有 `multichrome` 配置。在**设置 → 常规 → 存储位置 → 数据目录 → 更改目录**中，可直接指向已有 Cabin 数据目录（不复制也不覆盖文件）；若选择空目录，默认仅更改目录指向（不复制现有数据），也可按需勾选复制现有配置、代理、浏览器环境与组件到新目录（保留原目录作为备份）。卸载程序或更换安装目录不会清除用户数据。
+
+若旧版配置与浏览器数据分开存放，可使用“合并配置到此目录”将配置复制到当前数据目录，不搬动已有浏览器环境和内核。旧配置目录保留作备份，目标中存在冲突文件时会拒绝覆盖。
 
 ## 手动打开第一个环境
 

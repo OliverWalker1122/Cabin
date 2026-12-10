@@ -19,11 +19,11 @@ Cabin is an open-source, AI-first, local-first browser. It keeps cookies, local 
   </picture>
 </p>
 
-## Get started with 0.19.0
+## Get started with 0.19.1
 
 You can run this version from source with Git and Node.js 22.23.4, the version used in CI. Published installers will appear on [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases).
 
-Version 0.19.0 adds Clash YAML import, a built-in direct connection, outbound IP stack selection, unified log views, and more detailed automation diagnostics. See the [changelog](CHANGELOG.md#0190---2026-12-08) for the release changes. The platform results below remain the dated 0.18.2 verification record; current build and package checks are recorded in GitHub Actions.
+Version 0.19.1 adds first-run data directory selection, explicit copy-or-switch storage controls, legacy configuration merging, component source links and a custom Chrome path. See the [changelog](CHANGELOG.md#0191---2026-12-11) for the release changes. The platform results below remain the dated 0.18.2 verification record; current build and package checks are recorded in GitHub Actions.
 
 ```bash
 git clone https://github.com/OliverWalker1122/Cabin.git
@@ -35,6 +35,8 @@ npm run dev
 The first launch guides you through installing `sing-box` and `fingerprint-chromium`, with official GitHub links to verify their sources. You can also install later. Use **Settings → Components** to manage components or specify the executable path of an installed Google Chrome. Both browsers use Chromium’s Blink rendering engine. The desktop defaults to Monochrome. The optional Cabin palette takes its navy, cyan and orange from the capsule icon. Both palettes support light and dark appearance.
 
 Fresh installations default to a `Cabin` data directory (`%APPDATA%\Cabin` on Windows) and let you point to another folder—such as a non-system drive like `D:\CabinData`—during first-run setup before downloading `sing-box` and `fingerprint-chromium`. Upgrades continue reading existing `multichrome` settings. Under **Settings → General → Storage → Data Directory → Change Folder**, you can switch directly to an existing Cabin data folder without overwriting it, or choose an empty folder and decide whether to point to it without copying files (default) or optionally copy your existing settings, proxies, profiles, and components while keeping the original as a backup. Uninstalling the application or changing its installation directory does not touch your data folder.
+
+If legacy settings and browser data are stored separately, **Merge Config Here** copies configuration into the current data directory without moving profiles or kernels. The old configuration remains as a backup, and conflicting destination files are not overwritten.
 
 ## Open your first profile
 
