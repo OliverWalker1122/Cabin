@@ -472,7 +472,7 @@ export interface StorageDirectoryInfo {
 
 export interface StorageTargetInspection {
     targetPath: string;
-    mode: 'migrate' | 'switch';
+    mode: 'migrate' | 'switch' | 'merge-config';
     exists: boolean;
 }
 

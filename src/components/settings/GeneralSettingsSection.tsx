@@ -300,40 +300,69 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                                     ? `Recommended non-system drive folder: ${recommendedDir}`
                                     : `建议迁出系统盘，统一存放至 ${recommendedDir}`}
                             </span>
-                            <Button
-                                type="button"
-                                size="small"
-                                appearance="subtle"
-                                disabled={storageBusy || hasUnsavedChanges}
-                                onClick={() =>
-                                    void inspectAndPromptTarget(
-                                        recommendedDir,
-                                        true,
-                                    )
-                                }
-                            >
-                                {isEn
-                                    ? `Move to ${recommendedDir}`
-                                    : `迁至 ${recommendedDir}`}
-                            </Button>
+                            <div className={styles.componentRight}>
+                                <Button
+                                    type="button"
+                                    size="small"
+                                    appearance="subtle"
+                                    style={{ whiteSpace: 'nowrap' }}
+                                    disabled={storageBusy || hasUnsavedChanges}
+                                    onClick={() =>
+                                        void inspectAndPromptTarget(
+                                            recommendedDir,
+                                            true,
+                                        )
+                                    }
+                                >
+                                    {isEn
+                                        ? `Use ${recommendedDir}`
+                                        : `切换到 ${recommendedDir}`}
+                                </Button>
+                            </div>
                         </div>
                     )}
                     {legacyConfigDir && (
                         <div className={styles.row}>
                             <span className={styles.detailHint}>
                                 {isEn
-                                    ? `Legacy settings folder: ${legacyConfigDir} (Change Folder merges everything into one location)`
-                                    : `旧配置目录：${legacyConfigDir}（点击“更改目录”可将全部数据合并到同一文件夹）`}
+                                    ? `Legacy settings folder: ${legacyConfigDir}`
+                                    : `旧配置目录：${legacyConfigDir}`}
                             </span>
-                            <Button
-                                type="button"
-                                size="small"
-                                appearance="subtle"
-                                icon={<OpenRegular />}
-                                onClick={() => void handleOpenConfigDir()}
-                            >
-                                {t('打开旧目录', 'Open Legacy')}
-                            </Button>
+                            <div className={styles.componentRight}>
+                                <Button
+                                    type="button"
+                                    size="small"
+                                    appearance="subtle"
+                                    style={{ whiteSpace: 'nowrap' }}
+                                    icon={<OpenRegular />}
+                                    onClick={() => void handleOpenConfigDir()}
+                                >
+                                    {t('打开旧目录', 'Open Legacy')}
+                                </Button>
+                                {currentDataDir && (
+                                    <Button
+                                        type="button"
+                                        size="small"
+                                        appearance="outline"
+                                        style={{ whiteSpace: 'nowrap' }}
+                                        disabled={
+                                            storageBusy || hasUnsavedChanges
+                                        }
+                                        data-testid="merge-legacy-config"
+                                        onClick={() =>
+                                            void inspectAndPromptTarget(
+                                                currentDataDir,
+                                                false,
+                                            )
+                                        }
+                                    >
+                                        {t(
+                                            '合并配置到此目录',
+                                            'Merge Config Here',
+                                        )}
+                                    </Button>
+                                )}
+                            </div>
                         </div>
                     )}
                     {hasUnsavedChanges && (
@@ -368,10 +397,15 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                                       '切换到已有数据目录并重启',
                                       'Switch to Existing Data Folder and Restart',
                                   )
-                                : t(
-                                      '更改数据目录并重启',
-                                      'Change Data Folder and Restart',
-                                  )}
+                                : pendingStorageChange?.mode === 'merge-config'
+                                  ? t(
+                                        '合并旧配置到当前数据目录并重启',
+                                        'Merge Legacy Config into Data Folder and Restart',
+                                    )
+                                  : t(
+                                        '更改数据目录并重启',
+                                        'Change Data Folder and Restart',
+                                    )}
                         </DialogTitle>
                         <DialogContent>
                             <div className={styles.listStack}>
@@ -383,6 +417,14 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                                         {t(
                                             '检测到该目录已包含 Cabin 数据。将直接更改目录指向并重启，不会复制或覆盖目录内已有文件；当前目录数据也会保留。',
                                             'Existing Cabin data was found in this folder. Cabin will point to it and restart without copying or overwriting any files. Your current folder stays intact.',
+                                        )}
+                                    </p>
+                                ) : pendingStorageChange?.mode ===
+                                  'merge-config' ? (
+                                    <p>
+                                        {t(
+                                            '仅将旧配置目录中的设置、代理配置与加密上下文复制到当前数据目录并重启，不复制也不改动已有的浏览器环境与组件；旧配置目录保留作为备份。',
+                                            'Copy only settings, proxy configuration, and encryption context from the legacy folder into the current data folder and restart. Existing browser profiles and components are untouched, and the legacy folder stays as a backup.',
                                         )}
                                     </p>
                                 ) : (
@@ -452,10 +494,13 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                                 {storageBusy
                                     ? t('正在重启…', 'Restarting…')
                                     : pendingStorageChange?.mode ===
-                                            'migrate' &&
-                                        changeAction === 'migrate'
-                                      ? t('复制并重启', 'Copy and Restart')
-                                      : t('切换并重启', 'Switch and Restart')}
+                                        'merge-config'
+                                      ? t('合并配置并重启', 'Merge and Restart')
+                                      : pendingStorageChange?.mode ===
+                                              'migrate' &&
+                                          changeAction === 'migrate'
+                                        ? t('复制并重启', 'Copy and Restart')
+                                        : t('切换并重启', 'Switch and Restart')}
                             </Button>
                         </DialogActions>
                     </DialogBody>

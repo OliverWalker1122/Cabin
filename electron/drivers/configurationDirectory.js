@@ -210,12 +210,23 @@ export function createConfigurationDirectoryManager({
             sourceDataDirectory || resolveSourceDataDirectory();
         if (effectiveSourceData && fs.existsSync(effectiveSourceData)) {
             const sourceDataReal = fs.realpathSync(effectiveSourceData);
-            if (
-                !isSameDirectory(source, sourceDataReal) &&
-                (isPathInsideOrSame(sourceDataReal, target) ||
-                    isPathInsideOrSame(target, sourceDataReal))
-            ) {
-                throw new Error('overlapping-directory');
+            if (!isSameDirectory(source, sourceDataReal)) {
+                if (isSameDirectory(target, sourceDataReal)) {
+                    const hasConfig = fs.existsSync(
+                        path.join(target, 'app-settings.json'),
+                    );
+                    return {
+                        target,
+                        mode: hasConfig ? 'switch' : 'merge-config',
+                        exists: true,
+                    };
+                }
+                if (
+                    isPathInsideOrSame(sourceDataReal, target) ||
+                    isPathInsideOrSame(target, sourceDataReal)
+                ) {
+                    throw new Error('overlapping-directory');
+                }
             }
         }
         if (!exists) {
@@ -416,6 +427,68 @@ export function createConfigurationDirectoryManager({
         }
     };
 
+    const mergeConfigIntoDataDir = (rawTarget) => {
+        const sourceDataDir = resolveSourceDataDirectory();
+        const inspection = inspectTarget(rawTarget, {
+            allowCreate: false,
+            sourceDataDirectory: sourceDataDir,
+        });
+        if (inspection.mode !== 'merge-config') {
+            throw new Error('directory-not-empty');
+        }
+        const { target } = inspection;
+        const staging = fs.mkdtempSync(path.join(target, '.cabin-staging-'));
+        try {
+            for (const name of CONFIG_ENTRIES) {
+                const source = path.join(currentDirectory, name);
+                if (!fs.existsSync(source)) continue;
+                copyStrictEntry(source, path.join(staging, name));
+            }
+            const sourceLogs = path.join(currentDirectory, 'logs');
+            if (
+                fs.existsSync(sourceLogs) &&
+                !fs.existsSync(path.join(target, 'logs'))
+            ) {
+                copyLogsDir(sourceLogs, path.join(staging, 'logs'));
+            }
+            const sourceSettingsFile = path.join(
+                currentDirectory,
+                'app-settings.json',
+            );
+            const hadSourceSettings = fs.existsSync(sourceSettingsFile);
+            const stagedSettingsFile = path.join(staging, 'app-settings.json');
+            const settings = fs.existsSync(stagedSettingsFile)
+                ? JSON.parse(fs.readFileSync(stagedSettingsFile, 'utf8'))
+                : {};
+            settings.dataPath = target;
+            if (!hadSourceSettings) {
+                settings.initialSetupCompleted = false;
+            } else if (settings.initialSetupCompleted === undefined) {
+                settings.initialSetupCompleted = true;
+            }
+            fs.writeFileSync(stagedSettingsFile, JSON.stringify(settings), {
+                mode: 0o600,
+            });
+
+            const stagedNames = fs.readdirSync(staging);
+            for (const name of stagedNames) {
+                if (fs.existsSync(path.join(target, name))) {
+                    throw new Error('directory-not-empty');
+                }
+            }
+            for (const name of stagedNames) {
+                fs.renameSync(
+                    path.join(staging, name),
+                    path.join(target, name),
+                );
+            }
+            writeLocation({ directory: target });
+            currentDirectory = target;
+        } finally {
+            fs.rmSync(staging, { recursive: true, force: true });
+        }
+    };
+
     const switchToExisting = (rawTarget) => {
         const sourceDataDir = resolveSourceDataDirectory();
         const inspection = inspectTarget(rawTarget, {
@@ -490,6 +563,8 @@ export function createConfigurationDirectoryManager({
                     try {
                         if (state.pendingMode === 'switch') {
                             switchToExisting(state.pendingDirectory);
+                        } else if (state.pendingMode === 'merge-config') {
+                            mergeConfigIntoDataDir(state.pendingDirectory);
                         } else if (state.pendingMode === 'point') {
                             pointToEmpty(state.pendingDirectory, {
                                 allowCreate: Boolean(state.pendingAllowCreate),
@@ -529,9 +604,11 @@ export function createConfigurationDirectoryManager({
             const pendingMode =
                 inspected.mode === 'switch'
                     ? 'switch'
-                    : copyData
-                      ? 'migrate'
-                      : 'point';
+                    : inspected.mode === 'merge-config'
+                      ? 'merge-config'
+                      : copyData
+                        ? 'migrate'
+                        : 'point';
             writeLocation({
                 directory: currentDirectory,
                 pendingDirectory: inspected.target,

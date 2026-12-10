@@ -420,6 +420,104 @@ test('switching to legacy split config folder preserves its existing external da
     );
 });
 
+test('merging legacy split config directly into existing data directory copies only configs without touching profiles', (t) => {
+    const root = fixture(t);
+    const manager = createConfigurationDirectoryManager({ appData: root });
+    const legacyConfig = manager.resolve();
+    const existingDataDir = path.join(root, 'ExistingDriveData');
+    fs.mkdirSync(path.join(existingDataDir, 'environments', 'aabbccdd'), {
+        recursive: true,
+    });
+    fs.mkdirSync(path.join(existingDataDir, 'kernels'), { recursive: true });
+    fs.writeFileSync(
+        path.join(existingDataDir, 'chrome-environments.db'),
+        '31-profiles-db-untouched',
+    );
+    fs.writeFileSync(
+        path.join(existingDataDir, 'environments', 'aabbccdd', 'Preferences'),
+        'profile-untouched',
+    );
+
+    fs.writeFileSync(
+        path.join(legacyConfig, 'app-settings.json'),
+        JSON.stringify({ locale: 'zh-CN', dataPath: existingDataDir }),
+    );
+    fs.writeFileSync(
+        path.join(legacyConfig, 'managed-proxies.json'),
+        JSON.stringify({ testOnly: 'encrypted-proxies' }),
+    );
+    fs.writeFileSync(
+        path.join(legacyConfig, 'Local State'),
+        'synthetic-dpapi-context',
+    );
+
+    const inspected = manager.inspectTarget(existingDataDir, {
+        sourceDataDirectory: existingDataDir,
+    });
+    assert.equal(inspected.mode, 'merge-config');
+
+    // Nested subfolders of the data dir must still be rejected
+    assert.throws(
+        () =>
+            manager.inspectTarget(path.join(existingDataDir, 'environments'), {
+                sourceDataDirectory: existingDataDir,
+            }),
+        /overlapping-directory/,
+    );
+
+    const scheduled = manager.scheduleChange(existingDataDir, {
+        sourceDataDirectory: existingDataDir,
+    });
+    assert.equal(scheduled.pendingMode, 'merge-config');
+
+    const restarted = createConfigurationDirectoryManager({ appData: root });
+    assert.equal(restarted.resolve(), existingDataDir);
+    assert.equal(restarted.migrationFailed, false);
+    assert.deepEqual(
+        JSON.parse(
+            fs.readFileSync(
+                path.join(existingDataDir, 'app-settings.json'),
+                'utf8',
+            ),
+        ),
+        {
+            locale: 'zh-CN',
+            dataPath: existingDataDir,
+            initialSetupCompleted: true,
+        },
+    );
+    assert.equal(
+        fs.readFileSync(
+            path.join(existingDataDir, 'managed-proxies.json'),
+            'utf8',
+        ),
+        JSON.stringify({ testOnly: 'encrypted-proxies' }),
+    );
+    assert.equal(
+        fs.readFileSync(path.join(existingDataDir, 'Local State'), 'utf8'),
+        'synthetic-dpapi-context',
+    );
+    assert.equal(
+        fs.readFileSync(
+            path.join(existingDataDir, 'chrome-environments.db'),
+            'utf8',
+        ),
+        '31-profiles-db-untouched',
+    );
+    assert.equal(
+        fs.readFileSync(
+            path.join(existingDataDir, 'environments', 'aabbccdd', 'Preferences'),
+            'utf8',
+        ),
+        'profile-untouched',
+    );
+    assert.equal(
+        fs.existsSync(path.join(legacyConfig, 'managed-proxies.json')),
+        true,
+        'legacy config backup remains intact',
+    );
+});
+
 test('unsafe targets (install dir, root, overlapping, unrelated non-empty) are rejected and concurrent changes roll back', (t) => {
     const root = fixture(t);
     const installDirectory = path.join(root, 'InstallDir');
