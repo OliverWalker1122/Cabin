@@ -496,6 +496,7 @@ export interface AppSettings {
     extensionTemplates?: ExtensionTemplate[];
     allowExtensionsOnFingerprintKernel?: boolean;
     requireHealthCheckOnLaunch?: boolean;
+    initialSetupCompleted?: boolean;
     groupStartupUrls?: Record<string, string>;
     fingerprint?: DefaultFingerprintSettings;
 }
@@ -870,6 +871,7 @@ export interface ElectronAPI {
         getSettings: () => Promise<AppSettings>;
         saveSettings: (settings: AppSettings) => Promise<boolean>;
         selectFolder: () => Promise<{ canceled: boolean; filePaths: string[] }>;
+        changeConfigDir: (directory: string) => Promise<boolean>;
         openConfigDir?: () => Promise<boolean>;
     };
     automation?: {

@@ -203,6 +203,7 @@ try {
 
             // 打开本地配置文件目录
             openConfigDir: () => ipcRenderer.invoke('settings:open-config-dir'),
+            changeConfigDir: (directory) => ipcRenderer.invoke('settings:change-config-dir', directory),
         },
 
         // 浏览器内核与 sing-box 代理核心管理API

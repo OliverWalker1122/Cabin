@@ -26,11 +26,11 @@ Managed proxies are powered by on-demand `SagerNet/sing-box` binaries supporting
 
 - **Single-Flight Geo Alignment**: When timezone is unset, Cabin reuses a single-flight HTTPS `CONNECT` exit probe before browser spawn to match the proxy's IANA timezone (covering both the main thread and Dedicated/Shared Web Workers, with country-level timezone fallback); language defaults to clean `en-US` with optional automatic region matching; geolocation spoofing is available on demand.
 - **Pre-Launch Consistency Guard**: Verifies kernel availability, bound proxy state, and timezone/language alignment against the proxy exit country before launch, offering one-click auto-alignment if mismatches are detected.
-- **Optional Mandatory Health Check**: Enable **Require health check before launch** in Settings to verify proxy exit IP, timezone/geolocation, language policy, WebRTC & DNS leak locks, and kernel status prior to every launch.
+- **Pre-Launch Safety Check**: Enabled for fresh installations while preserving existing preferences. Verifies proxy exit IP, timezone/geolocation, language policy, WebRTC & DNS leak locks, and kernel status prior to every launch.
 
 ## 4. Supply-Chain Security & SHA-256 Verification
 
-- Users install the managed proxy component or the privacy browser build on demand.
+- First launch guides users through installing the managed proxy component and privacy browser build, with an option to install later.
 - `sing-box` and `fingerprint-chromium` are downloaded on demand inside **Settings → Components** exclusively over HTTPS from allowlisted official GitHub domains, and verified against official GitHub Release SHA-256 digests before extraction. Any mismatch aborts installation and removes temporary files.
 - Downloaded components live under `<dataPath>/kernels/` alongside profile data `<dataPath>/environments/` for portable local backup and migration.
 

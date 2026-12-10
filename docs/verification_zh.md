@@ -15,6 +15,8 @@ Cabin 采用四层测试结构，分别覆盖纯业务逻辑、离线安全与�
 
 使用自定义数据目录时，在当前工程的 `.tmp/e2e-data-dir.txt` 中写入该目录的绝对路径（单行 UTF-8）。L2 从该目录的内核清单选取可执行文件，测试环境继续使用临时目录。单次运行可用 `--kernel=<可执行文件>` 覆盖选择。使用 `npm run test:e2e -- --require-kernel` 可在未发现指纹内核时立即报错。
 
+构建后可运行 `npm run test:settings` 验证首次组件引导、下载失败重试、默认安全开关，以及配置目录切换后的重启、环境保留和加密密钥恢复。该测试使用临时目录和模拟组件下载，不会下载真实组件或修改现有用户配置。
+
 ## 验收与发布要求
 
 Windows 的 L2、L3 和 L4 直接通过表中的 npm 命令在本机或 GitHub 托管 Windows VM 上运行，无需新建额外系统账户或安装本地虚拟机。Windows 启动器在拉起全新的浏览器目录前，会自动合并 Chromium 上游的两个自动填充开关（`AutofillAiWalletPrivatePasses`、`AutofillAmbientAutofill`），并仅在 `Local State` 尚未存在时排他写入 `os_password_blank = false` 与 `os_password_last_changed` 缓存字段，在保留设备重认证要求与不触碰已有浏览器数据的前提下阻断空密码 `LogonUserW` 探测。在 GitHub 托管 Windows VM（或已开启登录失败审计且具备 Security 日志读取权限的本机会话）中，监督器还会逐个记录浏览器 PID 并实时核查安全日志；一旦发现与浏览器 PID 匹配的 `4625` 或当前账户 `4740`，立即熔断剩余启动。[Chromium 缺陷记录](https://issues.chromium.org/issues/541310282) · [148 缓存逻辑](https://chromium.googlesource.com/chromium/src/+/refs/tags/148.0.7778.215/chrome/browser/password_manager/password_manager_util_win.cc)

@@ -22,6 +22,7 @@
         "test:coverage": "node scripts/run-coverage.mjs",
         "test:e2e": "node scripts/run-browser-suite.mjs e2e",
         "test:ui": "node scripts/run-browser-suite.mjs ui",
+        "test:settings": "node scripts/verify-configuration-settings.mjs",
         "audit:live": "node scripts/run-browser-suite.mjs live",
         "ci": "npm run prepare:singbox && npm run lint && npm run check && npm test && npm run build",
         "prepare:singbox": "node scripts/prepare-singbox.js",

@@ -241,6 +241,9 @@ export function sanitizeAppSettingsPayload(settings: unknown): AppSettings {
         validSettings.requireHealthCheckOnLaunch =
             settingsData.requireHealthCheckOnLaunch;
     }
+    if (typeof settingsData.initialSetupCompleted === 'boolean') {
+        validSettings.initialSetupCompleted = settingsData.initialSetupCompleted;
+    }
     if (
         settingsData.groupStartupUrls &&
         typeof settingsData.groupStartupUrls === 'object' &&

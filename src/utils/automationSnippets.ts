@@ -87,6 +87,19 @@ export interface BuildAgentPlaybookInput {
     locale?: 'zh-CN' | 'en-US';
 }
 
+export function buildAutomationSetup(input: BuildAutomationSnippetInput & { locale?: 'zh-CN' | 'en-US' }): string {
+    const heading = input.locale === 'zh-CN' ? '## 接入配置' : '## Connection Configuration';
+    const language = input.tab === 'cdpCode' ? 'javascript' : 'json';
+    return [
+        heading,
+        '```' + language,
+        buildAutomationSnippet(input),
+        '```',
+        '',
+        buildAgentPlaybook(input),
+    ].join('\n');
+}
+
 export function buildAgentPlaybook({
     port,
     tab,

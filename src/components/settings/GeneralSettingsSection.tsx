@@ -39,6 +39,7 @@ export interface GeneralSettingsSectionProps {
     theme: ThemeMode;
     onThemeChange: (next: ThemeMode) => void;
     onDataRestored?: () => void;
+    hasUnsavedChanges?: boolean;
 }
 
 const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
@@ -49,6 +50,7 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
     theme,
     onThemeChange,
     onDataRestored,
+    hasUnsavedChanges = false,
 }) => {
     const styles = useSettingsStyles();
     const { locale, isEn, setLocale: setAppLocale, t } = useI18n();
@@ -61,6 +63,30 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
     const [confirmPassword, setConfirmPassword] = useState('');
     const [backupBusy, setBackupBusy] = useState(false);
     const [backupError, setBackupError] = useState('');
+    const [nextConfigDirectory, setNextConfigDirectory] = useState('');
+    const [configBusy, setConfigBusy] = useState(false);
+    const [configError, setConfigError] = useState('');
+
+    const selectConfigDirectory = async () => {
+        try {
+            setConfigError('');
+            const result = await systemApi.selectFolder();
+            if (!result.canceled && result.filePaths[0]) setNextConfigDirectory(result.filePaths[0]);
+        } catch (err) {
+            setConfigError(cleanIpcError(err, locale));
+        }
+    };
+
+    const changeConfigDirectory = async () => {
+        setConfigBusy(true);
+        try {
+            await systemApi.changeConfigDir(nextConfigDirectory);
+        } catch (err) {
+            setConfigError(cleanIpcError(err, locale));
+            setConfigBusy(false);
+            setNextConfigDirectory('');
+        }
+    };
 
     const openBackupDialog = (mode: 'export' | 'restore') => {
         setBackupDialogMode(mode);
@@ -217,10 +243,38 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                             >
                                 {t('打开目录', 'Open Folder')}
                             </Button>
+                            <Button
+                                type="button"
+                                appearance="outline"
+                                icon={<FolderOpenRegular />}
+                                disabled={configBusy || hasUnsavedChanges}
+                                data-testid="change-config-directory"
+                                onClick={() => void selectConfigDirectory()}
+                            >
+                                {t('更改目录', 'Change Folder')}
+                            </Button>
                         </div>
+                        {hasUnsavedChanges && <span className={styles.detailHint}>{t('请先保存当前设置，再更改配置目录。', 'Save pending settings before changing the configuration directory.')}</span>}
                     </Field>
                 )}
+                {configError && <MessageBar intent="error"><MessageBarBody>{configError}</MessageBarBody></MessageBar>}
             </div>
+
+            <Dialog open={Boolean(nextConfigDirectory)} onOpenChange={(_, data) => { if (!data.open && !configBusy) setNextConfigDirectory(''); }}>
+                <DialogSurface>
+                    <DialogBody>
+                        <DialogTitle>{t('更改配置目录并重启', 'Change Configuration Folder and Restart')}</DialogTitle>
+                        <DialogContent>
+                            <p>{t('将已保存的设置和代理配置复制到以下空目录，保留原目录作为备份。浏览器数据目录不变。', 'Copy saved settings and proxy configuration to the empty folder below, keeping the original folder as a backup. Browser data stays in its current location.')}</p>
+                            <p className={styles.monoValue}>{nextConfigDirectory}</p>
+                        </DialogContent>
+                        <DialogActions>
+                            <Button disabled={configBusy} onClick={() => setNextConfigDirectory('')}>{t('取消', 'Cancel')}</Button>
+                            <Button appearance="primary" disabled={configBusy} onClick={() => void changeConfigDirectory()}>{configBusy ? t('正在重启…', 'Restarting…') : t('复制配置并重启', 'Copy and Restart')}</Button>
+                        </DialogActions>
+                    </DialogBody>
+                </DialogSurface>
+            </Dialog>
 
             <div className={styles.card}>
                 <div className={styles.cardTitleGroup}>

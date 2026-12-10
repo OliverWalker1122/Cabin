@@ -130,7 +130,7 @@ const OPTS = parseArgs(process.argv.slice(2));
 const auditLog = require('electron-log');
 auditLog.transports.file.level = false;
 auditLog.transports.console.level = false;
-const realUserData = path.join(app.getPath('appData'), 'multichrome');
+const realUserData = require('./resolve-configuration-directory.cjs')(app.getPath('appData'));
 app.setPath('userData', realUserData);
 
 function redactPublicIps(input) {

@@ -34,29 +34,26 @@ import { ProxyService } from './services/proxyService.js';
 import { AutomationServer } from './transport/automationServer.js';
 import { isSilentTrayLaunchRequested } from './domain/aiRuntimeGovernancePolicy.js';
 import { inferProfileContextFromLogMessage } from './domain/auditLogPolicy.js';
+import { createConfigurationDirectoryManager } from './drivers/configurationDirectory.js';
+import { registerConfigurationDirectoryIpc } from './ipc/configurationDirectoryIpc.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Electron uses the application name in the OS key store. Keep the original
-// identity and data directory across the Cabin rename before opening stores or locks.
+// key-store identity so existing encrypted credentials remain readable.
 app.setName('multichrome');
 const appData = app.getPath('appData');
-const originalDirectory = path.join(appData, 'multichrome');
-const capitalizedDirectory = path.join(appData, 'MultiChrome');
 const explicitDirectory = process.env.MULTICHROME_USER_DATA || app.commandLine.getSwitchValue('user-data-dir');
-const userDirectory = explicitDirectory || (
-    !fs.existsSync(originalDirectory) && fs.existsSync(capitalizedDirectory)
-        ? capitalizedDirectory
-        : originalDirectory
-);
-fs.mkdirSync(userDirectory, { recursive: true });
-app.setPath('userData', userDirectory);
-app.setPath('sessionData', userDirectory);
+const directoryManager = createConfigurationDirectoryManager({ appData, explicitDirectory });
+app.setPath('userData', directoryManager.lockDirectory);
 
 // Only one process may own the stored proxy configuration and local listeners.
 if (!app.requestSingleInstanceLock()) {
     process.exit(0);
 }
+const userDirectory = directoryManager.resolve();
+app.setPath('userData', userDirectory);
+app.setPath('sessionData', userDirectory);
 
 if (process.platform === 'win32') {
     app.setAppUserModelId(
@@ -435,6 +432,20 @@ app.whenReady().then(() => {
             windowHighlightOverlay.flash(bounds, label),
     });
 
+    registerConfigurationDirectoryIpc({
+        ipcMain,
+        directoryManager,
+        isEnglishLocale,
+        canRestart: () => !checkingQuit && environmentService.getRunningEnvironmentSummary().count === 0
+            && !kernelService.getStatus().downloading && !kernelService.getStatus().downloadingSingbox,
+        restart: (target: string) => performGracefulQuit(false, target),
+    });
+    if (directoryManager.migrationFailed) {
+        log.error('Configuration directory migration failed:', directoryManager.migrationFailureCode);
+        dialog.showErrorBox(isEnglishLocale() ? 'Configuration directory unchanged' : '配置目录未更改',
+            isEnglishLocale() ? 'Copying configuration failed. Cabin is using the original directory; the original data is intact.' : '配置复制失败，Cabin 已继续使用原目录，原数据完整保留。');
+    }
+
     // Asynchronously prune rolling audit log files older than 7 days without blocking startup
     void auditLogService.pruneExpiredAsync().catch(() => {});
 
@@ -472,6 +483,7 @@ app.on('window-all-closed', () => {
 
 async function performGracefulQuit(
     closeAllEnvironmentsFirst = false,
+    nextConfigDirectory?: string,
 ): Promise<void> {
     if (quitReady || checkingQuit) return;
     checkingQuit = true;
@@ -534,6 +546,7 @@ async function performGracefulQuit(
             }
         }
 
+        if (nextConfigDirectory) directoryManager.scheduleChange(nextConfigDirectory);
         await automationService.shutdown();
         await proxyCoordinator.shutdown();
         unsubscribeEnvStatus();
@@ -549,6 +562,7 @@ async function performGracefulQuit(
         windowHighlightOverlay.destroy();
         trayManager.destroy();
         quitReady = true;
+        if (nextConfigDirectory) app.relaunch();
         app.quit();
     } catch {
         log.error('关闭内置代理失败，请重试退出');
@@ -562,6 +576,7 @@ async function performGracefulQuit(
         );
     } finally {
         checkingQuit = false;
+        if (nextConfigDirectory && !quitReady) directoryManager.cancelChange();
         if (!quitReady) proxyCoordinator.closing = false;
     }
 }

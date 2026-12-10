@@ -44,6 +44,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({
         startupUrl: '',
         theme: 'system',
         locale: getStoredLocale(),
+        requireHealthCheckOnLaunch: true,
+        initialSetupCompleted: false,
     });
     const [loading, setLoading] = useState<boolean>(true);
     const [systemDark, setSystemDark] =

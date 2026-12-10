@@ -21,9 +21,20 @@ vm.runInNewContext(
 const {
     buildAgentPlaybook,
     buildAutomationSnippet,
+    buildAutomationSetup,
     CHROME_DEVTOOLS_MCP_PACKAGE,
     PLAYWRIGHT_MCP_PACKAGE,
 } = exports;
+
+test('complete setup combines the selected client configuration and AI instructions in one copy', () => {
+    for (const tab of ['cdpCode', 'devtoolsMcp', 'playwrightMcp']) {
+        const text = buildAutomationSetup({ port: 18922, tokenSegment: 'synthetic-test-token', tab, locale: 'zh-CN' });
+        assert.ok(text.includes('## 接入配置'));
+        assert.ok(text.includes('synthetic-test-token'));
+        assert.ok(text.includes('Cabin AI-First'));
+        assert.ok(text.includes(tab === 'cdpCode' ? '```javascript' : '```json'));
+    }
+});
 
 test('DevTools MCP outputs client-agnostic mcpServers JSON combining HTTP profile management and chrome-devtools-mcp', () => {
     const raw = buildAutomationSnippet({

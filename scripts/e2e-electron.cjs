@@ -38,10 +38,11 @@ function parseArgs(argv) {
 
 const OPTS = parseArgs(process.argv.slice(2));
 
-// Snapshot real MultiChrome userData (READ-ONLY) strictly to auto-discover an installed kernel binary if --kernel wasn't given.
+// Discover installed kernel binaries in Cabin and historical directories without changing them.
 // Note: when Electron runs a standalone script directly, app.getName() defaults to "Electron",
-// so we explicitly resolve `<appData>/multichrome` (cross-platform: AppData/Application Support/.config).
-const REAL_USER_DATA = path.join(app.getPath('appData'), 'multichrome');
+// so we explicitly resolve the app folders (AppData/Application Support/.config).
+const REAL_USER_DATA = require('./resolve-configuration-directory.cjs')(app.getPath('appData'));
+const LEGACY_USER_DATA = path.join(app.getPath('appData'), 'multichrome');
 const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'multichrome-e2e-'));
 process.env.MULTICHROME_TEST_PROFILE_ROOT = TEMP_ROOT;
 const TEMP_USER_DATA = path.join(TEMP_ROOT, 'userData');
@@ -55,6 +56,7 @@ app.setPath('userData', TEMP_USER_DATA);
 function discoverRealDataPath() {
     const candidates = [
         REAL_USER_DATA,
+        LEGACY_USER_DATA,
         path.join(app.getPath('appData'), 'MultiChrome'),
     ];
     for (const dir of candidates) {
@@ -98,7 +100,7 @@ function discoverInstalledKernelPath() {
         if (!executable) throw new Error('Check .tmp/e2e-data-dir.txt: no available kernel in the configured data directory.');
         return executable;
     }
-    const dirs = process.env.SKIP_DOTENV === 'true' ? [REAL_USER_DATA] : [discoverRealDataPath(), REAL_USER_DATA];
+    const dirs = process.env.SKIP_DOTENV === 'true' ? [REAL_USER_DATA, LEGACY_USER_DATA] : [discoverRealDataPath(), REAL_USER_DATA, LEGACY_USER_DATA];
     for (const directory of new Set(dirs)) {
         const executable = findManifestKernel(directory);
         if (executable) return executable;

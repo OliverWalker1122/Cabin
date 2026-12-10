@@ -41,6 +41,12 @@ async function openPackagedWindow(check) {
         assert.equal(await realpath(identity.userData), await realpath(userData));
         const window = await app.firstWindow({ timeout: 30_000 });
         window.setDefaultTimeout(15_000);
+        await window.waitForFunction(() => Boolean(window.electronAPI?.settings));
+        const needsSetup = await window.evaluate(() => window.electronAPI.settings.getSettings().then(settings => settings.initialSetupCompleted === false));
+        if (needsSetup) {
+            await window.getByTestId('initial-setup-skip').click();
+            await window.getByTestId('initial-setup-dialog').waitFor({ state: 'hidden' });
+        }
         await window.getByRole('button', { name: 'New Profile', exact: true }).first().waitFor();
         await check(window);
     } finally {

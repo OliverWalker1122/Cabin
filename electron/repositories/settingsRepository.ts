@@ -70,6 +70,7 @@ export interface AppSettings {
     extensionTemplates?: ExtensionTemplate[];
     allowExtensionsOnFingerprintKernel?: boolean;
     requireHealthCheckOnLaunch?: boolean;
+    initialSetupCompleted?: boolean;
     groupStartupUrls?: Record<string, string>;
     fingerprint?: DefaultFingerprintSettings;
 }
@@ -83,6 +84,7 @@ export class SettingsManager {
         directory?: string;
         proxyAddresses?: ReturnType<typeof createProxyAddressStorage>;
     } = {}) {
+        const hadSettings = fs.existsSync(path.join(options.directory || app.getPath('userData'), 'app-settings.json'));
         this.proxyAddresses = options.proxyAddresses ?? createProxyAddressStorage(safeStorage);
         this.store = new Store<AppSettings>({
             name: 'app-settings',
@@ -147,7 +149,11 @@ export class SettingsManager {
                 },
                 requireHealthCheckOnLaunch: {
                     type: 'boolean',
-                    default: false,
+                    default: true,
+                },
+                initialSetupCompleted: {
+                    type: 'boolean',
+                    default: hadSettings,
                 },
                 groupStartupUrls: {
                     type: 'object',
@@ -199,6 +205,7 @@ export class SettingsManager {
                 requireHealthCheckOnLaunch: Boolean(
                     this.store.get('requireHealthCheckOnLaunch'),
                 ),
+                initialSetupCompleted: Boolean(this.store.get('initialSetupCompleted')),
                 groupStartupUrls: normalizeGroupStartupUrls(
                     this.store.get('groupStartupUrls'),
                 ) as Record<string, string>,
@@ -217,6 +224,8 @@ export class SettingsManager {
                 },
                 startupUrl: '',
                 theme: 'system',
+                requireHealthCheckOnLaunch: true,
+                initialSetupCompleted: false,
                 fingerprint: normalizeDefaultFingerprintSettings(
                     undefined,
                 ) as DefaultFingerprintSettings,
@@ -255,7 +264,7 @@ export class SettingsManager {
             const palette = normalizeThemePalette(settings.palette);
             if (palette) next.palette = palette;
             if (settings.locale === 'zh-CN' || settings.locale === 'en-US') next.locale = settings.locale;
-            for (const key of ['memorySaverMode', 'allowExtensionsOnFingerprintKernel', 'requireHealthCheckOnLaunch'] as const) {
+            for (const key of ['memorySaverMode', 'allowExtensionsOnFingerprintKernel', 'requireHealthCheckOnLaunch', 'initialSetupCompleted'] as const) {
                 if (typeof settings[key] === 'boolean') next[key] = settings[key];
             }
             if (settings.bookmarkTemplates !== undefined) next.bookmarkTemplates = normalizeBookmarkTemplates(settings.bookmarkTemplates);

@@ -1085,6 +1085,16 @@ async function main() {
         const initialLocale = await cdp.eval(
             `window.electronAPI.settings.getSettings().then(s => s.locale)`,
         );
+        const initialSetup = desktopPage.getByTestId('initial-setup-dialog');
+        await initialSetup.waitFor();
+        const onboardingReady = await initialSetup.getByRole('button', { name: 'Install Recommended Components' }).isVisible();
+        const initialSafetyEnabled = await cdp.eval(`window.electronAPI.settings.getSettings().then(s => s.requireHealthCheckOnLaunch === true)`);
+        await desktopPage.getByTestId('initial-setup-skip').click();
+        await initialSetup.waitFor({ state: 'hidden' });
+        const onboardingSaved = await cdp.eval(`window.electronAPI.settings.getSettings().then(s => s.initialSetupCompleted === true)`);
+        // Later scenarios explicitly exercise both modes; keep the existing direct-launch fixtures.
+        await cdp.eval(`window.electronAPI.settings.getSettings().then(s => window.electronAPI.settings.saveSettings({ ...s, requireHealthCheckOnLaunch: false }))`);
+        await desktopPage.reload();
         // Switch to optional Simplified Chinese via TitleBar toggle and verify live persistence
         await desktopPage.getByRole('button', { name: /Switch language to Chinese/ }).click();
         const switchedToZh = await waitUntil(
@@ -1100,9 +1110,10 @@ async function main() {
         );
         record(
             'E2E-00',
-            '主窗口启动渲染（默认英文 en-US）& 一键切换可选简体中文（zh-CN）',
+            '首次组件引导、安全检查默认开启、默认英文与中文切换',
             Boolean(
                 mountedDefaultEn &&
+                    onboardingReady && initialSafetyEnabled && onboardingSaved &&
                     initialLocale === 'en-US' &&
                     switchedToZh &&
                     savedZhLocale === 'zh-CN',
@@ -2028,12 +2039,13 @@ async function main() {
                         const tabs = document.querySelectorAll('[data-testid="automation-snippets-card"] [role="tab"]');
                         const addonRow = document.querySelector('[data-testid="automation-page-addon-row"]');
                         const traySwitch = document.querySelector('[data-testid="automation-login-tray-switch"]');
-                        const playbookBtn = document.querySelector('[data-testid="automation-copy-playbook"]');
+                        const copyButtons = document.querySelectorAll('[data-testid="automation-snippets-card"] button[data-testid^="automation-copy-"]');
                         return (
                             tabs.length === 3 &&
                             addonRow === null &&
                             Boolean(traySwitch) &&
-                            Boolean(playbookBtn) &&
+                            copyButtons.length === 1 &&
+                            code.includes('Cabin AI-First') &&
                             tokDisp === '••••••••••••' &&
                             !code.includes('mc_live_') &&
                             code.includes('chromium.connectOverCDP') &&
@@ -2049,7 +2061,8 @@ async function main() {
                 () =>
                     cdp.eval(`(() => {
                         const code = document.querySelector('[data-testid="automation-snippet-code"]')?.textContent || '';
-                        const parsed = JSON.parse(code);
+                        const fence = String.fromCharCode(96).repeat(3);
+                        const parsed = JSON.parse(code.split(fence + 'json')[1].split(fence)[0]);
                         const dtArgs = parsed.mcpServers?.['chrome-devtools']?.args || [];
                         return (
                             !code.includes('mc_live_') &&
@@ -2068,7 +2081,8 @@ async function main() {
                 () =>
                     cdp.eval(`(() => {
                         const code = document.querySelector('[data-testid="automation-snippet-code"]')?.textContent || '';
-                        const parsed = JSON.parse(code);
+                        const fence = String.fromCharCode(96).repeat(3);
+                        const parsed = JSON.parse(code.split(fence + 'json')[1].split(fence)[0]);
                         const pwArgs = parsed.mcpServers?.playwright?.args || [];
                         return (
                             !code.includes('mc_live_') &&

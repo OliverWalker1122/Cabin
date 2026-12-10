@@ -41,6 +41,12 @@ export const systemApi = {
         return fn();
     },
 
+    changeConfigDir: async (directory: string): Promise<boolean> => {
+        const api = getElectronApi()?.settings;
+        if (!api) throw new Error('Settings API unavailable');
+        return api.changeConfigDir(directory);
+    },
+
     getAppInfo: async (): Promise<AppInfo | null> => {
         const api = getElectronApi()?.app;
         if (!api?.getInfo) return null;

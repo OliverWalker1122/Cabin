@@ -1,6 +1,5 @@
 import {
-    buildAgentPlaybook,
-    buildAutomationSnippet,
+    buildAutomationSetup,
     type SnippetTab,
 } from '../../utils/automationSnippets';
 import { moveTabFocus } from '../../utils/tabKeyboard';
@@ -622,21 +621,22 @@ const AutomationSettingsPanel: React.FC = () => {
         }
     };
 
-    const handleCopySnippet = async (template = false) => {
+    const handleCopySnippet = async () => {
         let copying = false;
         try {
             const authActive = status.authRequired !== false;
-            const liveTok = authActive ? (template ? '<ACCESS_TOKEN>' : await ensureTokenLoaded()) : '';
+            const liveTok = authActive ? await ensureTokenLoaded() : '';
             if (authActive && !liveTok) throw new Error('Token unavailable');
-            const liveSnippet = buildAutomationSnippet({
+            const liveSnippet = buildAutomationSetup({
                 port: status.port || DEFAULT_PORT,
                 tokenSegment: liveTok,
                 tab: snippetTab,
+                locale,
             });
             copying = true;
             await navigator.clipboard.writeText(liveSnippet);
             setManualTemplate(false);
-            setCopiedKey(template ? `template:${snippetTab}` : snippetTab);
+            setCopiedKey(snippetTab);
             if (copyTimerRef.current !== null) {
                 window.clearTimeout(copyTimerRef.current);
             }
@@ -647,9 +647,9 @@ const AutomationSettingsPanel: React.FC = () => {
             }, 1800);
             showNotification(
                 'success',
-                snippetTab === 'cdpCode'
-                    ? t('接入代码已复制', 'Snippet copied to clipboard')
-                    : t('接入配置已复制', 'Configuration copied to clipboard'),
+                authActive
+                    ? t('完整接入已复制，包含访问密钥和 AI 使用规则', 'Complete setup copied, including the access token and AI instructions')
+                    : t('完整接入已复制，包含配置和 AI 使用规则', 'Complete setup copied, including configuration and AI instructions'),
             );
         } catch {
             if (copying) setManualTemplate(true);
@@ -659,38 +659,6 @@ const AutomationSettingsPanel: React.FC = () => {
                     copying ? '剪贴板不可用，请手动选取下方模板，粘贴后按需填入密钥' : '未能读取访问密钥，请检查系统密钥库',
                     copying ? 'Clipboard unavailable. Select the template below and fill in your token if needed.' : 'Could not read the access token. Check OS secure storage.',
                 ),
-            );
-        }
-    };
-
-    const handleCopyPlaybook = async () => {
-        try {
-            const playbook = buildAgentPlaybook({
-                port: status.port || DEFAULT_PORT,
-                tab: snippetTab,
-                locale,
-            });
-            await navigator.clipboard.writeText(playbook);
-            setCopiedKey(`playbook:${snippetTab}`);
-            if (copyTimerRef.current !== null) {
-                window.clearTimeout(copyTimerRef.current);
-            }
-            copyTimerRef.current = window.setTimeout(() => {
-                if (mountedRef.current) {
-                    setCopiedKey(null);
-                }
-            }, 1800);
-            showNotification(
-                'success',
-                t(
-                    'AI 编排规则已复制（不含密钥，可直接粘贴至 AGENTS.md 或系统提示词）',
-                    'AI Playbook copied (token-free, ready for AGENTS.md or system prompt)',
-                ),
-            );
-        } catch {
-            showNotification(
-                'error',
-                t('复制 AI 编排规则失败', 'Failed to copy AI Playbook'),
             );
         }
     };
@@ -706,12 +674,13 @@ const AutomationSettingsPanel: React.FC = () => {
 
     const snippetCode = useMemo(
         () =>
-            buildAutomationSnippet({
+            buildAutomationSetup({
                 port: status.port || DEFAULT_PORT,
                 tokenSegment: visibleTokenSegment,
                 tab: snippetTab,
+                locale,
             }),
-        [snippetTab, status.port, visibleTokenSegment],
+        [snippetTab, status.port, visibleTokenSegment, locale],
     );
 
     const isEnabled = Boolean(
@@ -1268,28 +1237,6 @@ const AutomationSettingsPanel: React.FC = () => {
                                     type="button"
                                     size="small"
                                     appearance="subtle"
-                                    data-testid="automation-copy-playbook"
-                                    onClick={() => void handleCopyPlaybook()}
-                                >
-                                    {copiedKey === `playbook:${snippetTab}`
-                                        ? t('已复制规则', 'Playbook copied')
-                                        : t('复制 AI 规则', 'Copy AI Playbook')}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="small"
-                                    appearance="subtle"
-                                    data-testid="automation-copy-template"
-                                    onClick={() => void handleCopySnippet(true)}
-                                >
-                                    {copiedKey === `template:${snippetTab}`
-                                        ? t('已复制', 'Copied')
-                                        : t('复制模板', 'Copy template')}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="small"
-                                    appearance="subtle"
                                     data-testid="automation-copy-snippet"
                                     icon={
                                         copiedKey === snippetTab ? (
@@ -1302,9 +1249,7 @@ const AutomationSettingsPanel: React.FC = () => {
                                 >
                                     {copiedKey === snippetTab
                                         ? t('已复制', 'Copied')
-                                        : authRequired
-                                          ? t('复制含密钥配置', 'Copy with token')
-                                          : t('复制配置', 'Copy configuration')}
+                                        : t('复制完整接入', 'Copy Complete Setup')}
                                 </Button>
                             </div>
                         </div>

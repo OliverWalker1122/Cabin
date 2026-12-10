@@ -32,12 +32,14 @@ npm ci
 npm run dev
 ```
 
-Use an installed Google Chrome or add the optional `fingerprint-chromium` build in **Settings → Components**. Both use Chromium’s Blink rendering engine. The same settings page lets you install `sing-box` for managed proxies. The desktop defaults to Monochrome. The optional Cabin palette takes its navy, cyan and orange from the capsule icon. Both palettes support light and dark appearance.
+The first launch guides you through installing `sing-box` and `fingerprint-chromium`, with official GitHub links to verify their sources. You can also install later. Use **Settings → Components** to manage components or specify the executable path of an installed Google Chrome. Both browsers use Chromium’s Blink rendering engine. The desktop defaults to Monochrome. The optional Cabin palette takes its navy, cyan and orange from the capsule icon. Both palettes support light and dark appearance.
+
+Fresh installations use a `Cabin` configuration and data directory (`%APPDATA%\Cabin` on Windows). Upgrades continue reading existing `multichrome` settings. Choose an empty writable folder under **Settings → General → Configuration Directory → Change Folder** to copy configuration and restart. The original configuration is retained and browser data stays in place. Uninstalling the application or changing its installation location does not clear this user data.
 
 ## Open your first profile
 
 1. If the account needs a proxy, add it under **Proxies** and check its exit IP. For a direct connection, go straight to the next step.
-2. Choose **New Profile**, give it a recognizable name and select its connection. Check the time zone and language before starting. The time zone can follow the proxy exit. The language defaults to `en-US` and can be changed separately.
+2. Choose **New Profile**, give it a recognizable name and select its connection. Check the time zone and language before starting. The time zone can follow the proxy exit. The language defaults to `en-US` and can be changed separately. Pre-launch safety checks are enabled for fresh installations; existing preferences are preserved.
 3. Launch the profile and sign in. The next time you open it, Cabin uses the same local profile. If a site asks for human verification during an automated task, take over in its browser window.
 
 ## Bring an existing account or script
@@ -45,6 +47,8 @@ Use an installed Google Chrome or add the optional `fingerprint-chromium` build 
 For an account from another browser, create a profile and import the cookies you choose. A Cabin `.mcbackup` restores Cabin settings and profile metadata. Importing an entire browser profile directory, including its stored site data, is on the [roadmap](ROADMAP.md).
 
 To reuse a Playwright or CDP script, enable local automation, start the profile and pass its protected CDP endpoint to `chromium.connectOverCDP()` or another CDP client. A script that currently launches its own browser needs to attach at that step. A compatible AI client can use Cabin’s MCP tools to select, start and stop profiles. Its page client handles interactions and determines which page data reaches the model. [Architecture and automation](docs/architecture.md)
+
+Under **Settings → Automation & MCP → Quick Setup**, **Copy Complete Setup** copies the selected connection configuration, access token and AI instructions together. The copied content contains a local access token and should only be given to a trusted client.
 
 ## Use Cabin on a server
 

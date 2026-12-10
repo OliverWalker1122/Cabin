@@ -31,6 +31,7 @@ import ApplicationLogsPanel from './components/layout/ApplicationLogsPanel';
 import ProxiesPage from './components/proxies/ProxiesPage';
 import TrashPage from './components/environments/TrashPage';
 import SettingsPage, { SettingsTab } from './components/settings/SettingsPage';
+import InitialSetupDialog from './components/settings/InitialSetupDialog';
 import DeleteGroupDialog from './components/environments/DeleteGroupDialog';
 import RenameGroupDialog from './components/environments/RenameGroupDialog';
 import LaunchGuardDialog from './components/environments/LaunchGuardDialog';
@@ -481,6 +482,21 @@ const AppShell: React.FC = () => {
 
     return (
         <div className={styles.shell}>
+            {!settingsLoading && lifecycle.kernelStatus && settings.initialSetupCompleted === false && (
+                <InitialSetupDialog
+                    status={lifecycle.kernelStatus}
+                    singboxReady={Boolean(lifecycle.coreInfo?.available)}
+                    onStatusChange={(nextStatus) => {
+                        lifecycle.setKernelStatus(nextStatus);
+                        lifecycle.triggerProxyRefresh();
+                    }}
+                    onComplete={async () => {
+                        if (!await settingsActions.saveSettings({ ...settings, initialSetupCompleted: true })) {
+                            throw new Error(t('无法保存首次设置，请重试。', 'Could not save initial setup. Please retry.'));
+                        }
+                    }}
+                />
+            )}
             <TitleBar
                 themeMode={themeMode}
                 isDark={isDark}

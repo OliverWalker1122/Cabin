@@ -380,6 +380,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
                     {activeTab === 'general' && (
                         <GeneralSettingsSection
+                            hasUnsavedChanges={isDirty || saving}
                             dataPath={dataPath}
                             onDataPathChange={(next) => {
                                 setDataPath(next);
