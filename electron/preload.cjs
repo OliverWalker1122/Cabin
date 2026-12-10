@@ -207,6 +207,9 @@ try {
 
         // 浏览器内核与 sing-box 代理核心管理API
         kernels: {
+            setSystemChromePath: (executablePath) =>
+                ipcRenderer.invoke('kernels:set-system-chrome-path', executablePath),
+            selectSystemChrome: () => ipcRenderer.invoke('kernels:select-system-chrome'),
             getStatus: () => ipcRenderer.invoke('kernels:status'),
             refreshReleases: (options) =>
                 ipcRenderer.invoke('kernels:refresh-releases', options),

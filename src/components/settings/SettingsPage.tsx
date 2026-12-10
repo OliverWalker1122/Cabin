@@ -460,7 +460,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                     {activeTab === 'about' && (
                         <AboutSettingsPanel
                             appVersion={appVersion}
-                            hostPlatform={hostPlatform}
                         />
                     )}
                 </div>

@@ -823,6 +823,8 @@ export interface ElectronAPI {
         ) => Promise<{ profileId: string; cleared: boolean }>;
     };
     kernels?: {
+        setSystemChromePath: (executablePath: string) => Promise<KernelStatus>;
+        selectSystemChrome: () => Promise<{ canceled: boolean; filePaths: string[] }>;
         getStatus: () => Promise<KernelStatus>;
         refreshReleases: (options?: {
             proxyId?: string;

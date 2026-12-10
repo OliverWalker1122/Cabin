@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
     Badge,
     Button,
+    Field,
+    Input,
     Menu,
     MenuItem,
     MenuList,
@@ -42,6 +44,7 @@ import { translateBackendMessage, useI18n } from '../../i18n';
 import { kernelApi } from '../../services';
 import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import InfoTip from '../common/InfoTip';
+import ComponentReleaseLink from './ComponentReleaseLink';
 import {
     cleanIpcError,
     formatBytes,
@@ -89,7 +92,9 @@ const CopyableMonoValue: React.FC<CopyableMonoValueProps> = ({
     rowClassName,
     monoClassName,
 }) => {
-    const textEl = <span className={monoClassName}>{displayValue || value}</span>;
+    const textEl = (
+        <span className={monoClassName}>{displayValue || value}</span>
+    );
     return (
         <div className={rowClassName}>
             {showFullTooltip ? (
@@ -163,8 +168,9 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
     const [downloadProxyChoice, setDownloadProxyChoice] =
         useState('__direct__');
     const [downloadingFp, setDownloadingFp] = useState(false);
-    const [fpProgress, setFpProgress] =
-        useState<KernelDownloadProgress | null>(null);
+    const [fpProgress, setFpProgress] = useState<KernelDownloadProgress | null>(
+        null,
+    );
     const [kernelBusy, setKernelBusy] = useState(false);
     const [refreshingFp, setRefreshingFp] = useState(false);
     const [kernelError, setKernelError] = useState('');
@@ -179,6 +185,20 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
     const [singboxError, setSingboxError] = useState('');
 
     const [redetectingChrome, setRedetectingChrome] = useState(false);
+    const [chromePath, setChromePath] = useState(
+        kernelStatus?.systemChromePath || '',
+    );
+    const [chromeBusy, setChromeBusy] = useState(false);
+    const [chromeError, setChromeError] = useState('');
+
+    useEffect(() => {
+        setChromePath(kernelStatus?.systemChromePath || '');
+    }, [kernelStatus?.systemChromePath]);
+
+    useEffect(() => {
+        if (kernelStatus?.systemChromeAvailable === false)
+            setChromeExpanded(true);
+    }, [kernelStatus?.systemChromeAvailable]);
 
     useEffect(() => {
         const releases = kernelStatus?.availableReleases || [];
@@ -363,16 +383,21 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
     };
 
     const handleRedetectChrome = async () => {
-        if (!kernelApi.isAvailable() || redetectingChrome) return;
+        if (!kernelApi.isAvailable() || redetectingChrome || chromeBusy) return;
         try {
             setRedetectingChrome(true);
-            const next = await kernelApi.getStatus();
+            setChromeError('');
+            const next = await kernelApi.setSystemChromePath('');
             if (next) {
                 onKernelStatusChange(next);
+                setChromePath(next.systemChromePath);
                 showNotification(
                     next.systemChromeAvailable ? 'success' : 'info',
                     next.systemChromeAvailable
-                        ? t('已检测到本机标准 Chrome', 'Standard Chrome detected')
+                        ? t(
+                              '已检测到本机标准 Chrome',
+                              'Standard Chrome detected',
+                          )
                         : t(
                               '仍未检测到本机 Google Chrome',
                               'Google Chrome not detected on this system',
@@ -380,9 +405,46 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                 );
             }
         } catch (err) {
-            showNotification('error', cleanIpcError(err, locale));
+            setChromeError(cleanIpcError(err, locale));
         } finally {
             setRedetectingChrome(false);
+        }
+    };
+
+    const handleSelectChrome = async () => {
+        if (chromeBusy || redetectingChrome) return;
+        try {
+            setChromeBusy(true);
+            setChromeError('');
+            const result = await kernelApi.selectSystemChrome();
+            if (!result.canceled && result.filePaths[0])
+                setChromePath(result.filePaths[0]);
+        } catch (err) {
+            setChromeError(cleanIpcError(err, locale));
+        } finally {
+            setChromeBusy(false);
+        }
+    };
+
+    const handleSaveChrome = async () => {
+        if (chromeBusy || redetectingChrome || !chromePath.trim()) return;
+        try {
+            setChromeBusy(true);
+            setChromeError('');
+            const next = await kernelApi.setSystemChromePath(chromePath);
+            onKernelStatusChange(next);
+            setChromePath(next.systemChromePath);
+            showNotification(
+                'success',
+                t(
+                    'Chrome 路径已保存，下次启动环境时生效',
+                    'Chrome path saved. Applies to the next profile launch.',
+                ),
+            );
+        } catch (err) {
+            setChromeError(cleanIpcError(err, locale));
+        } finally {
+            setChromeBusy(false);
         }
     };
 
@@ -471,7 +533,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
             setSingboxError('');
             const next = await kernelApi.removeSingbox(id);
             onKernelStatusChange(next);
-            showNotification('success', t('已移除代理引擎', 'Removed proxy engine'));
+            showNotification(
+                'success',
+                t('已移除代理引擎', 'Removed proxy engine'),
+            );
         } catch (err) {
             setSingboxError(cleanIpcError(err, locale));
         } finally {
@@ -657,15 +722,21 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     <MenuItem
                                         icon={<OpenRegular />}
                                         onClick={() =>
-                                            void handleOpenComponentDir('sing-box')
+                                            void handleOpenComponentDir(
+                                                'sing-box',
+                                            )
                                         }
                                     >
                                         {t('打开所在位置', 'Open Location')}
                                     </MenuItem>
                                     <MenuItem
                                         icon={<FolderOpenRegular />}
-                                        disabled={downloadingSingbox || singboxBusy}
-                                        onClick={() => void handleImportSingbox()}
+                                        disabled={
+                                            downloadingSingbox || singboxBusy
+                                        }
+                                        onClick={() =>
+                                            void handleImportSingbox()
+                                        }
                                     >
                                         {importFileLabel}
                                     </MenuItem>
@@ -673,7 +744,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                         <MenuItem
                                             icon={<DeleteRegular />}
                                             disabled={
-                                                downloadingSingbox || singboxBusy
+                                                downloadingSingbox ||
+                                                singboxBusy
                                             }
                                             onClick={() =>
                                                 void handleRemoveSingbox(
@@ -712,6 +784,19 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                     </MessageBar>
                 )}
 
+                <div className={styles.detailHint}>
+                    <ComponentReleaseLink
+                        component="sing-box"
+                        version={
+                            singboxNeedsAction
+                                ? singboxSummary?.recommendedVersion ||
+                                  selectedSingboxVersion
+                                : activeSingboxCore?.version
+                        }
+                        testId="component-source-singbox"
+                    />
+                </div>
+
                 {singboxExpanded && (
                     <div
                         className={styles.subPanel}
@@ -734,7 +819,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                     appearance="tint"
                                                     color="subtle"
                                                 >
-                                                    {t('推荐版本', 'Recommended')}
+                                                    {t(
+                                                        '推荐版本',
+                                                        'Recommended',
+                                                    )}
                                                 </Badge>
                                             )}
                                     </div>
@@ -744,15 +832,23 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     </span>
                                     <span className={styles.infoVal}>
                                         {activeSingboxCore?.source ===
-                                        'github-release'
-                                            ? t(
-                                                  'GitHub 官方发行版',
-                                                  'Official GitHub Release',
-                                              )
-                                            : activeSingboxCore?.source ===
-                                                'local-import'
-                                              ? t('本地导入', 'Local Import')
-                                              : t('内置核心', 'Bundled Core')}
+                                        'github-release' ? (
+                                            <ComponentReleaseLink
+                                                component="sing-box"
+                                                version={
+                                                    activeSingboxCore.version
+                                                }
+                                                label={t(
+                                                    'GitHub 官方发行版',
+                                                    'Official GitHub Release',
+                                                )}
+                                            />
+                                        ) : activeSingboxCore?.source ===
+                                          'local-import' ? (
+                                            t('本地导入', 'Local Import')
+                                        ) : (
+                                            t('内置核心', 'Bundled Core')
+                                        )}
                                     </span>
 
                                     <span className={styles.infoKey}>
@@ -801,7 +897,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                 onCopy={() =>
                                                     void handleCopyText(
                                                         activeSingboxCore.executableSha256,
-                                                        t('文件摘要', 'SHA-256'),
+                                                        t(
+                                                            '文件摘要',
+                                                            'SHA-256',
+                                                        ),
                                                     )
                                                 }
                                                 rowClassName={
@@ -873,13 +972,17 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                             </span>
                                             <span className={styles.infoVal}>
                                                 sing-box v
-                                                {recommendedSingboxRelease.version}
+                                                {
+                                                    recommendedSingboxRelease.version
+                                                }
                                             </span>
 
                                             {recommendedSingboxRelease.sizeBytes ? (
                                                 <>
                                                     <span
-                                                        className={styles.infoKey}
+                                                        className={
+                                                            styles.infoKey
+                                                        }
                                                     >
                                                         {t(
                                                             '预计大小',
@@ -887,7 +990,9 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                         )}
                                                     </span>
                                                     <span
-                                                        className={styles.infoVal}
+                                                        className={
+                                                            styles.infoVal
+                                                        }
                                                     >
                                                         {formatBytes(
                                                             recommendedSingboxRelease.sizeBytes,
@@ -899,7 +1004,9 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                             {recommendedSingboxRelease.sha256 && (
                                                 <>
                                                     <span
-                                                        className={styles.infoKey}
+                                                        className={
+                                                            styles.infoKey
+                                                        }
                                                     >
                                                         {t(
                                                             '官方摘要',
@@ -1067,7 +1174,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                             <Select
                                 style={{ flex: 1, minWidth: '160px' }}
                                 disabled={downloadingSingbox}
-                                aria-label={t('sing-box 下载连接方式', 'sing-box download connection')}
+                                aria-label={t(
+                                    'sing-box 下载连接方式',
+                                    'sing-box download connection',
+                                )}
                                 value={singboxProxyChoice}
                                 onChange={(_, data) =>
                                     setSingboxProxyChoice(data.value)
@@ -1129,7 +1239,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     </Button>
                                 </div>
                                 <ProgressBar
-                                    aria-label={t('sing-box 下载进度', 'sing-box download progress')}
+                                    aria-label={t(
+                                        'sing-box 下载进度',
+                                        'sing-box download progress',
+                                    )}
                                     value={
                                         singboxProgress.stage ===
                                             'downloading' &&
@@ -1203,7 +1316,9 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     <MenuItem
                                         icon={<OpenRegular />}
                                         onClick={() =>
-                                            void handleOpenComponentDir('kernels')
+                                            void handleOpenComponentDir(
+                                                'kernels',
+                                            )
                                         }
                                     >
                                         {t('打开组件目录', 'Open Folder')}
@@ -1229,14 +1344,19 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     {activeFpKernel && (
                                         <MenuItem
                                             icon={<DeleteRegular />}
-                                            disabled={downloadingFp || kernelBusy}
+                                            disabled={
+                                                downloadingFp || kernelBusy
+                                            }
                                             onClick={() =>
                                                 void handleRemoveKernel(
                                                     activeFpKernel.id,
                                                 )
                                             }
                                         >
-                                            {t('移除当前浏览器', 'Remove Browser')}
+                                            {t(
+                                                '移除当前浏览器',
+                                                'Remove Browser',
+                                            )}
                                         </MenuItem>
                                     )}
                                 </MenuList>
@@ -1267,6 +1387,19 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                     </MessageBar>
                 )}
 
+                <div className={styles.detailHint}>
+                    <ComponentReleaseLink
+                        component="fingerprint-chromium"
+                        version={
+                            fpNeedsAction
+                                ? fpSummary?.recommendedVersion ||
+                                  selectedRelease
+                                : activeFpKernel?.version
+                        }
+                        testId="component-source-fingerprint"
+                    />
+                </div>
+
                 {fpExpanded && (
                     <div
                         className={styles.subPanel}
@@ -1280,8 +1413,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     </span>
                                     <div className={styles.detailValueRow}>
                                         <span className={styles.infoVal}>
-                                            Chrome {activeFpKernel.chromeMajor} (
-                                            {activeFpKernel.version})
+                                            Chrome {activeFpKernel.chromeMajor}{' '}
+                                            ({activeFpKernel.version})
                                         </span>
                                         {!fpSummary?.hasUpdate &&
                                             fpSummary?.recommendedVersion && (
@@ -1290,7 +1423,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                     appearance="tint"
                                                     color="subtle"
                                                 >
-                                                    {t('推荐版本', 'Recommended')}
+                                                    {t(
+                                                        '推荐版本',
+                                                        'Recommended',
+                                                    )}
                                                 </Badge>
                                             )}
                                     </div>
@@ -1300,12 +1436,18 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     </span>
                                     <span className={styles.infoVal}>
                                         {activeFpKernel.source ===
-                                        'github-release'
-                                            ? t(
-                                                  'GitHub 官方发行版',
-                                                  'Official GitHub Release',
-                                              )
-                                            : t('本地导入', 'Local Import')}
+                                        'github-release' ? (
+                                            <ComponentReleaseLink
+                                                component="fingerprint-chromium"
+                                                version={activeFpKernel.version}
+                                                label={t(
+                                                    'GitHub 官方发行版',
+                                                    'Official GitHub Release',
+                                                )}
+                                            />
+                                        ) : (
+                                            t('本地导入', 'Local Import')
+                                        )}
                                     </span>
 
                                     <span className={styles.infoKey}>
@@ -1373,7 +1515,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                 onCopy={() =>
                                                     void handleCopyText(
                                                         activeFpKernel.executableSha256,
-                                                        t('文件摘要', 'SHA-256'),
+                                                        t(
+                                                            '文件摘要',
+                                                            'SHA-256',
+                                                        ),
                                                     )
                                                 }
                                                 rowClassName={
@@ -1437,14 +1582,20 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                             </span>
                                             <span className={styles.infoVal}>
                                                 Chrome{' '}
-                                                {recommendedFpRelease.chromeMajor}{' '}
+                                                {
+                                                    recommendedFpRelease.chromeMajor
+                                                }{' '}
                                                 ({recommendedFpRelease.version})
                                             </span>
 
                                             <span className={styles.infoKey}>
                                                 {t('安全审计', 'Auditability')}
                                             </span>
-                                            <div className={styles.detailValueRow}>
+                                            <div
+                                                className={
+                                                    styles.detailValueRow
+                                                }
+                                            >
                                                 <Badge
                                                     size="small"
                                                     appearance="tint"
@@ -1469,7 +1620,9 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                             {recommendedFpRelease.sizeBytes ? (
                                                 <>
                                                     <span
-                                                        className={styles.infoKey}
+                                                        className={
+                                                            styles.infoKey
+                                                        }
                                                     >
                                                         {t(
                                                             '安装包大小',
@@ -1477,7 +1630,9 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                         )}
                                                     </span>
                                                     <span
-                                                        className={styles.infoVal}
+                                                        className={
+                                                            styles.infoVal
+                                                        }
                                                     >
                                                         {formatBytes(
                                                             recommendedFpRelease.sizeBytes,
@@ -1489,7 +1644,9 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                             {recommendedFpRelease.sha256 && (
                                                 <>
                                                     <span
-                                                        className={styles.infoKey}
+                                                        className={
+                                                            styles.infoKey
+                                                        }
                                                     >
                                                         {t(
                                                             '官方摘要',
@@ -1608,7 +1765,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                             const isActive =
                                 kernel.id === kernelStatus?.activeKernelId;
                             return (
-                                <div key={kernel.id} className={styles.listItem}>
+                                <div
+                                    key={kernel.id}
+                                    className={styles.listItem}
+                                >
                                     <span className={styles.listItemTitle}>
                                         Chrome {kernel.chromeMajor} (
                                         {kernel.version})
@@ -1665,7 +1825,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                             <Select
                                 style={{ flex: 1, minWidth: '160px' }}
                                 disabled={downloadingFp}
-                                aria-label={t('浏览器内核下载连接方式', 'Browser engine download connection')}
+                                aria-label={t(
+                                    '浏览器内核下载连接方式',
+                                    'Browser engine download connection',
+                                )}
                                 value={downloadProxyChoice}
                                 onChange={(_, data) =>
                                     setDownloadProxyChoice(data.value)
@@ -1734,7 +1897,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     </Button>
                                 </div>
                                 <ProgressBar
-                                    aria-label={t('浏览器内核下载进度', 'Browser engine download progress')}
+                                    aria-label={t(
+                                        '浏览器内核下载进度',
+                                        'Browser engine download progress',
+                                    )}
                                     value={
                                         fpProgress.stage === 'downloading' &&
                                         fpProgress.totalBytes
@@ -1819,8 +1985,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                           'System Google Chrome detected',
                                       )
                                     : t(
-                                          '未在本机默认路径检测到 Google Chrome',
-                                          'Google Chrome not detected in default system paths',
+                                          '未找到 Google Chrome，请在下方指定可执行文件',
+                                          'Google Chrome not found. Specify its executable below.',
                                       )}
                             </span>
 
@@ -1869,19 +2035,71 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                             )}
                         </div>
 
+                        <Field
+                            label={t('Chrome 可执行文件', 'Chrome executable')}
+                            hint={t(
+                                '支持非默认安装位置。保存后在下次启动环境时生效。',
+                                'Supports custom install locations. Saved changes apply to the next profile launch.',
+                            )}
+                        >
+                            <Input
+                                value={chromePath}
+                                disabled={chromeBusy || redetectingChrome}
+                                data-testid="system-chrome-path"
+                                placeholder={t(
+                                    '输入 Chrome 可执行文件的完整路径',
+                                    'Enter the full Chrome executable path',
+                                )}
+                                onChange={(_, data) => {
+                                    setChromePath(data.value);
+                                    setChromeError('');
+                                }}
+                            />
+                        </Field>
+
+                        {chromeError && (
+                            <MessageBar intent="error" layout="multiline">
+                                <MessageBarBody>{chromeError}</MessageBarBody>
+                            </MessageBar>
+                        )}
+
                         <div className={styles.detailFooter}>
                             <div className={styles.detailActions}>
                                 <Button
                                     type="button"
+                                    appearance="primary"
+                                    disabled={
+                                        chromeBusy ||
+                                        redetectingChrome ||
+                                        !chromePath.trim() ||
+                                        chromePath ===
+                                            kernelStatus?.systemChromePath
+                                    }
+                                    data-testid="system-chrome-save"
+                                    onClick={() => void handleSaveChrome()}
+                                >
+                                    {t('保存路径', 'Save Path')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    appearance="outline"
+                                    icon={<FolderOpenRegular />}
+                                    disabled={chromeBusy || redetectingChrome}
+                                    onClick={() => void handleSelectChrome()}
+                                >
+                                    {t('选择文件', 'Choose File')}
+                                </Button>
+                                <Button
+                                    type="button"
                                     size="small"
                                     appearance="subtle"
-                                    disabled={redetectingChrome}
+                                    disabled={redetectingChrome || chromeBusy}
                                     icon={<ArrowSyncRegular />}
                                     onClick={() => void handleRedetectChrome()}
                                 >
                                     {redetectingChrome
                                         ? t('检测中…', 'Detecting…')
-                                        : t('重新检测', 'Re-detect')}
+                                        : t('自动检测', 'Auto-detect')}
                                 </Button>
                                 {kernelStatus?.systemChromeAvailable && (
                                     <Button

@@ -8,6 +8,23 @@ import type {
 import { getElectronApi, subscribeIpcEvent } from './ipcGateway';
 
 export const kernelApi = {
+    setSystemChromePath: async (
+        executablePath: string,
+    ): Promise<KernelStatus> => {
+        const api = getElectronApi()?.kernels;
+        if (!api) throw new Error('Kernel API unavailable');
+        return api.setSystemChromePath(executablePath);
+    },
+
+    selectSystemChrome: async (): Promise<{
+        canceled: boolean;
+        filePaths: string[];
+    }> => {
+        const api = getElectronApi()?.kernels;
+        if (!api) throw new Error('Kernel API unavailable');
+        return api.selectSystemChrome();
+    },
+
     isAvailable: (): boolean => Boolean(getElectronApi()?.kernels),
 
     getStatus: async (): Promise<KernelStatus | null> => {

@@ -1,4 +1,6 @@
 import { countSharedProfileDirectories } from '../drivers/profileDirectory.js';
+import { validateOfficialProjectUrl } from '../domain/officialProjectUrl.js';
+import { registerComponentSettingsIpc } from './componentSettingsIpc.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -92,6 +94,10 @@ export function registerSystemIpc({
             chromeManager.getSystemChromePath(),
             settingsManager.getSettings().locale || 'en-US',
         );
+
+    registerComponentSettingsIpc({
+        ipcMain, dialog, getMainWindow, chromeManager, getKernelStatusPayload, isEnglishLocale,
+    });
 
     const resolveDownloadProxy = async (
         options: unknown,
@@ -547,25 +553,13 @@ export function registerSystemIpc({
     });
 
     ipcMain.handle('app:open-external', async (_, rawUrl: unknown) => {
-        if (typeof rawUrl !== 'string') {
-            throw new Error('无效的链接地址');
-        }
-        let parsed: URL;
+        let url: string;
         try {
-            parsed = new URL(rawUrl);
+            url = validateOfficialProjectUrl(rawUrl);
         } catch {
-            throw new Error('无效的链接地址');
+            throw new Error(isEnglishLocale() ? 'Only official project pages are allowed' : '仅允许打开官方项目页面');
         }
-        const repoPath = '/' + APP_REPO.toLowerCase();
-        const path = parsed.pathname.toLowerCase();
-        if (
-            parsed.origin !== 'https://github.com' ||
-            parsed.username || parsed.password ||
-            (path !== repoPath && !path.startsWith(repoPath + '/'))
-        ) {
-            throw new Error('仅允许打开官方项目页面');
-        }
-        await shell.openExternal(parsed.toString());
+        await shell.openExternal(url);
         return true;
     });
 

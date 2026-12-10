@@ -46,7 +46,7 @@ function record(id, title, passed, detail = '') {
 const desktopChecks = [
     'UX-01', 'UX-02', 'UX-03', 'UX-04', 'UX-05', 'UX-06', 'UX-07', 'UX-08', 'UX-09', 'UX-10',
     'E2E-00', 'E2E-01', 'E2E-02', 'E2E-03', 'E2E-04', 'E2E-05', 'E2E-06', 'E2E-07', 'E2E-08',
-    'E2E-10', 'E2E-02a', 'E2E-02b', 'E2E-02c', 'E2E-02d', 'E2E-04a', 'E2E-06a',
+    'E2E-10', 'E2E-02a', 'E2E-02b', 'E2E-02c', 'E2E-02d', 'E2E-04a', 'E2E-06a', 'E2E-06b',
 ];
 const fullChecks = [
     ...desktopChecks, 'UX-11', 'E2E-09', 'E2E-11', 'E2E-12', 'E2E-13', 'E2E-14', 'E2E-15',
@@ -1670,6 +1670,62 @@ async function main() {
             Boolean(autoLangVisible && templatesTabVisible && memSaverVisible && settingsPersisted),
             `autoLang=${Boolean(autoLangVisible)}, templatesTab=${Boolean(templatesTabVisible)}, memSaver=${Boolean(memSaverVisible)}, persisted=${settingsPersisted}`,
         );
+
+        // ---------------------------------------------------------------
+        // Component settings: inspect official sources before downloading, save a custom
+        // Chrome install location, and leave it selected for the real launch checks below.
+        await cdp.eval(`window.__e2e.clickByText('设置', 'aside button, button')`);
+        await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[data-testid="settings-tab-components"]'))`));
+        await cdp.eval(`document.querySelector('[data-testid="settings-tab-components"]').click()`);
+        const sourcesVisible = await waitUntil(() => cdp.eval(`(() => {
+            const sb = document.querySelector('[data-testid="component-source-singbox"]');
+            const fp = document.querySelector('[data-testid="component-source-fingerprint"]');
+            return Boolean(sb?.getBoundingClientRect().height && fp?.getBoundingClientRect().height
+                && sb.href.startsWith('https://github.com/SagerNet/sing-box/releases')
+                && fp.href.startsWith('https://github.com/adryfish/fingerprint-chromium/releases'));
+        })()`));
+        await cdp.eval(`(() => {
+            const toggle = document.querySelector('[data-testid="component-toggle-chrome"]');
+            if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
+        })()`);
+        await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[data-testid="system-chrome-path"]'))`));
+        const originalChromePath = await cdp.eval(`window.electronAPI.kernels.getStatus().then(s => s.systemChromePath)`);
+        const setChromeInput = async value => {
+            await cdp.eval(`window.__e2e.setReactValue(document.querySelector('input[data-testid="system-chrome-path"], [data-testid="system-chrome-path"] input'), ${JSON.stringify(value)})`);
+            await waitUntil(() => cdp.eval(`!document.querySelector('[data-testid="system-chrome-save"]').disabled`));
+            await cdp.eval(`document.querySelector('[data-testid="system-chrome-save"]').click()`);
+        };
+        await setChromeInput(path.join(tempRoot, 'missing-chrome.exe'));
+        const invalidChromeRejected = await waitUntil(() => cdp.eval(`document.querySelector('[data-testid="component-details-chrome"]').textContent.includes('文件不存在')`));
+        const invalidKeptOriginal = await cdp.eval(`window.electronAPI.kernels.getStatus().then(s => s.systemChromePath === ${JSON.stringify(originalChromePath)})`);
+        let customChromePath;
+        if (originalChromePath && fs.existsSync(originalChromePath)) {
+            const customInstall = path.join(tempRoot, 'Custom Chrome Installation');
+            fs.symlinkSync(path.dirname(originalChromePath), customInstall, process.platform === 'win32' ? 'junction' : 'dir');
+            customChromePath = path.join(customInstall, path.basename(originalChromePath));
+        } else {
+            // Desktop-only hosts need no installed browser; this file is never launched.
+            if (!desktopOnly) throw new Error('Real Chrome is required for the full UI suite');
+            customChromePath = path.join(tempRoot, 'synthetic-chrome.exe');
+            fs.writeFileSync(customChromePath, 'synthetic desktop-only fixture', { mode: 0o755 });
+        }
+        await setChromeInput(customChromePath);
+        const chromeSaved = await waitUntil(() => cdp.eval(`window.electronAPI.kernels.getStatus().then(s => s.systemChromeAvailable && s.systemChromePath === ${JSON.stringify(customChromePath)})`));
+        const savedChromeConfig = JSON.parse(fs.readFileSync(path.join(savedSettings.dataPath, 'config.json'), 'utf8'));
+        const chromePersisted = savedChromeConfig.chromeExecutablePath === customChromePath;
+        await cdp.eval(`window.__e2e.clickExact('自动检测', '[data-testid="component-details-chrome"] button')`);
+        const autoDetected = await waitUntil(() => cdp.eval(`window.electronAPI.kernels.getStatus().then(s => s.systemChromePath !== ${JSON.stringify(customChromePath)})`));
+        await setChromeInput(customChromePath);
+        await waitUntil(() => cdp.eval(`window.electronAPI.kernels.getStatus().then(s => s.systemChromePath === ${JSON.stringify(customChromePath)})`));
+        await captureUiFixture(cdp, 'settings-component-sources');
+        await cdp.eval(`document.querySelector('[data-testid="settings-tab-about"]').click()`);
+        const aboutCopyUpdated = await waitUntil(() => cdp.eval(`(() => {
+            const text = document.querySelector('#settings-content')?.textContent || '';
+            return text.includes('AI First, Local First 的开源指纹浏览器') && !text.includes('运行平台');
+        })()`));
+        record('E2E-06b', '组件官方来源、Chrome 自定义路径校验与持久化、自动检测及关于文案',
+            Boolean(sourcesVisible && invalidChromeRejected && invalidKeptOriginal && chromeSaved && chromePersisted && autoDetected && aboutCopyUpdated),
+            `sources=${sourcesVisible}, invalid=${invalidChromeRejected && invalidKeptOriginal}, saved=${chromeSaved && chromePersisted}, auto=${autoDetected}, about=${aboutCopyUpdated}`);
 
         // ---------------------------------------------------------------
         // E2E-07: Pre-Launch Consistency Guard Dialog

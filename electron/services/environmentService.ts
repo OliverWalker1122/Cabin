@@ -18,6 +18,7 @@ import {
 import { clearProfileCache, inspectProfileStorage } from '../drivers/profileStorage.js';
 import { isProfileRunningLocally } from '../drivers/profileLock.js';
 import { findSystemChromeExecutable } from '../drivers/chromeDiscovery.js';
+import { validateSystemChromePath } from '../drivers/systemChromePath.js';
 import { parseProxyAddress } from '../drivers/proxyProbeClient.js';
 import {
     generateFingerprintConfig,
@@ -158,6 +159,15 @@ export class EnvironmentService {
 
     public getSystemChromePath(): string {
         return this.launchService.getSystemChromePath();
+    }
+
+    public setSystemChromePath(executablePath: unknown): void {
+        const selectedPath = executablePath === ''
+            ? findSystemChromeExecutable()
+            : validateSystemChromePath(executablePath, {
+                locale: this.settingsManager.getSettings().locale || 'en-US',
+            });
+        this.repository.setCachedChromePath(selectedPath);
     }
 
     private reserveDirectory(importedId?: string) {

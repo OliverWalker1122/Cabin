@@ -17,19 +17,14 @@ import { useSettingsStyles } from './settingsStyles';
 
 export interface AboutSettingsPanelProps {
     appVersion: string;
-    hostPlatform: string;
 }
 
 const AboutSettingsPanel: React.FC<AboutSettingsPanelProps> = ({
     appVersion,
-    hostPlatform,
 }) => {
     const styles = useSettingsStyles();
     const { locale, isEn, t } = useI18n();
     const { showNotification } = useNotification();
-
-    const isMac = hostPlatform === 'darwin';
-    const isLinux = hostPlatform === 'linux';
 
     const [checkingUpdate, setCheckingUpdate] = useState(false);
     const [downloadingUpdate, setDownloadingUpdate] = useState(false);
@@ -120,8 +115,8 @@ const AboutSettingsPanel: React.FC<AboutSettingsPanelProps> = ({
                         <h2 className={styles.aboutName}>Cabin</h2>
                         <div className={styles.aboutMeta}>
                             {t(
-                                '开源、AI 优先、本地优先的多账号浏览器',
-                                'Open-source, AI-first, local-first multi-account browser',
+                                'AI First, Local First 的开源指纹浏览器',
+                                'An AI First, Local First open-source fingerprint browser',
                             )}
                         </div>
                     </div>
@@ -142,7 +137,9 @@ const AboutSettingsPanel: React.FC<AboutSettingsPanelProps> = ({
                         icon={<DocumentTextRegular />}
                         onClick={() => void handleExportDiagnostics()}
                     >
-                        {exportingDiag ? t('导出中…', 'Exporting…') : t('导出诊断报告', 'Export Diagnostics')}
+                        {exportingDiag
+                            ? t('导出中…', 'Exporting…')
+                            : t('导出诊断报告', 'Export Diagnostics')}
                     </Button>
                     <Button
                         type="button"
@@ -260,13 +257,6 @@ const AboutSettingsPanel: React.FC<AboutSettingsPanelProps> = ({
                         '全本地运行，无账号云端同步与数据上传',
                         '100% local execution with zero cloud upload',
                     )}
-                </span>
-
-                <span className={styles.infoKey}>
-                    {t('运行平台', 'Platform')}
-                </span>
-                <span className={styles.infoVal}>
-                    {isMac ? 'macOS' : isLinux ? 'Linux' : 'Windows'}
                 </span>
             </div>
         </div>
