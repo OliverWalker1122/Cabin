@@ -448,6 +448,7 @@ app.whenReady().then(() => {
         restart: (request: {
             target: string;
             allowCreate?: boolean;
+            copyData?: boolean;
             sourceDataDirectory?: string;
         }) => performGracefulQuit(false, request),
     });
@@ -497,6 +498,7 @@ async function performGracefulQuit(
     nextDirectoryRequest?: {
         target: string;
         allowCreate?: boolean;
+        copyData?: boolean;
         sourceDataDirectory?: string;
     },
 ): Promise<void> {
@@ -564,6 +566,7 @@ async function performGracefulQuit(
         if (nextDirectoryRequest) {
             directoryManager.scheduleChange(nextDirectoryRequest.target, {
                 allowCreate: nextDirectoryRequest.allowCreate,
+                copyData: nextDirectoryRequest.copyData,
                 sourceDataDirectory: nextDirectoryRequest.sourceDataDirectory,
             });
         }

@@ -88,7 +88,7 @@ test('unified migration copies config, SQLite, profiles, kernels, and logs while
     fs.writeFileSync(path.join(source, 'logs', 'audit.jsonl'), '{}\n');
     fs.writeFileSync(path.join(source, 'unrelated-file'), 'do not copy');
 
-    manager.scheduleChange(target);
+    manager.scheduleChange(target, { copyData: true });
     assert.equal(
         fs.existsSync(path.join(target, 'app-settings.json')),
         false,
@@ -195,6 +195,7 @@ test('legacy split config and data directories merge cleanly into a unified targ
 
     manager.scheduleChange(unifiedTarget, {
         sourceDataDirectory: legacyDataSource,
+        copyData: true,
     });
     const restarted = createConfigurationDirectoryManager({ appData: root });
     assert.equal(restarted.resolve(), unifiedTarget);
@@ -307,6 +308,115 @@ test('switching to an existing Cabin data folder preserves its files and updates
             'utf8',
         ),
         'existing-db-untouched',
+    );
+});
+
+test('default point-only change switches directory without copying profiles, kernels, or proxies', (t) => {
+    const root = fixture(t);
+    const manager = createConfigurationDirectoryManager({ appData: root });
+    const source = manager.resolve();
+    const target = path.join(root, 'PointOnlyTarget');
+    fs.mkdirSync(target);
+    fs.writeFileSync(
+        path.join(source, 'app-settings.json'),
+        JSON.stringify({ locale: 'zh-CN', dataPath: source }),
+    );
+    fs.writeFileSync(
+        path.join(source, 'managed-proxies.json'),
+        JSON.stringify({ testOnly: 'synthetic-encrypted-payload' }),
+    );
+    fs.writeFileSync(
+        path.join(source, 'chrome-environments.db'),
+        'synthetic-db',
+    );
+    fs.mkdirSync(path.join(source, 'environments', 'a1b2c3d4'), {
+        recursive: true,
+    });
+    fs.writeFileSync(
+        path.join(source, 'environments', 'a1b2c3d4', 'Preferences'),
+        'synthetic-profile',
+    );
+    fs.mkdirSync(path.join(source, 'kernels'), { recursive: true });
+    fs.writeFileSync(
+        path.join(source, 'kernels', 'manifest.json'),
+        '{"kernels":[]}',
+    );
+
+    const scheduled = manager.scheduleChange(target);
+    assert.equal(scheduled.pendingMode, 'point');
+
+    const restarted = createConfigurationDirectoryManager({ appData: root });
+    assert.equal(restarted.resolve(), target);
+    assert.equal(restarted.migrationFailed, false);
+    assert.deepEqual(
+        JSON.parse(
+            fs.readFileSync(path.join(target, 'app-settings.json'), 'utf8'),
+        ),
+        {
+            dataPath: target,
+            initialSetupCompleted: true,
+            locale: 'zh-CN',
+        },
+    );
+    assert.equal(fs.existsSync(path.join(target, 'managed-proxies.json')), false);
+    assert.equal(
+        fs.existsSync(path.join(target, 'chrome-environments.db')),
+        false,
+    );
+    assert.equal(fs.existsSync(path.join(target, 'environments')), false);
+    assert.equal(fs.existsSync(path.join(target, 'kernels')), false);
+    assert.equal(
+        fs.existsSync(
+            path.join(source, 'environments', 'a1b2c3d4', 'Preferences'),
+        ),
+        true,
+    );
+});
+
+test('switching to legacy split config folder preserves its existing external dataPath', (t) => {
+    const root = fixture(t);
+    const manager = createConfigurationDirectoryManager({ appData: root });
+    const source = manager.resolve();
+    fs.writeFileSync(
+        path.join(source, 'app-settings.json'),
+        JSON.stringify({ locale: 'en-US', dataPath: source }),
+    );
+
+    const externalDataOnly = path.join(root, 'ExternalDriveData');
+    fs.mkdirSync(path.join(externalDataOnly, 'environments'), {
+        recursive: true,
+    });
+    fs.writeFileSync(
+        path.join(externalDataOnly, 'chrome-environments.db'),
+        'real-31-profiles-db',
+    );
+
+    const legacyConfig = path.join(root, 'LegacySplitConfig');
+    fs.mkdirSync(path.join(legacyConfig, 'environments'), { recursive: true });
+    fs.writeFileSync(
+        path.join(legacyConfig, 'chrome-environments.db'),
+        'old-empty-db',
+    );
+    fs.writeFileSync(
+        path.join(legacyConfig, 'app-settings.json'),
+        JSON.stringify({ locale: 'zh-CN', dataPath: externalDataOnly }),
+    );
+
+    manager.scheduleChange(legacyConfig);
+    const restarted = createConfigurationDirectoryManager({ appData: root });
+    assert.equal(restarted.resolve(), legacyConfig);
+    assert.equal(restarted.migrationFailed, false);
+    assert.deepEqual(
+        JSON.parse(
+            fs.readFileSync(
+                path.join(legacyConfig, 'app-settings.json'),
+                'utf8',
+            ),
+        ),
+        {
+            locale: 'zh-CN',
+            dataPath: externalDataOnly,
+        },
     );
 });
 

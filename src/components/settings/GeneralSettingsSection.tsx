@@ -12,6 +12,8 @@ import {
     Input,
     MessageBar,
     MessageBarBody,
+    Radio,
+    RadioGroup,
     Select,
 } from '@fluentui/react-components';
 import {
@@ -73,6 +75,9 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
         useState<StorageDirectoryInfo | null>(null);
     const [pendingStorageChange, setPendingStorageChange] =
         useState<PendingStorageChange | null>(null);
+    const [changeAction, setChangeAction] = useState<'point' | 'migrate'>(
+        'point',
+    );
     const [storageBusy, setStorageBusy] = useState(false);
     const [storageError, setStorageError] = useState('');
 
@@ -106,6 +111,7 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
             const inspected = await systemApi.inspectStorageTarget(targetPath, {
                 allowCreate,
             });
+            setChangeAction('point');
             setPendingStorageChange({ ...inspected, allowCreate });
         } catch (err) {
             setStorageError(cleanIpcError(err, locale));
@@ -130,6 +136,9 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
         try {
             await systemApi.changeConfigDir(pendingStorageChange.targetPath, {
                 allowCreate: pendingStorageChange.allowCreate,
+                copyData:
+                    pendingStorageChange.mode === 'migrate' &&
+                    changeAction === 'migrate',
             });
         } catch (err) {
             setStorageError(cleanIpcError(err, locale));
@@ -251,8 +260,8 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                             {t('数据目录', 'Data Directory')}
                             <InfoTip
                                 content={t(
-                                    '统一存放配置文件、代理配置、浏览器环境与已下载组件（sing-box 和指纹内核）；更改目录会自动迁移数据并重启',
-                                    'Stores settings, proxies, browser profiles, and downloaded components (sing-box and fingerprint engine) in one folder. Changing it migrates data and restarts.',
+                                    '统一存放配置文件、代理配置、浏览器环境与已下载组件（sing-box 和指纹内核）；更改目录时可选择仅修改指向或复制现有数据',
+                                    'Stores settings, proxies, browser profiles, and downloaded components (sing-box and fingerprint engine) in one folder. Choose whether to point only or copy existing data when changing it.',
                                 )}
                             />
                         </span>
@@ -360,25 +369,70 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                                       'Switch to Existing Data Folder and Restart',
                                   )
                                 : t(
-                                      '迁移数据目录并重启',
-                                      'Migrate Data Folder and Restart',
+                                      '更改数据目录并重启',
+                                      'Change Data Folder and Restart',
                                   )}
                         </DialogTitle>
                         <DialogContent>
-                            <p>
-                                {pendingStorageChange?.mode === 'switch'
-                                    ? t(
-                                          '检测到该目录已包含 Cabin 数据。将直接切换到该目录并重启，不会覆盖目录内已有文件；当前目录数据也会保留。',
-                                          'Existing Cabin data was found in this folder. Cabin will switch to it and restart without overwriting any files. Your current folder stays intact.',
-                                      )
-                                    : t(
-                                          '将把配置文件、代理配置、浏览器环境与已下载组件（sing-box 和指纹内核）复制到以下目录并重启，原目录保留作为备份。',
-                                          'Copy settings, proxies, browser profiles, and downloaded components (sing-box and fingerprint engine) to the folder below and restart. The original folder is kept as a backup.',
-                                      )}
-                            </p>
-                            <p className={styles.monoValue}>
-                                {pendingStorageChange?.targetPath}
-                            </p>
+                            <div className={styles.listStack}>
+                                <p className={styles.monoValue}>
+                                    {pendingStorageChange?.targetPath}
+                                </p>
+                                {pendingStorageChange?.mode === 'switch' ? (
+                                    <p>
+                                        {t(
+                                            '检测到该目录已包含 Cabin 数据。将直接更改目录指向并重启，不会复制或覆盖目录内已有文件；当前目录数据也会保留。',
+                                            'Existing Cabin data was found in this folder. Cabin will point to it and restart without copying or overwriting any files. Your current folder stays intact.',
+                                        )}
+                                    </p>
+                                ) : (
+                                    <RadioGroup
+                                        className={styles.listStack}
+                                        value={changeAction}
+                                        disabled={storageBusy}
+                                        onChange={(_, data) =>
+                                            setChangeAction(
+                                                data.value === 'migrate'
+                                                    ? 'migrate'
+                                                    : 'point',
+                                            )
+                                        }
+                                    >
+                                        <div className={styles.subPanel}>
+                                            <Radio
+                                                value="point"
+                                                data-testid="storage-mode-point"
+                                                label={t(
+                                                    '仅更改目录指向（不复制现有数据）',
+                                                    'Point to this folder only (do not copy existing data)',
+                                                )}
+                                            />
+                                            <span className={styles.detailHint}>
+                                                {t(
+                                                    '只将 Cabin 指向该目录并重启，适合自行复制文件或从空白目录开始；原目录保留不变。',
+                                                    'Point Cabin to this folder and restart without copying files. Best for manual file moves or a fresh start; your original folder stays untouched.',
+                                                )}
+                                            </span>
+                                        </div>
+                                        <div className={styles.subPanel}>
+                                            <Radio
+                                                value="migrate"
+                                                data-testid="storage-mode-copy"
+                                                label={t(
+                                                    '复制当前数据到新目录并切换',
+                                                    'Copy current data to this folder and switch',
+                                                )}
+                                            />
+                                            <span className={styles.detailHint}>
+                                                {t(
+                                                    '复制配置、代理、浏览器环境与已下载组件到该目录并重启，原目录保留作为备份；环境较多时可能耗时并占用额外空间。',
+                                                    'Copy settings, proxies, browser profiles, and downloaded components to this folder and restart, keeping the original as a backup. Large profile sets take extra time and disk space.',
+                                                )}
+                                            </span>
+                                        </div>
+                                    </RadioGroup>
+                                )}
+                            </div>
                         </DialogContent>
                         <DialogActions fluid>
                             <Button
@@ -390,15 +444,18 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                             <Button
                                 appearance="primary"
                                 disabled={storageBusy}
+                                data-testid="storage-confirm-change"
                                 onClick={() =>
                                     void confirmStorageDirectoryChange()
                                 }
                             >
                                 {storageBusy
                                     ? t('正在重启…', 'Restarting…')
-                                    : pendingStorageChange?.mode === 'switch'
-                                      ? t('切换并重启', 'Switch and Restart')
-                                      : t('复制并重启', 'Copy and Restart')}
+                                    : pendingStorageChange?.mode ===
+                                            'migrate' &&
+                                        changeAction === 'migrate'
+                                      ? t('复制并重启', 'Copy and Restart')
+                                      : t('切换并重启', 'Switch and Restart')}
                             </Button>
                         </DialogActions>
                     </DialogBody>

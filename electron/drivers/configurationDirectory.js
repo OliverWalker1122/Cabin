@@ -343,6 +343,79 @@ export function createConfigurationDirectoryManager({
         }
     };
 
+    const pointToEmpty = (rawTarget, { allowCreate = false } = {}) => {
+        const sourceDataDir = resolveSourceDataDirectory();
+        const inspection = inspectTarget(rawTarget, {
+            allowCreate,
+            sourceDataDirectory: sourceDataDir,
+        });
+        if (inspection.mode !== 'migrate') {
+            throw new Error('directory-not-empty');
+        }
+        const { target, exists } = inspection;
+        let createdTarget = false;
+        let committed = false;
+        try {
+            if (!exists) {
+                fs.mkdirSync(target, { recursive: true });
+                createdTarget = true;
+            }
+            const concurrentEntries = fs
+                .readdirSync(target)
+                .filter(
+                    (name) =>
+                        !(
+                            isSameDirectory(target, anchorDirectory) &&
+                            name === LOCATION_FILE
+                        ),
+                );
+            if (concurrentEntries.length > 0) {
+                throw new Error('directory-not-empty');
+            }
+            const sourceSettingsFile = path.join(
+                currentDirectory,
+                'app-settings.json',
+            );
+            const hadSourceSettings = fs.existsSync(sourceSettingsFile);
+            let sourceSettings = {};
+            if (hadSourceSettings) {
+                try {
+                    sourceSettings = JSON.parse(
+                        fs.readFileSync(sourceSettingsFile, 'utf8'),
+                    );
+                } catch {
+                    sourceSettings = {};
+                }
+            }
+            const nextSettings = {
+                dataPath: target,
+                initialSetupCompleted:
+                    !hadSourceSettings ||
+                    sourceSettings?.initialSetupCompleted === false
+                        ? false
+                        : true,
+            };
+            if (
+                sourceSettings?.locale === 'zh-CN' ||
+                sourceSettings?.locale === 'en-US'
+            ) {
+                nextSettings.locale = sourceSettings.locale;
+            }
+            writeJsonAtomic(path.join(target, 'app-settings.json'), nextSettings);
+            writeLocation({ directory: target });
+            currentDirectory = target;
+            committed = true;
+        } finally {
+            if (!committed && createdTarget) {
+                try {
+                    fs.rmdirSync(target);
+                } catch {
+                    // Keep target if anything else wrote into it concurrently.
+                }
+            }
+        }
+    };
+
     const switchToExisting = (rawTarget) => {
         const sourceDataDir = resolveSourceDataDirectory();
         const inspection = inspectTarget(rawTarget, {
@@ -367,11 +440,20 @@ export function createConfigurationDirectoryManager({
                 const settings = JSON.parse(
                     fs.readFileSync(settingsFile, 'utf8'),
                 );
+                const rawDataPath =
+                    typeof settings?.dataPath === 'string'
+                        ? settings.dataPath.trim()
+                        : '';
+                const existingExternalDataOnly =
+                    rawDataPath &&
+                    path.isAbsolute(rawDataPath) &&
+                    fs.existsSync(rawDataPath) &&
+                    !fs.existsSync(path.join(rawDataPath, 'app-settings.json'));
                 if (
                     settings &&
                     typeof settings === 'object' &&
-                    (!settings.dataPath ||
-                        !isSameDirectory(settings.dataPath, target))
+                    !existingExternalDataOnly &&
+                    (!rawDataPath || !isSameDirectory(rawDataPath, target))
                 ) {
                     settings.dataPath = target;
                     writeJsonAtomic(settingsFile, settings);
@@ -408,6 +490,10 @@ export function createConfigurationDirectoryManager({
                     try {
                         if (state.pendingMode === 'switch') {
                             switchToExisting(state.pendingDirectory);
+                        } else if (state.pendingMode === 'point') {
+                            pointToEmpty(state.pendingDirectory, {
+                                allowCreate: Boolean(state.pendingAllowCreate),
+                            });
                         } else {
                             migrate(state.pendingDirectory, {
                                 allowCreate: Boolean(state.pendingAllowCreate),
@@ -439,13 +525,20 @@ export function createConfigurationDirectoryManager({
         validateTarget,
         scheduleChange(target, options = {}) {
             const inspected = inspectTarget(target, options);
+            const copyData = options?.copyData === true;
+            const pendingMode =
+                inspected.mode === 'switch'
+                    ? 'switch'
+                    : copyData
+                      ? 'migrate'
+                      : 'point';
             writeLocation({
                 directory: currentDirectory,
                 pendingDirectory: inspected.target,
-                pendingMode: inspected.mode,
+                pendingMode,
                 pendingAllowCreate: Boolean(options?.allowCreate),
             });
-            return inspected;
+            return { ...inspected, pendingMode };
         },
         cancelChange() {
             writeLocation({ directory: currentDirectory });

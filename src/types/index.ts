@@ -886,7 +886,7 @@ export interface ElectronAPI {
         selectFolder: () => Promise<{ canceled: boolean; filePaths: string[] }>;
         changeConfigDir: (
             directory: string,
-            options?: { allowCreate?: boolean },
+            options?: { allowCreate?: boolean; copyData?: boolean },
         ) => Promise<boolean>;
         openConfigDir?: () => Promise<boolean>;
         openDataDir?: () => Promise<boolean>;

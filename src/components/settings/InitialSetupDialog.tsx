@@ -129,6 +129,7 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
         try {
             await systemApi.changeConfigDir(pendingTarget.targetPath, {
                 allowCreate: pendingTarget.allowCreate,
+                copyData: false,
             });
         } catch (err) {
             setError(cleanIpcError(err, locale));
@@ -286,8 +287,8 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                                                           'Existing Cabin data detected. Switch directly and restart without overwriting files:',
                                                       )
                                                     : t(
-                                                          '将把全部数据目录更改到以下位置并重启，随后继续组件安装：',
-                                                          'Switch the unified data folder to the location below and restart before installing components:',
+                                                          '将把数据目录指向以下位置并重启（不复制旧文件），随后继续组件安装：',
+                                                          'Point the data folder to the location below and restart without copying files, then continue setup:',
                                                       )}
                                             </span>
                                             <span className={styles.monoValue}>

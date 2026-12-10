@@ -100,6 +100,9 @@ export function registerConfigurationDirectoryIpc({
             const allowCreate = Boolean(
                 options && typeof options === 'object' && options.allowCreate,
             );
+            const copyData = Boolean(
+                options && typeof options === 'object' && options.copyData,
+            );
             const sourceDataDirectory = getDataPath();
             let inspected;
             try {
@@ -115,6 +118,7 @@ export function registerConfigurationDirectoryIpc({
                     void restart({
                         target: inspected.target,
                         allowCreate,
+                        copyData,
                         sourceDataDirectory,
                     }),
             );

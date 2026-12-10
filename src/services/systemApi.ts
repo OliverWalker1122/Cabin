@@ -70,7 +70,7 @@ export const systemApi = {
 
     changeConfigDir: async (
         directory: string,
-        options?: { allowCreate?: boolean },
+        options?: { allowCreate?: boolean; copyData?: boolean },
     ): Promise<boolean> => {
         const api = getElectronApi()?.settings;
         if (!api) throw new Error('Settings API unavailable');

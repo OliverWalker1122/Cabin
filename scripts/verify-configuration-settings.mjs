@@ -14,8 +14,10 @@ const project = path.resolve(
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cabin-settings-'));
 const source = path.join(fixture, 'Original Config');
 const firstRunTarget = path.join(fixture, 'FirstRun CabinData');
+const pointOnlyTarget = path.join(fixture, 'PointOnly CabinData');
 const migratedTarget = path.join(fixture, 'Migrated CabinData');
 await fs.mkdir(firstRunTarget);
+await fs.mkdir(pointOnlyTarget);
 await fs.mkdir(migratedTarget);
 const childEnv = {
     ...process.env,
@@ -279,7 +281,9 @@ try {
     );
 
     await application.close();
-    console.log('[CHECK] Reopening completed fixture to test unified migration');
+    console.log(
+        '[CHECK] Reopening completed fixture to test point-only switch (default), existing-folder switch, and optional copy migration',
+    );
     application = await launch();
     page = await application.firstWindow();
     page.setDefaultTimeout(15000);
@@ -291,6 +295,7 @@ try {
         firstRunTarget,
     );
 
+    // 3a. Default choice: point to empty folder WITHOUT copying existing profiles or kernels
     await application.evaluate(({ app, dialog }, target) => {
         // The test owns the subsequent launch, while the real graceful shutdown still runs.
         app.relaunch = () => {};
@@ -298,16 +303,107 @@ try {
             canceled: false,
             filePaths: [target],
         });
-    }, migratedTarget);
+    }, pointOnlyTarget);
     await page.getByTestId('change-config-directory').click();
     await page
-        .getByRole('button', { name: 'Copy and Restart', exact: true })
+        .getByRole('button', { name: 'Switch and Restart', exact: true })
         .waitFor();
     await capture(page, 'settings-change-directory');
     await page
+        .getByRole('button', { name: 'Switch and Restart', exact: true })
+        .click();
+    await waitForGracefulExit(application);
+
+    application = await launch();
+    page = await application.firstWindow();
+    page.setDefaultTimeout(15000);
+    await page.getByRole('button', { name: /^Settings\b/ }).waitFor();
+    assert.equal(
+        await application.evaluate(({ app }) => app.getPath('userData')),
+        pointOnlyTarget,
+    );
+    assert.equal(
+        await page.evaluate(() =>
+            window.electronAPI.settings.getSettings().then((s) => s.dataPath),
+        ),
+        pointOnlyTarget,
+    );
+    assert.equal(
+        (
+            await page.evaluate(() =>
+                window.electronAPI.chromeEnvironments.getAll(),
+            )
+        ).length,
+        0,
+        'Point-only switch must not copy existing profiles',
+    );
+    assert.equal(
+        (await page.evaluate(() => window.electronAPI.kernels.getStatus()))
+            .installedKernels.length,
+        0,
+        'Point-only switch must not copy existing kernels',
+    );
+    console.log(
+        '[PASS] Default point-only directory change switches pointer without copying existing data',
+    );
+
+    // 3b. Switch directly back to existing firstRunTarget without overwriting files
+    await page.getByRole('button', { name: /^Settings\b/ }).click();
+    await page.getByTestId('change-config-directory').waitFor();
+    await application.evaluate(({ app, dialog }, target) => {
+        app.relaunch = () => {};
+        dialog.showOpenDialog = async () => ({
+            canceled: false,
+            filePaths: [target],
+        });
+    }, firstRunTarget);
+    await page.getByTestId('change-config-directory').click();
+    await page
+        .getByRole('button', { name: 'Switch and Restart', exact: true })
+        .waitFor();
+    await page
+        .getByRole('button', { name: 'Switch and Restart', exact: true })
+        .click();
+    await waitForGracefulExit(application);
+
+    application = await launch();
+    page = await application.firstWindow();
+    page.setDefaultTimeout(15000);
+    await page.getByRole('button', { name: /^Settings\b/ }).waitFor();
+    assert.equal(
+        await application.evaluate(({ app }) => app.getPath('userData')),
+        firstRunTarget,
+    );
+    assert.ok(
+        (
+            await page.evaluate(() =>
+                window.electronAPI.chromeEnvironments.getAll(),
+            )
+        ).some((item) => item.name === 'Directory migration fixture'),
+    );
+    console.log(
+        '[PASS] Direct switch to an existing Cabin data folder preserves existing files without overwriting',
+    );
+
+    // 4. Optional copy migration: explicitly choose "Copy current data to this folder and switch"
+    await page.getByRole('button', { name: /^Settings\b/ }).click();
+    await page.getByTestId('change-config-directory').waitFor();
+    await application.evaluate(({ app, dialog }, target) => {
+        app.relaunch = () => {};
+        dialog.showOpenDialog = async () => ({
+            canceled: false,
+            filePaths: [target],
+        });
+    }, migratedTarget);
+    await page.getByTestId('change-config-directory').click();
+    await page.getByTestId('storage-mode-copy').click();
+    await page
+        .getByRole('button', { name: 'Copy and Restart', exact: true })
+        .waitFor();
+    await page
         .getByRole('button', { name: 'Copy and Restart', exact: true })
         .click();
-    console.log('[CHECK] Waiting for graceful unified migration restart');
+    console.log('[CHECK] Waiting for graceful copy migration restart');
     await waitForGracefulExit(application);
 
     application = await launch();
@@ -375,44 +471,7 @@ try {
     await fs.access(path.join(firstRunTarget, 'app-settings.json'));
     await fs.access(path.join(migratedTarget, 'app-settings.json'));
     console.log(
-        '[PASS] Unified data migration relocates profiles, kernels, settings, and encrypted token while preserving backup',
-    );
-
-    // 4. Switch directly to an existing Cabin data folder without overwriting
-    await page.getByRole('button', { name: /^Settings\b/ }).click();
-    await page.getByTestId('change-config-directory').waitFor();
-    await application.evaluate(({ app, dialog }, target) => {
-        app.relaunch = () => {};
-        dialog.showOpenDialog = async () => ({
-            canceled: false,
-            filePaths: [target],
-        });
-    }, firstRunTarget);
-    await page.getByTestId('change-config-directory').click();
-    await page
-        .getByRole('button', { name: 'Switch and Restart', exact: true })
-        .waitFor();
-    await page
-        .getByRole('button', { name: 'Switch and Restart', exact: true })
-        .click();
-    await waitForGracefulExit(application);
-
-    application = await launch();
-    page = await application.firstWindow();
-    page.setDefaultTimeout(15000);
-    await page.getByRole('button', { name: /^Settings\b/ }).waitFor();
-    assert.equal(
-        await application.evaluate(({ app }) => app.getPath('userData')),
-        firstRunTarget,
-    );
-    assert.equal(
-        await page.evaluate(() =>
-            window.electronAPI.settings.getSettings().then((s) => s.dataPath),
-        ),
-        firstRunTarget,
-    );
-    console.log(
-        '[PASS] Direct switch to an existing Cabin data folder preserves existing files without overwriting',
+        '[PASS] Optional copy migration relocates profiles, kernels, settings, and encrypted token while preserving backup',
     );
 } finally {
     await closeApplication();
