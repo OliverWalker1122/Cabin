@@ -14,7 +14,7 @@ This file records Cabin releases and earlier MultiChrome history.
 
 - Unify storage controls under **Settings → General → Data Directory**. Changing to an empty folder defaults to switching the directory pointer without copying existing data. Copying settings, encrypted proxies, profiles and components is a separate, explicit option that keeps the source as a backup.
 - Reconnect an existing Cabin directory without copying its contents, preserving legacy configurations that point to a separate data directory. Relocate managed profile and kernel paths when a complete data directory has been moved, while retaining external custom paths.
-- Publish verified Windows and Linux installers independently of macOS availability. Upload installers only through GitHub Actions after each platform's installation and GUI checks; add macOS assets after native acceptance.
+- Publish verified Windows and Linux installers independently of macOS availability. Upload installers only through GitHub Actions; Windows/Linux retain installation and GUI checks. The macOS follow-up uses build and ARM64 architecture checks without an additional native GUI runner, and explicitly labels that limit in the release notes.
 
 ### Fixed
 
@@ -26,7 +26,7 @@ This file records Cabin releases and earlier MultiChrome history.
 - 首次启动即可选择数据目录，再安装浏览器内核和 `sing-box`；组件设置增加官方来源链接与系统 Chrome 自定义路径。
 - 更改为空目录时，默认仅改目录指向、不复制现有文件；只有主动选择“复制当前数据”才会复制，原目录保留作备份。已有 Cabin 目录可直接接回，兼容旧版配置与数据分盘存放。
 - 支持主动将旧配置合并到当前数据目录，不搬动已有浏览器环境和内核，不覆盖冲突文件；整目录换盘后自动重定位受管路径，并修复“打开旧目录”等按钮换行。
-- 正式安装包由 GitHub Actions 构建、安装验收和上传；Windows/Linux 可先发布，macOS 通过原生验收后补充。
+- 正式安装包由 GitHub Actions 构建和上传；Windows/Linux 保留安装后 GUI 验收。macOS 补发改为通过构建与 ARM64 架构校验后发布，不再额外申请原生 GUI 测试机，发布说明明确标注未做实机运行验收。
 
 ## [0.19.0] - 2026-12-08
 

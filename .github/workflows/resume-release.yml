@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       source-run-id:
-        description: Completed Release workflow run that built and tested the installers
+        description: Completed Release run with platform checks (macOS build/architecture only)
         required: true
         type: string
 
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22.23.4'
-      - name: Verify source commit and native platform acceptance
+      - name: Verify source commit and required platform checks
         id: source
         env:
           GH_TOKEN: ${{ github.token }}

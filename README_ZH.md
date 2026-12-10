@@ -61,7 +61,7 @@ Cabin 目前以桌面应用运行。在具有图形会话的 Linux 主机上，�
 | --- | --- |
 | Windows x64 | 39 个桌面与客户端用例全部通过。打包后的可执行文件也通过了创建环境、退出并重新启动后恢复环境的检查。 |
 | Linux x64 | 在 WSL2 的 Ubuntu 22.04 中，原生 Linux Electron 使用 Xvfb 和 Openbox，通过了 26 个桌面用例。从 DEB 解包的应用也通过了创建环境和重启恢复检查。 |
-| macOS（Apple Silicon） | 仓库中配置了原生 GUI 工作流和 DMG 启动检查。本地验证记录覆盖 Windows 和 Linux，macOS 实测结果待补。 |
+| macOS（Apple Silicon） | 尚无原生运行验收记录。发布时仅做构建和 ARM64 架构校验，不再额外申请 GUI 测试机。 |
 
 `npm run ci` 可运行基础检查、测试和构建。在图形会话中运行 `npm run test:ui -- --desktop-only` 会打开真实的 Electron 窗口，操作导航、环境管理和设置。验证文档记录了测试日期、前置条件、浏览器版本及各类安装包的验证范围。[测试命令与记录](docs/verification_zh.md)
 

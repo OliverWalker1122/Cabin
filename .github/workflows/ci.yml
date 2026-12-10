@@ -25,7 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-24.04, windows-latest, macos-15 ]
+        # macOS receives build/architecture verification in Release only.
+        os: [ ubuntu-24.04, windows-latest ]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,5 +61,5 @@ jobs:
         uses: ./.github/actions/verify-windows
 
       - name: Exercise the Cabin desktop GUI with isolated profiles
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         uses: ./.github/actions/verify-desktop-gui

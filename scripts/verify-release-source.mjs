@@ -16,11 +16,16 @@ export function verifyReleaseSource({ repo, tag, sha, run, jobs }) {
     const platforms = {
         windows: passed('Build Windows (x64)', ['Test the installed Windows GUI', 'Upload Windows artifacts']),
         linux: passed('Build Linux (x64)', ['Test the installed Linux GUI', 'Upload Linux artifacts']),
-        macos: passed('Test the candidate DMG on Apple Silicon') && (
-            passed('Build macOS (arm64 · cross on macos-15-intel)', ['Upload macOS artifacts']) ||
-            passed('Build macOS (arm64 · macos-15 fallback)', ['Upload macOS artifacts'])),
+        macos: [
+            'Build macOS (arm64 · cross on macos-15-intel)',
+            'Build macOS (arm64 · macos-15 fallback)',
+        ].some(name => passed(name, [
+            'Package macOS arm64 installers',
+            'Verify packaged Mach-O binaries are native arm64',
+            'Upload macOS artifacts',
+        ])),
     };
-    if (!Object.values(platforms).some(Boolean)) throw new Error('No platform passed native installer acceptance');
+    if (!Object.values(platforms).some(Boolean)) throw new Error('No platform passed its required release checks');
     return platforms;
 }
 

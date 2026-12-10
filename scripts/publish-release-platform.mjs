@@ -65,6 +65,12 @@ export function updatePlatformNotes(body, names) {
     const rows = Object.entries(extensions).map(([platform, suffixes]) => {
         const available = suffixes.every(ext => names.some(name => name.toLowerCase().endsWith(`.${ext.toLowerCase()}`)));
         const label = { windows: 'Windows x64', linux: 'Linux x64', macos: 'macOS Apple Silicon' }[platform];
+        if (platform === 'macos') {
+            const status = available
+                ? '已发布，仅构建与架构校验，未做实机运行验收 / Published with build and architecture checks only; no native GUI acceptance'
+                : '待构建与架构校验通过后补发 / Awaiting build and architecture checks';
+            return `| ${label} | ${status} |`;
+        }
         return `| ${label} | ${available ? '已发布 / Published' : '待构建与原生 GUI 验收通过后补发 / Awaiting build and native GUI verification'} |`;
     });
     const start = body.indexOf(statusStart);

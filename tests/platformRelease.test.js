@@ -42,8 +42,11 @@ test('platform availability distinguishes unpublished macOS and preserves existi
     const partial = updatePlatformNotes(body, ['Cabin.Setup.1.2.3.exe']);
     assert.match(partial, /Windows x64 \| 已发布/);
     assert.match(partial, /macOS Apple Silicon \| 待构建/);
+    assert.match(partial, /Awaiting build and architecture checks/);
     const complete = updatePlatformNotes(partial, ['Cabin.Setup.1.2.3.exe', 'Cabin-1.2.3-arm64.dmg', 'Cabin-1.2.3-arm64.zip']);
     assert.match(complete, /macOS Apple Silicon \| 已发布/);
+    assert.match(complete, /no native GUI acceptance/);
+    assert.match(complete, /未做实机运行验收/);
     assert.ok(complete.includes(body.trim()));
     assert.equal(complete.match(/cabin-platform-status:start/g).length, 1);
 });
@@ -99,10 +102,12 @@ test('Windows and Linux publish while macOS is unavailable, then macOS appends w
         const afterMac = remote.get('SHA256SUMS.txt').toString();
         for (const line of beforeMac.trim().split('\n')) assert.ok(afterMac.includes(line));
         assert.match(release.body, /macOS Apple Silicon \| 已发布/);
+        assert.match(release.body, /no native GUI acceptance/);
         assert.match(release.body, /Existing audited release notes/);
         await publishPlatform({ repo: 'example/cabin', tag: 'v1.2.3', platform: 'windows', directory: windows }, runGh);
         assert.equal(remote.get('SHA256SUMS.txt').toString(), afterMac);
         assert.match(release.body, /macOS Apple Silicon \| 已发布/);
+        assert.match(release.body, /no native GUI acceptance/);
         fs.writeFileSync(path.join(windows, 'Cabin Setup 1.2.3.exe'), 'changed installer');
         await assert.rejects(publishPlatform({ repo: 'example/cabin', tag: 'v1.2.3', platform: 'windows', directory: windows }, runGh), /different bytes/);
         assert.equal(edits.length, 4);

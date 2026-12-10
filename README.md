@@ -64,7 +64,7 @@ External automation is off by default and listens on the loopback interface when
 | --- | --- |
 | Windows x64 | All 39 desktop and client scenarios passed. The packaged executable also created a profile and restored it after relaunch. |
 | Linux x64 | Native Linux Electron passed 26 desktop scenarios on WSL2 Ubuntu 22.04 using Xvfb and Openbox. The app extracted from the DEB also passed the create-and-relaunch check. |
-| macOS on Apple Silicon | The repository includes a native GUI workflow and a DMG launch check. The local verification record covers Windows and Linux only. |
+| macOS on Apple Silicon | No native runtime acceptance is recorded. Releases check the build and ARM64 architecture without allocating an additional GUI test runner. |
 
 For repeatable checks, `npm run ci` runs the base suite and build. In a desktop session, `npm run test:ui -- --desktop-only` opens the real Electron window and exercises navigation, profile management and settings. The verification guide documents the dates, prerequisites, covered browser builds and package-installation checks. [Test commands and results](docs/verification.md)
 

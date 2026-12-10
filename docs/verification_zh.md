@@ -41,20 +41,20 @@ Windows 的 L2、L3 和 L4 直接通过表中的 npm 命令在本机或 GitHub �
 
 ## 3. 自动化构建与发布
 
-- **CI 流水线（[ci.yml](../.github/workflows/ci.yml)）**：每次向 `main` 推送或提交 PR 时，会在 Windows、macOS 和 Linux 上做类型检查、lint、sing-box 下载校验、带 V8 覆盖率的单元与集成测试、构建和桌面 GUI 检查。覆盖率见该次 Actions 任务摘要。
+- **CI 流水线（[ci.yml](../.github/workflows/ci.yml)）**：每次向 `main` 推送或提交 PR 时，会在 Windows 和 Linux 上做类型检查、lint、sing-box 下载校验、带 V8 覆盖率的单元与集成测试、构建和桌面 GUI 检查。覆盖率见该次 Actions 任务摘要。macOS 在 Release 中执行构建与架构校验，CI 不再额外申请 macOS 测试机。
 - **Release 流水线（[release.yml](../.github/workflows/release.yml)）**：推送与 `package.json` 版本号一致的 `v*` 标签（如 `git tag -a v0.19.1 -m "Cabin v0.19.1" && git push origin v0.19.1`）后，自动完成发布前校验，并行构建 Windows (`.exe`)、macOS (`.dmg` / `.zip`)、Linux (`.AppImage` / `.deb`) 安装包，生成 `SHA256SUMS.txt` 与 SLSA 构建溯源证明并发布到 GitHub Releases.
 
-Windows 和 Linux 两项任务结束后，发布其中构建及安装后 GUI 验收通过的平台，未通过的平台暂不发布。此阶段不再等待 macOS 分配机器、构建或验收；macOS 仍须通过 Apple Silicon 上的 DMG 验收，随后补充到同一个 Release。发布说明列出各平台是否可下载。发布任务串行更新，保留已有安装包并合并 `SHA256SUMS.txt`；重试不得用不同内容替换已发布的同名安装包。部分平台发布不代表三端全部通过，失败的平台任务继续在 Actions 中明确显示。
+Windows 和 Linux 两项任务结束后，发布其中构建及安装后 GUI 验收通过的平台，未通过的平台暂不发布。此阶段不等待 macOS。macOS 的 DMG 和 ZIP 在打包成功、应用及 SQLite 二进制通过 ARM64 架构检查、产物校验通过后补发；Intel 交叉构建和 ARM64 备用构建均执行这些检查，不再额外启动原生 GUI 验收任务。发布说明明确标注 macOS“仅构建与架构校验，未做实机运行验收”。发布任务串行更新，保留已有安装包并合并 `SHA256SUMS.txt`；重试不得用不同内容替换已发布的同名安装包。构建成功不代表 macOS 启动、权限或密钥库行为已经过运行测试，失败的平台任务继续在 Actions 中明确显示。
 
-安装包上传仅在 GitHub Actions 中执行，不从本地手动上传。若旧标签的发布任务被其他平台阻塞，可在主分支触发 [Resume verified release](../.github/workflows/resume-release.yml)，提供标签及原 Release run ID。工作流核对仓库、标签提交、原流水线及各平台的安装后 GUI 验收，只下载并发布通过验收且尚未过期的原始 Actions 产物。该过程不移动标签、不在本机构建，也不把恢复操作声明为一次新的构建溯源；源构建链接保留在任务摘要中。
+安装包上传仅在 GitHub Actions 中执行，不从本地手动上传。若旧标签的发布任务被其他平台阻塞，可在主分支触发 [Resume verified release](../.github/workflows/resume-release.yml)，提供标签及原 Release run ID。工作流核对仓库、标签提交、原流水线与发布前校验；Windows/Linux 仍须通过安装后 GUI 验收，macOS 须通过打包、ARM64 架构检查和产物上传。历史 macOS GUI 任务取消不再阻止符合上述条件的构建补发。只发布符合要求且尚未过期的原始 Actions 产物，不移动标签、不在本机构建，也不把恢复操作声明为一次新的构建溯源；源构建链接保留在任务摘要中。
 
 ## 桌面 GUI 验收
 
 在有显示会话的本地构建上运行 `npm run test:ui -- --desktop-only`。该组以临时用户目录打开 Cabin 的 Electron 主窗口，检查导航和键盘焦点、分组、代理导入、设置弹窗及主题持久化。部分场景通过 IPC 准备测试数据，语言切换还会命中真实按钮并发送鼠标按下与松开事件。Windows 的 `npm run test:ui` 继续覆盖外部浏览器窗口与 MCP 客户端。
 
-PR 和主分支 CI 在 Apple Silicon macOS 和 Ubuntu x64 运行桌面场景组。Ubuntu 使用 Xvfb、窗口管理器和临时密钥环。无桌面服务器的验收另见[路线图](../ROADMAP_ZH.md)。
+PR 和主分支 CI 在 Windows 和 Ubuntu x64 运行桌面检查。Ubuntu 使用 Xvfb、窗口管理器和临时密钥环。macOS GUI 检查可在合适的桌面会话中手动执行，但不再作为发布门槛。无桌面服务器的验收另见[路线图](../ROADMAP_ZH.md)。
 
-发布前在目标平台打开候选安装包中的程序。Windows 静默安装 NSIS，Ubuntu 安装 DEB，Apple Silicon 挂载 DMG 并复制 Cabin.app。运行 `node scripts/verify-packaged-gui.mjs <应用可执行文件的绝对路径>`，由 Playwright 在实际窗口填写新建环境表单、保存配色、退出并重启，检查两项设置。Linux AppImage 和 macOS ZIP 在这个流程中仅构建。
+发布前在 Windows 静默安装 NSIS、在 Ubuntu 安装 DEB，然后打开候选安装包中的程序。运行 `node scripts/verify-packaged-gui.mjs <应用可执行文件的绝对路径>`，由 Playwright 在实际窗口填写新建环境表单、保存配色、退出并重启，检查两项设置。Linux AppImage 在这个流程中仅构建；macOS DMG 和 ZIP 仅做构建与架构校验，不安装或执行 GUI。
 
 2026-12-01 本地复验。Windows x64 完整桌面与客户端套件通过 39/39，打包后的可执行文件通过创建环境和重启持久化测试。WSL2 Ubuntu 22.04 x64 使用 Linux 原生 Electron、Xvfb、Openbox 和临时密钥环，桌面场景通过 26/26。自本次构建的 DEB 解包运行 Cabin，同样通过创建环境和重启持久化测试。本次未执行托管 macOS 验收，也未走系统级 NSIS 或 DEB 安装。
 
