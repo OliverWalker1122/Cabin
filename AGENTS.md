@@ -1,25 +1,40 @@
-# Cabin 贡献约定
+# Cabin 项目 Agent 指引
 
-## 隐私与版本控制
+Cabin 是 Electron + React 桌面应用，使用 SQLite、electron-store 和 Fluent UI。项目指引只在本文件维护；`CLAUDE.md` 导入本文件。
 
-- 仅提交公开示例和合成测试数据。真实节点、订阅、私有域名、用户或代理标识（含 UUID）、鉴权信息、Cookie、个人联系方式、本机用户名、浏览器数据、真实日志和截图应留在本地。测试可使用虚构 UUID。请勿读取、输出或提交 `.env` 和其他密钥文件。
-- 推送前用 `git status` 核对文件清单，检查暂存内容和实际推送目的地（远端、源引用、目标引用）。目的地可能与当前分支的上游不同。
-- 以远端实际引用为基准，逐提交检查本次将发布的历史、补丁和合并提交带入的内容，覆盖中途添加又删除的数据。新分支或标签同样检查新公开的历史。发现真实凭据时停止推送。
+## 开发命令
 
-## 产品与实现
+在仓库根目录使用 npm，Node.js 版本与 `.github/workflows/ci.yml` 保持一致。
 
-- Cabin 面向多个 AI 服务账号、TikTok/社媒账号和店铺的使用者，提供开源、本地优先、可手动操作和 AI 调度的独立浏览器环境。需求优先级见[产品定位](docs/product_zh.md)和[路线图](ROADMAP_ZH.md)。新能力设计优先服务 AI 自主调度与 Guarded CDP 协议层透明防护，避免只做仅限人工手点的孤岛功能。环境一旦绑定代理，启动、会话恢复、运行中断线及 REST、MCP 调度均须 Fail-Closed，阻断直连回退、QUIC/UDP 绕行、本地 DNS 和 WebRTC 泄露。
-- 启动关键路径避免同步扫描、重复密钥库解密、串行冗余网络探测和额外的子进程冷启动。新保存的代理配置、鉴权凭据及 API Token 必须加密；密钥库不可用时拒绝写入。API、MCP 和日志必须脱敏，失败应明确返回。
-- 保持 SQLite 与 `electron-store` 的历史格式可读。新增列做兼容迁移，读取层容忍历史字段。以可独立验证的职责拆分业务逻辑，优先在 `electron/` 的相应模块用纯 JS 和单测覆盖。
-- 外部自动化默认关闭，仅监听 `127.0.0.1`，校验 Host 白名单，拒绝浏览器 Origin 请求头。Chrome 内部调试使用私有随机高端口。内置 MCP 只负责环境查询、启动、停止、切换及环境管理，页面操作交给标准 CDP 客户端。已验证的客户端版本和操作见[验证文档](docs/verification_zh.md)。
-- CDP 会话随绑定代理断开，保护环境独立种子、时区、语言和窗口设置，阻止意外创建无痕上下文。原生指纹内核默认仅使用原生参数、Preferences 和内部 CDP 配置，默认关闭 JS 原型注入及未打包扩展。遇到人机验证时停止并交由人工处理。详见[架构文档](docs/architecture_zh.md)。
+| 命令                               | 用途                                     |
+| ---------------------------------- | ---------------------------------------- |
+| `npm ci`                           | 按锁文件安装依赖                         |
+| `npm run dev`                      | 启动开发环境                             |
+| `npm run ci`                       | 准备测试组件、Lint、类型检查、单测和构建 |
+| `node --test tests/<name>.test.js` | 运行指定单测                             |
 
-## 桌面界面
+离线测试设置 `SKIP_DOTENV=true`、`DOTENV_CONFIG_PATH=/dev/null`，使用临时目录和合成数据。仓库目前没有 `format` 脚本；沿用所在文件的格式，避免无关重排。
 
-- 统一使用 Windows 11 Fluent 2 组件和主题 token。支持浅深色、键盘操作与减少动效偏好。设置优先展示常用操作，高级内容按需展开。材质、间距、控件和文案规则见[桌面界面规范](docs/development_zh.md#桌面界面规范)。
-- 用户可见文案同时提供中文和英文。渲染层用 `useI18n()` 的 `t(zh, en)` 或 `tr(zh, en)`，主进程依据 `settings.locale`。保留“全部环境”的内部状态值 `'用户分组'`，仅翻译显示文本。
+## 代码放置与约定
 
-## 测试与发布
+- 后端新增业务逻辑用 JavaScript：纯规则放 `electron/domain/`，存储放 `repositories/`，系统与网络 I/O 放 `drivers/`，编排放 `services/`；`ipc/`、`transport/` 适配入口，`main.ts` 负责组装。依赖方向由 `tests/architectureLayering.test.js` 检查。
+- 前端使用现有 React/TypeScript 结构。组件、hooks 和 contexts 通过 `src/services/` 调用 IPC，不直接访问 `window.electronAPI`。
+- 使用现有 Fluent UI 组件和主题 token。用户可见文字同时提供中英文，通过 `useI18n()` 的 `t(zh, en)` 或 `tr(zh, en)`；主进程依据 `settings.locale`。只翻译“全部环境”的显示文字，保留内部值 `'用户分组'`。
+- SQLite 和 electron-store 的变更须兼容已有数据；目录迁移不得删除原浏览器资料。启动路径避免同步目录扫描、重复解密和冗余网络探测。
 
-- 常规代码改动运行基础 CI。代理、内核、CDP、指纹或启动路径改动追加 L2；核心 UI、弹窗或状态流转改动追加 L3。版本发布和外网 L4 的触发条件、命令及三端产物核对见[验收与发布要求](docs/verification_zh.md#验收与发布要求)。
-- 只有本次输出确认指纹内核和系统 Chrome 均实际运行，才可报告双内核验收。按环境、内核和站点区分通过、失败、未执行与人机验证；兼容性、隐私和性能结论须附对应验证范围。
+## 安全边界
+
+- 不读取、输出或提交 `.env`、密钥文件及真实用户数据。提交和测试仅使用公开示例或合成数据；日志、API 和 MCP 输出必须脱敏。
+- 新保存的代理凭据与 API Token 必须加密；系统密钥库不可用时拒绝写入，不能回退明文。
+- 绑定代理的环境在启动、恢复和断线后均须 Fail-Closed，不能回退直连或绕过 DNS、WebRTC、QUIC 防护。REST、MCP 和桌面入口遵守同一规则。
+- 外部自动化默认关闭，仅监听 `127.0.0.1`，保留 Host 校验、Origin 拒绝和私有调试端口。指纹内核默认不注入 JS 原型补丁或加载未打包扩展。详细约束见[架构文档](docs/architecture_zh.md)。
+
+## 变更验证与交付
+
+- 代码变更运行 `npm run ci`；代理、内核、CDP、指纹或启动变更追加 `npm run test:e2e -- --require-kernel`；界面、弹窗或状态流转变更追加 `npm run test:ui`。
+- 首次引导或配置目录迁移变更追加 `npm run test:settings`。仅修改文档时检查内容、链接和格式。
+- 报告实际执行的检查及跳过项；只有本次确实运行两种内核时才报告双内核通过。
+- 提交前检查暂存内容；推送前核对实际远端、目标引用及将公开的新增历史，排除真实凭据、个人路径和用户数据。
+- 正式安装包由 GitHub Actions 构建和上传；发版门禁及外网测试条件见[验收与发布要求](docs/verification_zh.md#验收与发布要求)。
+
+更多背景：[贡献指南](CONTRIBUTING.md)、[开发规范](docs/development_zh.md)、[产品定位](docs/product_zh.md)。

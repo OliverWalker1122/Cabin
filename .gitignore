@@ -73,10 +73,10 @@ ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 
-# Claude AI 配置
+# 本机 Claude 配置；共享项目指引 CLAUDE.md 纳入版本控制
 .claude
 .claude/*
-CLAUDE.md
+CLAUDE.local.md
 
 # 其他
 image
