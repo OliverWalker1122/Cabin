@@ -5,6 +5,8 @@ import type {
     AuditLogDateSummary,
     AuditLogQuery,
     AuditLogQueryResult,
+    StorageDirectoryInfo,
+    StorageTargetInspection,
     ThemeMode,
 } from '../types';
 import { getAppPlatform, getElectronApi } from './ipcGateway';
@@ -41,10 +43,38 @@ export const systemApi = {
         return fn();
     },
 
-    changeConfigDir: async (directory: string): Promise<boolean> => {
+    openDataDir: async (): Promise<boolean> => {
+        const fn =
+            getElectronApi()?.settings?.openDataDir ||
+            getElectronApi()?.settings?.openConfigDir;
+        if (!fn) return false;
+        return fn();
+    },
+
+    getStorageInfo: async (): Promise<StorageDirectoryInfo | null> => {
+        const fn = getElectronApi()?.settings?.getStorageInfo;
+        if (!fn) return null;
+        return fn();
+    },
+
+    inspectStorageTarget: async (
+        directory: string,
+        options?: { allowCreate?: boolean },
+    ): Promise<StorageTargetInspection> => {
+        const api = getElectronApi()?.settings;
+        if (!api?.inspectStorageTarget) {
+            return { targetPath: directory, mode: 'migrate', exists: true };
+        }
+        return api.inspectStorageTarget(directory, options);
+    },
+
+    changeConfigDir: async (
+        directory: string,
+        options?: { allowCreate?: boolean },
+    ): Promise<boolean> => {
         const api = getElectronApi()?.settings;
         if (!api) throw new Error('Settings API unavailable');
-        return api.changeConfigDir(directory);
+        return api.changeConfigDir(directory, options);
     },
 
     getAppInfo: async (): Promise<AppInfo | null> => {

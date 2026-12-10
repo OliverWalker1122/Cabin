@@ -920,6 +920,17 @@ export function registerSystemIpc({
         return true;
     });
 
+    ipcMain.handle('settings:open-data-dir', async () => {
+        const dir =
+            settingsManager.getSettings().dataPath || app.getPath('userData');
+        fs.mkdirSync(dir, { recursive: true });
+        const errMsg = await shell.openPath(dir);
+        if (errMsg) {
+            throw new Error(errMsg);
+        }
+        return true;
+    });
+
     ipcMain.handle('select-folder', async () => {
         try {
             const mainWindow = getMainWindow();

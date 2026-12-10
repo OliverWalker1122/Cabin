@@ -93,6 +93,7 @@ async function packageWindows({ outputDirectory, expectedVersion } = {}) {
         'domain/fingerprintProfile.js',
         'domain/managedProxyArgs.js',
         'domain/singboxConfig.js',
+        'domain/storagePathPolicy.js',
         'domain/kernelManifest.json',
         'repositories/environmentRepository.js',
         'repositories/proxyRepository.js',

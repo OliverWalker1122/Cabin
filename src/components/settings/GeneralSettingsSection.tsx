@@ -1,5 +1,5 @@
 import PalettePicker from './PalettePicker';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
     Button,
     Dialog,
@@ -22,7 +22,13 @@ import {
     SettingsRegular,
     ShieldLockRegular,
 } from '@fluentui/react-icons';
-import type { AppLocale, ProxyCoreInfo, ThemeMode } from '../../types';
+import type {
+    AppLocale,
+    ProxyCoreInfo,
+    StorageDirectoryInfo,
+    StorageTargetInspection,
+    ThemeMode,
+} from '../../types';
 import { useNotification } from '../../contexts/NotificationContext';
 import { getToneStyle } from '../../theme/semanticColors';
 import { translateBackendMessage, useI18n } from '../../i18n';
@@ -31,10 +37,12 @@ import InfoTip from '../common/InfoTip';
 import { cleanIpcError } from './settingsShared';
 import { useSettingsStyles } from './settingsStyles';
 
+interface PendingStorageChange extends StorageTargetInspection {
+    allowCreate?: boolean;
+}
+
 export interface GeneralSettingsSectionProps {
     dataPath: string;
-    onDataPathChange: (value: string) => void;
-    onSelectFolder: () => void;
     coreInfo: ProxyCoreInfo | null;
     theme: ThemeMode;
     onThemeChange: (next: ThemeMode) => void;
@@ -44,8 +52,6 @@ export interface GeneralSettingsSectionProps {
 
 const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
     dataPath,
-    onDataPathChange,
-    onSelectFolder,
     coreInfo,
     theme,
     onThemeChange,
@@ -63,28 +69,72 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
     const [confirmPassword, setConfirmPassword] = useState('');
     const [backupBusy, setBackupBusy] = useState(false);
     const [backupError, setBackupError] = useState('');
-    const [nextConfigDirectory, setNextConfigDirectory] = useState('');
-    const [configBusy, setConfigBusy] = useState(false);
-    const [configError, setConfigError] = useState('');
+    const [storageInfo, setStorageInfo] =
+        useState<StorageDirectoryInfo | null>(null);
+    const [pendingStorageChange, setPendingStorageChange] =
+        useState<PendingStorageChange | null>(null);
+    const [storageBusy, setStorageBusy] = useState(false);
+    const [storageError, setStorageError] = useState('');
 
-    const selectConfigDirectory = async () => {
+    useEffect(() => {
+        let active = true;
+        void systemApi
+            .getStorageInfo()
+            .then((info) => {
+                if (active && info) setStorageInfo(info);
+            })
+            .catch(() => {
+                // Fall back to settings.dataPath and coreInfo.configDirectory.
+            });
+        return () => {
+            active = false;
+        };
+    }, [dataPath, coreInfo?.configDirectory]);
+
+    const currentDataDir =
+        storageInfo?.dataDirectory || dataPath || coreInfo?.configDirectory || '';
+    const legacyConfigDir =
+        storageInfo && !storageInfo.isUnified ? storageInfo.configDirectory : '';
+    const recommendedDir = storageInfo?.recommendedDirectory || null;
+
+    const inspectAndPromptTarget = async (
+        targetPath: string,
+        allowCreate = false,
+    ) => {
         try {
-            setConfigError('');
-            const result = await systemApi.selectFolder();
-            if (!result.canceled && result.filePaths[0]) setNextConfigDirectory(result.filePaths[0]);
+            setStorageError('');
+            const inspected = await systemApi.inspectStorageTarget(targetPath, {
+                allowCreate,
+            });
+            setPendingStorageChange({ ...inspected, allowCreate });
         } catch (err) {
-            setConfigError(cleanIpcError(err, locale));
+            setStorageError(cleanIpcError(err, locale));
         }
     };
 
-    const changeConfigDirectory = async () => {
-        setConfigBusy(true);
+    const selectStorageDirectory = async () => {
         try {
-            await systemApi.changeConfigDir(nextConfigDirectory);
+            setStorageError('');
+            const result = await systemApi.selectFolder();
+            if (!result.canceled && result.filePaths[0]) {
+                await inspectAndPromptTarget(result.filePaths[0], false);
+            }
         } catch (err) {
-            setConfigError(cleanIpcError(err, locale));
-            setConfigBusy(false);
-            setNextConfigDirectory('');
+            setStorageError(cleanIpcError(err, locale));
+        }
+    };
+
+    const confirmStorageDirectoryChange = async () => {
+        if (!pendingStorageChange) return;
+        setStorageBusy(true);
+        try {
+            await systemApi.changeConfigDir(pendingStorageChange.targetPath, {
+                allowCreate: pendingStorageChange.allowCreate,
+            });
+        } catch (err) {
+            setStorageError(cleanIpcError(err, locale));
+            setStorageBusy(false);
+            setPendingStorageChange(null);
         }
     };
 
@@ -101,6 +151,20 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
         setBackupPassword('');
         setConfirmPassword('');
         setBackupError('');
+    };
+
+    const handleOpenDataDir = async () => {
+        try {
+            const opened = await systemApi.openDataDir();
+            if (!opened) {
+                showNotification(
+                    'error',
+                    t('无法打开数据目录', 'Failed to open data folder'),
+                );
+            }
+        } catch (err) {
+            showNotification('error', cleanIpcError(err, locale));
+        }
     };
 
     const handleOpenConfigDir = async () => {
@@ -187,8 +251,8 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                             {t('数据目录', 'Data Directory')}
                             <InfoTip
                                 content={t(
-                                    '保存浏览器环境、登录数据与已安装组件；修改后重启生效',
-                                    'Stores browser profiles, sessions, and installed components. Restart after changing.',
+                                    '统一存放配置文件、代理配置、浏览器环境与已下载组件（sing-box 和指纹内核）；更改目录会自动迁移数据并重启',
+                                    'Stores settings, proxies, browser profiles, and downloaded components (sing-box and fingerprint engine) in one folder. Changing it migrates data and restarts.',
                                 )}
                             />
                         </span>
@@ -197,80 +261,145 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
                     <div className={styles.pathRow}>
                         <Input
                             style={{ flex: 1 }}
-                            value={dataPath}
-                            placeholder={t(
-                                '例如：D:\\CabinData',
-                                'e.g., D:\\CabinData',
-                            )}
-                            onChange={(_, data) => onDataPathChange(data.value)}
+                            readOnly
+                            data-testid="storage-data-directory"
+                            value={currentDataDir}
                         />
                         <Button
                             type="button"
                             appearance="outline"
-                            icon={<FolderOpenRegular />}
-                            onClick={onSelectFolder}
+                            icon={<OpenRegular />}
+                            onClick={() => void handleOpenDataDir()}
                         >
-                            {t('选择目录', 'Browse')}
+                            {t('打开目录', 'Open Folder')}
+                        </Button>
+                        <Button
+                            type="button"
+                            appearance="outline"
+                            icon={<FolderOpenRegular />}
+                            disabled={storageBusy || hasUnsavedChanges}
+                            data-testid="change-config-directory"
+                            onClick={() => void selectStorageDirectory()}
+                        >
+                            {t('更改目录', 'Change Folder')}
                         </Button>
                     </div>
-                </Field>
-
-                {coreInfo?.configDirectory && (
-                    <Field
-                        label={
-                            <span className={styles.rowLabel}>
-                                {t('配置文件目录', 'Config Directory')}
-                                <InfoTip
-                                    content={t(
-                                        '存放软件偏好设置与代理配置的本地目录',
-                                        'Local directory storing app settings and proxy configurations.',
-                                    )}
-                                />
+                    {recommendedDir && (
+                        <div className={styles.row}>
+                            <span className={styles.detailHint}>
+                                {isEn
+                                    ? `Recommended non-system drive folder: ${recommendedDir}`
+                                    : `建议迁出系统盘，统一存放至 ${recommendedDir}`}
                             </span>
-                        }
-                    >
-                        <div className={styles.pathRow}>
-                            <Input
-                                style={{ flex: 1 }}
-                                readOnly
-                                value={coreInfo.configDirectory}
-                            />
                             <Button
                                 type="button"
-                                appearance="outline"
+                                size="small"
+                                appearance="subtle"
+                                disabled={storageBusy || hasUnsavedChanges}
+                                onClick={() =>
+                                    void inspectAndPromptTarget(
+                                        recommendedDir,
+                                        true,
+                                    )
+                                }
+                            >
+                                {isEn
+                                    ? `Move to ${recommendedDir}`
+                                    : `迁至 ${recommendedDir}`}
+                            </Button>
+                        </div>
+                    )}
+                    {legacyConfigDir && (
+                        <div className={styles.row}>
+                            <span className={styles.detailHint}>
+                                {isEn
+                                    ? `Legacy settings folder: ${legacyConfigDir} (Change Folder merges everything into one location)`
+                                    : `旧配置目录：${legacyConfigDir}（点击“更改目录”可将全部数据合并到同一文件夹）`}
+                            </span>
+                            <Button
+                                type="button"
+                                size="small"
+                                appearance="subtle"
                                 icon={<OpenRegular />}
                                 onClick={() => void handleOpenConfigDir()}
                             >
-                                {t('打开目录', 'Open Folder')}
-                            </Button>
-                            <Button
-                                type="button"
-                                appearance="outline"
-                                icon={<FolderOpenRegular />}
-                                disabled={configBusy || hasUnsavedChanges}
-                                data-testid="change-config-directory"
-                                onClick={() => void selectConfigDirectory()}
-                            >
-                                {t('更改目录', 'Change Folder')}
+                                {t('打开旧目录', 'Open Legacy')}
                             </Button>
                         </div>
-                        {hasUnsavedChanges && <span className={styles.detailHint}>{t('请先保存当前设置，再更改配置目录。', 'Save pending settings before changing the configuration directory.')}</span>}
-                    </Field>
+                    )}
+                    {hasUnsavedChanges && (
+                        <span className={styles.detailHint}>
+                            {t(
+                                '请先保存当前设置，再更改数据目录。',
+                                'Save pending settings before changing the data directory.',
+                            )}
+                        </span>
+                    )}
+                </Field>
+                {storageError && (
+                    <MessageBar intent="error" layout="multiline">
+                        <MessageBarBody>{storageError}</MessageBarBody>
+                    </MessageBar>
                 )}
-                {configError && <MessageBar intent="error"><MessageBarBody>{configError}</MessageBarBody></MessageBar>}
             </div>
 
-            <Dialog open={Boolean(nextConfigDirectory)} onOpenChange={(_, data) => { if (!data.open && !configBusy) setNextConfigDirectory(''); }}>
+            <Dialog
+                open={Boolean(pendingStorageChange)}
+                onOpenChange={(_, data) => {
+                    if (!data.open && !storageBusy) {
+                        setPendingStorageChange(null);
+                    }
+                }}
+            >
                 <DialogSurface>
                     <DialogBody>
-                        <DialogTitle>{t('更改配置目录并重启', 'Change Configuration Folder and Restart')}</DialogTitle>
+                        <DialogTitle>
+                            {pendingStorageChange?.mode === 'switch'
+                                ? t(
+                                      '切换到已有数据目录并重启',
+                                      'Switch to Existing Data Folder and Restart',
+                                  )
+                                : t(
+                                      '迁移数据目录并重启',
+                                      'Migrate Data Folder and Restart',
+                                  )}
+                        </DialogTitle>
                         <DialogContent>
-                            <p>{t('将已保存的设置和代理配置复制到以下空目录，保留原目录作为备份。浏览器数据目录不变。', 'Copy saved settings and proxy configuration to the empty folder below, keeping the original folder as a backup. Browser data stays in its current location.')}</p>
-                            <p className={styles.monoValue}>{nextConfigDirectory}</p>
+                            <p>
+                                {pendingStorageChange?.mode === 'switch'
+                                    ? t(
+                                          '检测到该目录已包含 Cabin 数据。将直接切换到该目录并重启，不会覆盖目录内已有文件；当前目录数据也会保留。',
+                                          'Existing Cabin data was found in this folder. Cabin will switch to it and restart without overwriting any files. Your current folder stays intact.',
+                                      )
+                                    : t(
+                                          '将把配置文件、代理配置、浏览器环境与已下载组件（sing-box 和指纹内核）复制到以下目录并重启，原目录保留作为备份。',
+                                          'Copy settings, proxies, browser profiles, and downloaded components (sing-box and fingerprint engine) to the folder below and restart. The original folder is kept as a backup.',
+                                      )}
+                            </p>
+                            <p className={styles.monoValue}>
+                                {pendingStorageChange?.targetPath}
+                            </p>
                         </DialogContent>
-                        <DialogActions>
-                            <Button disabled={configBusy} onClick={() => setNextConfigDirectory('')}>{t('取消', 'Cancel')}</Button>
-                            <Button appearance="primary" disabled={configBusy} onClick={() => void changeConfigDirectory()}>{configBusy ? t('正在重启…', 'Restarting…') : t('复制配置并重启', 'Copy and Restart')}</Button>
+                        <DialogActions fluid>
+                            <Button
+                                disabled={storageBusy}
+                                onClick={() => setPendingStorageChange(null)}
+                            >
+                                {t('取消', 'Cancel')}
+                            </Button>
+                            <Button
+                                appearance="primary"
+                                disabled={storageBusy}
+                                onClick={() =>
+                                    void confirmStorageDirectoryChange()
+                                }
+                            >
+                                {storageBusy
+                                    ? t('正在重启…', 'Restarting…')
+                                    : pendingStorageChange?.mode === 'switch'
+                                      ? t('切换并重启', 'Switch and Restart')
+                                      : t('复制并重启', 'Copy and Restart')}
+                            </Button>
                         </DialogActions>
                     </DialogBody>
                 </DialogSurface>

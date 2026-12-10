@@ -484,6 +484,7 @@ const AppShell: React.FC = () => {
         <div className={styles.shell}>
             {!settingsLoading && lifecycle.kernelStatus && settings.initialSetupCompleted === false && (
                 <InitialSetupDialog
+                    dataDirectory={settings.dataPath}
                     status={lifecycle.kernelStatus}
                     singboxReady={Boolean(lifecycle.coreInfo?.available)}
                     onStatusChange={(nextStatus) => {

@@ -369,8 +369,12 @@ async function verifyRunningActions(cdp) {
         if (!profile?.cdp?.wsEndpoint) throw new Error('Missing running profile for UX-11');
         browser = new SimpleCDP(profile.cdp.wsEndpoint);
         await browser.connect(headers);
-        const { targetInfos } = await browser.send('Target.getTargets');
-        const page = targetInfos.find(target => target.type === 'page');
+        let page;
+        await waitUntil(async () => {
+            const { targetInfos } = await browser.send('Target.getTargets');
+            page = targetInfos.find(target => target.type === 'page');
+            return Boolean(page);
+        }, 8000, 150);
         if (!page) throw new Error('Missing page in the UX-11 profile');
         const { windowId } = await browser.send('Browser.getWindowForTarget', { targetId: page.targetId });
         const windowState = async () => (await browser.send('Browser.getWindowBounds', { windowId })).bounds.windowState;
@@ -459,12 +463,15 @@ async function verifyNavigationHistory(cdp) {
     const initial = await at('全部环境') && await cdp.eval(`document.querySelector('${back}').disabled`);
     await click('nav button[aria-label="设置"]');
     await at('设置');
+    await click('[data-testid="settings-tab-browser"]');
+    await waitUntil(() => cdp.eval(`Boolean(document.querySelector('#settings-content input[type="text"]:not([readonly])'))`));
     await cdp.eval(`(() => {
-        const input = document.querySelector('#settings-content input:not([readonly])');
+        const input = document.querySelector('#settings-content input[type="text"]:not([readonly])');
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
         setter.call(input, 'unsaved-test-draft');
         input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
+    await click(back);
     await click(back);
     const guarded = await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[role="alertdialog"]'))`));
     await cdp.eval(`window.__e2e.clickExact('继续编辑', '[role="alertdialog"] button')`);

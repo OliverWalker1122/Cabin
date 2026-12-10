@@ -1,4 +1,5 @@
 import path from 'path';
+import fs from 'fs';
 import Database from 'better-sqlite3';
 import Store from 'electron-store';
 import log from 'electron-log';
@@ -13,6 +14,7 @@ import {
     normalizeEnvironmentTags,
     parseStoredEnvironmentTags,
 } from '../domain/environmentTags.js';
+import { resolveProfileDataDir } from '../domain/storagePathPolicy.js';
 import {
     executeDeleteGroup,
     executeRenameGroup,
@@ -176,6 +178,47 @@ export class EnvironmentRepository {
         });
 
         this.initDatabase();
+        this.relocateManagedDataDirs(options.appDataPath);
+    }
+
+    private relocateManagedDataDirs(appDataPath: string): void {
+        try {
+            const rows = this.db
+                .prepare('SELECT id, dataDir FROM environments')
+                .all() as Array<{ id: string; dataDir: string }>;
+            const updates: Array<{ id: string; dataDir: string }> = [];
+            for (const row of rows) {
+                const resolved = resolveProfileDataDir({
+                    storedDataDir: row.dataDir,
+                    currentAppDataPath: appDataPath,
+                    currentTargetExists: (candidate: string) =>
+                        fs.existsSync(candidate),
+                    storedTargetExists: (existing: string) =>
+                        fs.existsSync(existing),
+                });
+                if (resolved.relocated && resolved.dataDir !== row.dataDir) {
+                    updates.push({ id: row.id, dataDir: resolved.dataDir });
+                }
+            }
+            if (updates.length > 0) {
+                const stmt = this.db.prepare(
+                    'UPDATE environments SET dataDir = ? WHERE id = ?',
+                );
+                const applyUpdates = this.db.transaction(
+                    (items: Array<{ id: string; dataDir: string }>) => {
+                        for (const item of items) {
+                            stmt.run(item.dataDir, item.id);
+                        }
+                    },
+                );
+                applyUpdates(updates);
+                log.info(
+                    `已自动重定位 ${updates.length} 个环境的本地目录路径`,
+                );
+            }
+        } catch (error) {
+            log.warn('环境数据目录自动重定位跳过:', error);
+        }
     }
 
     public getCachedChromePath(): string {
@@ -199,6 +242,11 @@ export class EnvironmentRepository {
     public close(): void {
         try {
             if (this.db && this.db.open) {
+                try {
+                    this.db.pragma('wal_checkpoint(TRUNCATE)');
+                } catch {
+                    // Ignore checkpoint failure during shutdown.
+                }
                 this.db.close();
             }
         } catch (error) {

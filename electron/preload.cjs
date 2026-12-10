@@ -201,9 +201,23 @@ try {
             // 选择文件夹
             selectFolder: () => ipcRenderer.invoke('select-folder'),
 
-            // 打开本地配置文件目录
+            // 打开本地配置文件目录与统一数据目录
             openConfigDir: () => ipcRenderer.invoke('settings:open-config-dir'),
-            changeConfigDir: (directory) => ipcRenderer.invoke('settings:change-config-dir', directory),
+            openDataDir: () => ipcRenderer.invoke('settings:open-data-dir'),
+            getStorageInfo: () =>
+                ipcRenderer.invoke('settings:get-storage-info'),
+            inspectStorageTarget: (directory, options) =>
+                ipcRenderer.invoke(
+                    'settings:inspect-storage-target',
+                    directory,
+                    options,
+                ),
+            changeConfigDir: (directory, options) =>
+                ipcRenderer.invoke(
+                    'settings:change-config-dir',
+                    directory,
+                    options,
+                ),
         },
 
         // 浏览器内核与 sing-box 代理核心管理API

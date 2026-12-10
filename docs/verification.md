@@ -17,7 +17,7 @@ On Windows, L2, L3 and L4 run directly via the npm commands below on both local 
 
 For a custom data directory, put its absolute path on one UTF-8 line in the checkout's `.tmp/e2e-data-dir.txt`. L2 selects the executable from that directory's kernel manifest and creates test profiles in a temporary directory. Pass `--kernel=<executable>` for a one-run override. Use `npm run test:e2e -- --require-kernel` to fail if the fingerprint kernel cannot be located.
 
-After building, run `npm run test:settings` to verify first-run component setup, download failure recovery, the default safety setting, and configuration-folder changes across restarts with profile retention and encrypted token recovery. This test uses temporary directories and simulated downloads without downloading real components or modifying existing user configuration.
+After building, run `npm run test:settings` to verify first-run unified data-folder selection, component setup, download failure recovery, the default safety setting, full data migration with profile/kernel relocation and encrypted token recovery, and switching to an existing Cabin data folder without overwriting files. This test uses temporary directories and simulated downloads without downloading real components or modifying existing user configuration.
 
 ## Verification and release requirements
 

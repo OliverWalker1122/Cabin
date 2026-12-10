@@ -463,6 +463,19 @@ export interface ProxyCoreInfo {
     configDirectory: string;
 }
 
+export interface StorageDirectoryInfo {
+    dataDirectory: string;
+    configDirectory: string;
+    isUnified: boolean;
+    recommendedDirectory: string | null;
+}
+
+export interface StorageTargetInspection {
+    targetPath: string;
+    mode: 'migrate' | 'switch';
+    exists: boolean;
+}
+
 export type ThemePalette = 'neutral' | 'cabin';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type AppLocale = 'zh-CN' | 'en-US';
@@ -871,8 +884,17 @@ export interface ElectronAPI {
         getSettings: () => Promise<AppSettings>;
         saveSettings: (settings: AppSettings) => Promise<boolean>;
         selectFolder: () => Promise<{ canceled: boolean; filePaths: string[] }>;
-        changeConfigDir: (directory: string) => Promise<boolean>;
+        changeConfigDir: (
+            directory: string,
+            options?: { allowCreate?: boolean },
+        ) => Promise<boolean>;
         openConfigDir?: () => Promise<boolean>;
+        openDataDir?: () => Promise<boolean>;
+        getStorageInfo?: () => Promise<StorageDirectoryInfo>;
+        inspectStorageTarget?: (
+            directory: string,
+            options?: { allowCreate?: boolean },
+        ) => Promise<StorageTargetInspection>;
     };
     automation?: {
         testConnection: () => Promise<string>;

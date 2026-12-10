@@ -267,6 +267,12 @@ export class SettingsManager {
             for (const key of ['memorySaverMode', 'allowExtensionsOnFingerprintKernel', 'requireHealthCheckOnLaunch', 'initialSetupCompleted'] as const) {
                 if (typeof settings[key] === 'boolean') next[key] = settings[key];
             }
+            if (
+                next.initialSetupCompleted === undefined &&
+                this.store.get('initialSetupCompleted') === false
+            ) {
+                next.initialSetupCompleted = false;
+            }
             if (settings.bookmarkTemplates !== undefined) next.bookmarkTemplates = normalizeBookmarkTemplates(settings.bookmarkTemplates);
             if (settings.extensionTemplates !== undefined) next.extensionTemplates = normalizeExtensionTemplates(settings.extensionTemplates);
             if (settings.groupStartupUrls !== undefined) next.groupStartupUrls = normalizeGroupStartupUrls(settings.groupStartupUrls);

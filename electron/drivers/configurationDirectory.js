@@ -1,5 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+    detectStorageDirectoryMode,
+    isEphemeralChromiumLockName,
+    isFilesystemRoot,
+    isPathInsideOrSame,
+    isSameDirectory,
+} from '../domain/storagePathPolicy.js';
 
 const LOCATION_FILE = 'settings-location.json';
 const CONFIG_ENTRIES = [
@@ -11,33 +18,20 @@ const CONFIG_ENTRIES = [
     'Local Storage',
     'Session Storage',
 ];
+const DATA_FILES = [
+    'chrome-environments.db',
+    'chrome-environments.db-wal',
+    'chrome-environments.db-shm',
+    'config.json',
+];
 
-function samePath(a, b) {
-    const normalize = (value) =>
-        process.platform === 'win32' ? value.toLowerCase() : value;
-    return normalize(path.resolve(a)) === normalize(path.resolve(b));
-}
-
-function contains(parent, child) {
-    const relative = path.relative(parent, child);
-    return (
-        !relative ||
-        (!relative.startsWith(`..${path.sep}`) &&
-            relative !== '..' &&
-            !path.isAbsolute(relative))
-    );
-}
-
-function copyConfigurationEntry(source, target) {
+function copyStrictEntry(source, target) {
     const stat = fs.lstatSync(source);
     if (stat.isSymbolicLink()) throw new Error('linked-configuration');
     if (stat.isDirectory()) {
-        fs.mkdirSync(target);
+        fs.mkdirSync(target, { recursive: true });
         for (const name of fs.readdirSync(source)) {
-            copyConfigurationEntry(
-                path.join(source, name),
-                path.join(target, name),
-            );
+            copyStrictEntry(path.join(source, name), path.join(target, name));
         }
     } else if (stat.isFile()) {
         fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
@@ -46,10 +40,71 @@ function copyConfigurationEntry(source, target) {
     }
 }
 
+function copyLogsDir(source, target) {
+    const stat = fs.lstatSync(source);
+    if (stat.isSymbolicLink()) return;
+    if (stat.isDirectory()) {
+        fs.mkdirSync(target, { recursive: true });
+        for (const name of fs.readdirSync(source)) {
+            copyLogsDir(path.join(source, name), path.join(target, name));
+        }
+    } else if (stat.isFile()) {
+        fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    }
+}
+
+function copyDataTree(
+    source,
+    target,
+    { rootRealPath, skipEphemeralLocks = false, preserveInternalSymlinks = false },
+) {
+    const baseName = path.basename(source);
+    if (skipEphemeralLocks && isEphemeralChromiumLockName(baseName)) {
+        return;
+    }
+    const stat = fs.lstatSync(source);
+    if (stat.isSymbolicLink()) {
+        if (!preserveInternalSymlinks) {
+            throw new Error('linked-data');
+        }
+        const linkTarget = fs.readlinkSync(source);
+        const resolvedLink = path.resolve(path.dirname(source), linkTarget);
+        const realLinkTarget = fs.existsSync(resolvedLink)
+            ? fs.realpathSync(resolvedLink)
+            : resolvedLink;
+        if (!isPathInsideOrSame(rootRealPath, realLinkTarget)) {
+            throw new Error('linked-data');
+        }
+        fs.symlinkSync(linkTarget, target);
+        return;
+    }
+    if (stat.isDirectory()) {
+        fs.mkdirSync(target, { recursive: true });
+        for (const name of fs.readdirSync(source)) {
+            copyDataTree(path.join(source, name), path.join(target, name), {
+                rootRealPath,
+                skipEphemeralLocks,
+                preserveInternalSymlinks,
+            });
+        }
+    } else if (stat.isFile()) {
+        fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    } else if (!skipEphemeralLocks) {
+        throw new Error('unsupported-configuration-entry');
+    }
+}
+
+function writeJsonAtomic(filePath, payload) {
+    const temporary = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(payload), { mode: 0o600 });
+    fs.renameSync(temporary, filePath);
+}
+
 /** The locator contains only a directory path. Configuration payloads are never logged. */
 export function createConfigurationDirectoryManager({
     appData,
     explicitDirectory = '',
+    installDirectory = '',
 }) {
     const anchorDirectory = path.resolve(
         explicitDirectory || path.join(appData, 'Cabin'),
@@ -68,69 +123,265 @@ export function createConfigurationDirectoryManager({
     let migrationFailureCode = '';
 
     const writeLocation = (state) => {
-        const temporary = `${locator}.${process.pid}.tmp`;
-        fs.writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
-        fs.renameSync(temporary, locator);
+        writeJsonAtomic(locator, state);
     };
 
-    const validateTarget = (rawTarget) => {
-        if (typeof rawTarget !== 'string' || !path.isAbsolute(rawTarget))
+    const resolveSourceDataDirectory = () => {
+        const settingsFile = path.join(currentDirectory, 'app-settings.json');
+        if (!fs.existsSync(settingsFile)) return currentDirectory;
+        try {
+            const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+            if (
+                typeof parsed?.dataPath === 'string' &&
+                path.isAbsolute(parsed.dataPath) &&
+                fs.existsSync(parsed.dataPath) &&
+                fs.statSync(parsed.dataPath).isDirectory()
+            ) {
+                return fs.realpathSync(parsed.dataPath);
+            }
+        } catch {
+            // Fall back to currentDirectory if settings file is unreadable.
+        }
+        return currentDirectory;
+    };
+
+    const resolveTargetCandidate = (rawTarget, { allowCreate = false } = {}) => {
+        if (typeof rawTarget !== 'string' || !path.isAbsolute(rawTarget)) {
             throw new Error('invalid-directory');
-        const target = fs.realpathSync(rawTarget);
+        }
+        if (isFilesystemRoot(rawTarget)) {
+            throw new Error('root-directory');
+        }
+        if (fs.existsSync(rawTarget)) {
+            const stat = fs.statSync(rawTarget);
+            if (!stat.isDirectory()) throw new Error('invalid-directory');
+            const target = fs.realpathSync(rawTarget);
+            if (isFilesystemRoot(target)) throw new Error('root-directory');
+            fs.accessSync(target, fs.constants.W_OK);
+            return { target, exists: true };
+        }
+        if (!allowCreate) {
+            throw new Error('invalid-directory');
+        }
+        let cursor = path.resolve(rawTarget);
+        const missing = [];
+        while (!fs.existsSync(cursor)) {
+            const parent = path.dirname(cursor);
+            if (parent === cursor) throw new Error('invalid-directory');
+            missing.push(path.basename(cursor));
+            cursor = parent;
+        }
+        if (!fs.statSync(cursor).isDirectory()) {
+            throw new Error('invalid-directory');
+        }
+        fs.accessSync(cursor, fs.constants.W_OK);
+        const resolved = path.join(
+            fs.realpathSync(cursor),
+            ...missing.reverse(),
+        );
+        if (isFilesystemRoot(resolved)) throw new Error('root-directory');
+        return { target: resolved, exists: false };
+    };
+
+    const inspectTarget = (
+        rawTarget,
+        { allowCreate = false, sourceDataDirectory = '' } = {},
+    ) => {
+        const { target, exists } = resolveTargetCandidate(rawTarget, {
+            allowCreate,
+        });
+        if (installDirectory && fs.existsSync(installDirectory)) {
+            const installReal = fs.realpathSync(installDirectory);
+            if (
+                isPathInsideOrSame(installReal, target) ||
+                isPathInsideOrSame(target, installReal)
+            ) {
+                throw new Error('install-directory');
+            }
+        }
         const source = fs.realpathSync(currentDirectory);
         if (
-            !fs.statSync(target).isDirectory() ||
-            contains(source, target) ||
-            contains(target, source)
-        )
+            isPathInsideOrSame(source, target) ||
+            isPathInsideOrSame(target, source)
+        ) {
             throw new Error('overlapping-directory');
-        const entries = fs
-            .readdirSync(target)
-            .filter(
-                (name) =>
-                    !(
-                        samePath(target, anchorDirectory) &&
-                        name === LOCATION_FILE
-                    ),
-            );
-        if (entries.length) throw new Error('directory-not-empty');
-        fs.accessSync(target, fs.constants.W_OK);
-        return target;
+        }
+        const effectiveSourceData =
+            sourceDataDirectory || resolveSourceDataDirectory();
+        if (effectiveSourceData && fs.existsSync(effectiveSourceData)) {
+            const sourceDataReal = fs.realpathSync(effectiveSourceData);
+            if (
+                !isSameDirectory(source, sourceDataReal) &&
+                (isPathInsideOrSame(sourceDataReal, target) ||
+                    isPathInsideOrSame(target, sourceDataReal))
+            ) {
+                throw new Error('overlapping-directory');
+            }
+        }
+        if (!exists) {
+            return { target, mode: 'migrate', exists: false };
+        }
+        const mode = detectStorageDirectoryMode({
+            entries: fs.readdirSync(target),
+            isAnchorDir: isSameDirectory(target, anchorDirectory),
+        });
+        if (mode === 'non-empty') {
+            throw new Error('directory-not-empty');
+        }
+        return { target, mode, exists: true };
     };
 
-    const migrate = (rawTarget) => {
-        const target = validateTarget(rawTarget);
-        const staging = fs.mkdtempSync(
-            path.join(path.dirname(target), '.cabin-config-'),
-        );
+    const validateTarget = (rawTarget, options = {}) =>
+        inspectTarget(rawTarget, options).target;
+
+    const migrate = (rawTarget, { allowCreate = false } = {}) => {
+        const sourceDataDir = resolveSourceDataDirectory();
+        const inspection = inspectTarget(rawTarget, {
+            allowCreate,
+            sourceDataDirectory: sourceDataDir,
+        });
+        if (inspection.mode !== 'migrate') {
+            throw new Error('directory-not-empty');
+        }
+        const { target, exists } = inspection;
+        let createdTarget = false;
+        if (!exists) {
+            fs.mkdirSync(target, { recursive: true });
+            createdTarget = true;
+        }
+        const staging = fs.mkdtempSync(path.join(target, '.cabin-staging-'));
+        const stagingName = path.basename(staging);
+        let committed = false;
         try {
             for (const name of CONFIG_ENTRIES) {
                 const source = path.join(currentDirectory, name);
                 if (!fs.existsSync(source)) continue;
-                copyConfigurationEntry(source, path.join(staging, name));
+                copyStrictEntry(source, path.join(staging, name));
             }
-            // Browser profiles, SQLite databases, and kernels stay at the original data path.
-            const settingsFile = path.join(staging, 'app-settings.json');
-            const settings = fs.existsSync(settingsFile)
-                ? JSON.parse(fs.readFileSync(settingsFile, 'utf8'))
+            const sourceLogs = path.join(currentDirectory, 'logs');
+            if (fs.existsSync(sourceLogs)) {
+                copyLogsDir(sourceLogs, path.join(staging, 'logs'));
+            }
+            for (const name of DATA_FILES) {
+                const source = path.join(sourceDataDir, name);
+                const dest = path.join(staging, name);
+                if (!fs.existsSync(source) || fs.existsSync(dest)) continue;
+                copyStrictEntry(source, dest);
+            }
+            const sourceEnvironments = path.join(sourceDataDir, 'environments');
+            if (fs.existsSync(sourceEnvironments)) {
+                copyDataTree(
+                    sourceEnvironments,
+                    path.join(staging, 'environments'),
+                    {
+                        rootRealPath: fs.realpathSync(sourceEnvironments),
+                        skipEphemeralLocks: true,
+                        preserveInternalSymlinks: true,
+                    },
+                );
+            }
+            const sourceKernels = path.join(sourceDataDir, 'kernels');
+            if (fs.existsSync(sourceKernels)) {
+                copyDataTree(sourceKernels, path.join(staging, 'kernels'), {
+                    rootRealPath: fs.realpathSync(sourceKernels),
+                    skipEphemeralLocks: false,
+                    preserveInternalSymlinks: true,
+                });
+            }
+
+            const sourceSettingsFile = path.join(
+                currentDirectory,
+                'app-settings.json',
+            );
+            const hadSourceSettings = fs.existsSync(sourceSettingsFile);
+            const stagedSettingsFile = path.join(staging, 'app-settings.json');
+            const settings = fs.existsSync(stagedSettingsFile)
+                ? JSON.parse(fs.readFileSync(stagedSettingsFile, 'utf8'))
                 : {};
-            if (!settings.dataPath) settings.dataPath = currentDirectory;
-            fs.writeFileSync(settingsFile, JSON.stringify(settings), {
+            settings.dataPath = target;
+            if (!hadSourceSettings) {
+                settings.initialSetupCompleted = false;
+            } else if (settings.initialSetupCompleted === undefined) {
+                settings.initialSetupCompleted = true;
+            }
+            fs.writeFileSync(stagedSettingsFile, JSON.stringify(settings), {
                 mode: 0o600,
             });
-            validateTarget(target);
+
+            const concurrentEntries = fs
+                .readdirSync(target)
+                .filter(
+                    (name) =>
+                        name !== stagingName &&
+                        !(
+                            isSameDirectory(target, anchorDirectory) &&
+                            name === LOCATION_FILE
+                        ),
+                );
+            if (concurrentEntries.length > 0) {
+                throw new Error('directory-not-empty');
+            }
+
             for (const name of fs.readdirSync(staging)) {
-                copyConfigurationEntry(
+                fs.renameSync(
                     path.join(staging, name),
                     path.join(target, name),
                 );
             }
             writeLocation({ directory: target });
             currentDirectory = target;
+            committed = true;
         } finally {
-            // Only the unique staging directory created above is removed.
             fs.rmSync(staging, { recursive: true, force: true });
+            if (!committed && createdTarget) {
+                try {
+                    fs.rmdirSync(target);
+                } catch {
+                    // Keep target if anything else wrote into it concurrently.
+                }
+            }
         }
+    };
+
+    const switchToExisting = (rawTarget) => {
+        const sourceDataDir = resolveSourceDataDirectory();
+        const inspection = inspectTarget(rawTarget, {
+            allowCreate: false,
+            sourceDataDirectory: sourceDataDir,
+        });
+        if (inspection.mode !== 'switch') {
+            throw new Error('invalid-directory');
+        }
+        const { target } = inspection;
+        const isSelfContained =
+            fs.existsSync(path.join(target, 'chrome-environments.db')) ||
+            fs.existsSync(path.join(target, 'environments')) ||
+            fs.existsSync(path.join(target, 'kernels'));
+        const settingsFile = path.join(target, 'app-settings.json');
+        if (
+            isSelfContained &&
+            fs.existsSync(settingsFile) &&
+            !fs.lstatSync(settingsFile).isSymbolicLink()
+        ) {
+            try {
+                const settings = JSON.parse(
+                    fs.readFileSync(settingsFile, 'utf8'),
+                );
+                if (
+                    settings &&
+                    typeof settings === 'object' &&
+                    (!settings.dataPath ||
+                        !isSameDirectory(settings.dataPath, target))
+                ) {
+                    settings.dataPath = target;
+                    writeJsonAtomic(settingsFile, settings);
+                }
+            } catch {
+                // Never fail or overwrite a corrupt settings file during switch.
+            }
+        }
+        writeLocation({ directory: target });
+        currentDirectory = target;
     };
 
     return {
@@ -149,18 +400,28 @@ export function createConfigurationDirectoryManager({
                     typeof state.directory !== 'string' ||
                     !path.isAbsolute(state.directory) ||
                     !fs.existsSync(state.directory)
-                )
+                ) {
                     throw new Error('configuration-directory-unavailable');
+                }
                 currentDirectory = state.directory;
                 if (state.pendingDirectory) {
                     try {
-                        migrate(state.pendingDirectory);
+                        if (state.pendingMode === 'switch') {
+                            switchToExisting(state.pendingDirectory);
+                        } else {
+                            migrate(state.pendingDirectory, {
+                                allowCreate: Boolean(state.pendingAllowCreate),
+                            });
+                        }
                     } catch (error) {
                         migrationFailed = true;
                         migrationFailureCode =
-                            typeof error?.code === 'string'
+                            typeof error?.code === 'string' && error.code
                                 ? error.code
-                                : 'copy-failed';
+                                : typeof error?.message === 'string' &&
+                                    error.message
+                                  ? error.message
+                                  : 'copy-failed';
                         writeLocation({ directory: currentDirectory });
                     }
                 }
@@ -174,12 +435,17 @@ export function createConfigurationDirectoryManager({
             fs.mkdirSync(currentDirectory, { recursive: true });
             return currentDirectory;
         },
+        inspectTarget,
         validateTarget,
-        scheduleChange(target) {
+        scheduleChange(target, options = {}) {
+            const inspected = inspectTarget(target, options);
             writeLocation({
                 directory: currentDirectory,
-                pendingDirectory: validateTarget(target),
+                pendingDirectory: inspected.target,
+                pendingMode: inspected.mode,
+                pendingAllowCreate: Boolean(options?.allowCreate),
             });
+            return inspected;
         },
         cancelChange() {
             writeLocation({ directory: currentDirectory });

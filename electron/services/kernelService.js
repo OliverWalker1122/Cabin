@@ -13,6 +13,10 @@ import {
     getAllowedSingboxReleases,
     getKernelUpdateSummary,
 } from '../domain/kernelPolicy.js';
+import {
+    resolveKernelEntryPaths,
+    toRelativeKernelSubpath,
+} from '../domain/storagePathPolicy.js';
 
 export { assertOfficialGitHubUrl };
 
@@ -442,14 +446,15 @@ export class KernelManager {
         }
         try {
             const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            const kernelsDir = this.getKernelsDir();
             const kernels = Array.isArray(raw.kernels) ? raw.kernels : [];
-            const validKernels = kernels.filter(
-                (item) =>
-                    item &&
-                    typeof item.id === 'string' &&
-                    typeof item.executablePath === 'string' &&
-                    fs.existsSync(item.executablePath),
-            );
+            const validKernels = kernels
+                .map((item) =>
+                    resolveKernelEntryPaths(item, kernelsDir, (target) =>
+                        fs.existsSync(target),
+                    ),
+                )
+                .filter(Boolean);
             const activeKernelId = validKernels.some(
                 (k) => k.id === raw.activeKernelId,
             )
@@ -459,13 +464,13 @@ export class KernelManager {
             const singboxKernels = Array.isArray(raw.singboxKernels)
                 ? raw.singboxKernels
                 : [];
-            const validSingbox = singboxKernels.filter(
-                (item) =>
-                    item &&
-                    typeof item.id === 'string' &&
-                    typeof item.executablePath === 'string' &&
-                    fs.existsSync(item.executablePath),
-            );
+            const validSingbox = singboxKernels
+                .map((item) =>
+                    resolveKernelEntryPaths(item, kernelsDir, (target) =>
+                        fs.existsSync(target),
+                    ),
+                )
+                .filter(Boolean);
             const activeSingboxId = validSingbox.some(
                 (k) => k.id === raw.activeSingboxId,
             )
@@ -491,9 +496,38 @@ export class KernelManager {
     writeManifest(manifest) {
         const dir = this.getKernelsDir();
         fs.mkdirSync(dir, { recursive: true });
+        const annotate = (items) =>
+            (Array.isArray(items) ? items : []).map((item) => {
+                if (!item || typeof item !== 'object') return item;
+                const relativeInstallDir = toRelativeKernelSubpath(
+                    item.installDir,
+                    dir,
+                );
+                const relativeExecutablePath = toRelativeKernelSubpath(
+                    item.executablePath,
+                    dir,
+                );
+                const copy = { ...item };
+                if (relativeInstallDir) {
+                    copy.relativeInstallDir = relativeInstallDir;
+                } else {
+                    delete copy.relativeInstallDir;
+                }
+                if (relativeExecutablePath) {
+                    copy.relativeExecutablePath = relativeExecutablePath;
+                } else {
+                    delete copy.relativeExecutablePath;
+                }
+                return copy;
+            });
+        const payload = {
+            ...manifest,
+            kernels: annotate(manifest?.kernels),
+            singboxKernels: annotate(manifest?.singboxKernels),
+        };
         fs.writeFileSync(
             this.getManifestPath(),
-            JSON.stringify(manifest, null, 2),
+            JSON.stringify(payload, null, 2),
             'utf8',
         );
     }

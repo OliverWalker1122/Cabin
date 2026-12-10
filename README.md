@@ -34,7 +34,7 @@ npm run dev
 
 The first launch guides you through installing `sing-box` and `fingerprint-chromium`, with official GitHub links to verify their sources. You can also install later. Use **Settings → Components** to manage components or specify the executable path of an installed Google Chrome. Both browsers use Chromium’s Blink rendering engine. The desktop defaults to Monochrome. The optional Cabin palette takes its navy, cyan and orange from the capsule icon. Both palettes support light and dark appearance.
 
-Fresh installations use a `Cabin` configuration and data directory (`%APPDATA%\Cabin` on Windows). Upgrades continue reading existing `multichrome` settings. Choose an empty writable folder under **Settings → General → Configuration Directory → Change Folder** to copy configuration and restart. The original configuration is retained and browser data stays in place. Uninstalling the application or changing its installation location does not clear this user data.
+Fresh installations default to a `Cabin` data directory (`%APPDATA%\Cabin` on Windows) and let you choose a different folder—such as a non-system drive like `D:\CabinData`—during first-run setup before downloading `sing-box` and `fingerprint-chromium`. Upgrades continue reading existing `multichrome` settings. Under **Settings → General → Storage → Data Directory → Change Folder**, you can migrate settings, proxies, browser profiles, and downloaded components together into an empty folder (keeping the original as a backup) or switch directly to an existing Cabin data folder without overwriting it. Uninstalling the application or changing its installation directory does not touch your data folder.
 
 ## Open your first profile
 

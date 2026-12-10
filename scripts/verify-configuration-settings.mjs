@@ -13,8 +13,10 @@ const project = path.resolve(
 );
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cabin-settings-'));
 const source = path.join(fixture, 'Original Config');
-const target = path.join(fixture, 'Selected Config');
-await fs.mkdir(target);
+const firstRunTarget = path.join(fixture, 'FirstRun CabinData');
+const migratedTarget = path.join(fixture, 'Migrated CabinData');
+await fs.mkdir(firstRunTarget);
+await fs.mkdir(migratedTarget);
 const childEnv = {
     ...process.env,
     SKIP_DOTENV: 'true',
@@ -63,24 +65,73 @@ async function closeApplication() {
         }
     }
 }
+async function waitForGracefulExit(appInstance) {
+    await new Promise((resolve, reject) => {
+        if (appInstance.process().exitCode !== null) return resolve();
+        const timeout = setTimeout(
+            () => reject(new Error('Storage directory restart did not exit')),
+            15000,
+        );
+        appInstance.process().once('exit', () => {
+            clearTimeout(timeout);
+            resolve();
+        });
+    });
+}
 const deadline = setTimeout(() => {
     console.error('[FAIL] Settings verification timed out');
     void closeApplication().finally(() => process.exit(1));
-}, 90000);
+}, 120000);
 try {
+    // 1. First-run onboarding: pick unified data folder BEFORE installing components
     application = await launch();
     let page = await application.firstWindow();
     page.setDefaultTimeout(15000);
     await page.getByTestId('initial-setup-dialog').waitFor();
+    await page.getByTestId('initial-setup-data-path').waitFor();
     await capture(page, 'settings-first-run');
     const originalSettings = await page.evaluate(() =>
         window.electronAPI.settings.getSettings(),
     );
     assert.equal(originalSettings.requireHealthCheckOnLaunch, true);
     assert.equal(originalSettings.initialSetupCompleted, false);
+
+    await application.evaluate(({ app, dialog }, target) => {
+        app.relaunch = () => {};
+        dialog.showOpenDialog = async () => ({
+            canceled: false,
+            filePaths: [target],
+        });
+    }, firstRunTarget);
+    await page.getByTestId('initial-setup-change-dir').click();
+    await page.getByTestId('initial-setup-confirm-dir').waitFor();
+    await page.getByTestId('initial-setup-confirm-dir').click();
+    await waitForGracefulExit(application);
+
+    // Reopen after first-run directory switch: onboarding must remain open on the chosen folder
+    application = await launch();
+    page = await application.firstWindow();
+    page.setDefaultTimeout(15000);
+    await page.getByTestId('initial-setup-dialog').waitFor();
+    assert.equal(
+        await application.evaluate(({ app }) => app.getPath('userData')),
+        firstRunTarget,
+    );
+    const switchedFirstRunSettings = await page.evaluate(() =>
+        window.electronAPI.settings.getSettings(),
+    );
+    assert.equal(switchedFirstRunSettings.dataPath, firstRunTarget);
+    assert.equal(switchedFirstRunSettings.initialSetupCompleted, false);
+    assert.equal(switchedFirstRunSettings.requireHealthCheckOnLaunch, true);
+    console.log(
+        '[PASS] First-run unified data directory selection persists across restart before component install',
+    );
+
+    // 2. First-run component installation with failure retry & completion persistence
     const status = await page.evaluate(() =>
         window.electronAPI.kernels.getStatus(),
     );
+    assert.equal(status.kernelsDir, path.join(firstRunTarget, 'kernels'));
     // Simulate downloads only in this isolated app. Never contact a release server.
     await application.evaluate(({ ipcMain }, status) => {
         const state = {
@@ -158,12 +209,14 @@ try {
     console.log(
         '[PASS] First-run component installation, error recovery, and completion persistence (simulated downloads)',
     );
+
+    // 3. Create profile + seed synthetic kernels inside firstRunTarget, then migrate all data to migratedTarget
     // A generated token belongs only to this disposable fixture and is never printed.
     const originalToken = await page.evaluate(() =>
         window.electronAPI.automation.getToken(),
     );
     assert.ok(originalToken);
-    await page.evaluate(() =>
+    const createdEnv = await page.evaluate(() =>
         window.electronAPI.chromeEnvironments.create(
             'Directory migration fixture',
             'Fixture',
@@ -171,14 +224,73 @@ try {
             { browserEngine: 'system-chrome' },
         ),
     );
+    assert.ok(
+        createdEnv.dataDir.startsWith(path.join(firstRunTarget, 'environments')),
+    );
+    await fs.writeFile(
+        path.join(createdEnv.dataDir, 'synthetic-marker.txt'),
+        'profile-payload',
+    );
+    const syntheticFpExe = path.join(
+        firstRunTarget,
+        'kernels',
+        'fingerprint-chromium-142.0.0.1',
+        process.platform === 'win32' ? 'chrome.exe' : 'chrome',
+    );
+    const syntheticSbExe = path.join(
+        firstRunTarget,
+        'kernels',
+        'sing-box',
+        'sing-box-1.14.4',
+        process.platform === 'win32' ? 'sing-box.exe' : 'sing-box',
+    );
+    await fs.mkdir(path.dirname(syntheticFpExe), { recursive: true });
+    await fs.mkdir(path.dirname(syntheticSbExe), { recursive: true });
+    await fs.writeFile(syntheticFpExe, 'synthetic-fp-binary');
+    await fs.writeFile(syntheticSbExe, 'synthetic-sb-binary');
+    await fs.writeFile(
+        path.join(firstRunTarget, 'kernels', 'manifest.json'),
+        JSON.stringify({
+            activeKernelId: 'fixture-fp',
+            kernels: [
+                {
+                    id: 'fixture-fp',
+                    kind: 'fingerprint-chromium',
+                    name: 'Fixture FP',
+                    version: '142.0.0.1',
+                    installDir: path.dirname(syntheticFpExe),
+                    executablePath: syntheticFpExe,
+                    source: 'github-release',
+                },
+            ],
+            activeSingboxId: 'fixture-sb',
+            singboxKernels: [
+                {
+                    id: 'fixture-sb',
+                    kind: 'sing-box',
+                    name: 'Fixture SB',
+                    version: '1.14.4',
+                    installDir: path.dirname(syntheticSbExe),
+                    executablePath: syntheticSbExe,
+                    source: 'github-release',
+                },
+            ],
+        }),
+    );
+
     await application.close();
-    console.log('[CHECK] Reopening the completed first-run fixture');
+    console.log('[CHECK] Reopening completed fixture to test unified migration');
     application = await launch();
     page = await application.firstWindow();
     page.setDefaultTimeout(15000);
     await page.getByRole('button', { name: /^Settings\b/ }).click();
     await page.getByTestId('change-config-directory').waitFor();
     assert.equal(await page.getByTestId('initial-setup-dialog').count(), 0);
+    assert.equal(
+        await page.getByTestId('storage-data-directory').inputValue(),
+        firstRunTarget,
+    );
+
     await application.evaluate(({ app, dialog }, target) => {
         // The test owns the subsequent launch, while the real graceful shutdown still runs.
         app.relaunch = () => {};
@@ -186,7 +298,7 @@ try {
             canceled: false,
             filePaths: [target],
         });
-    }, target);
+    }, migratedTarget);
     await page.getByTestId('change-config-directory').click();
     await page
         .getByRole('button', { name: 'Copy and Restart', exact: true })
@@ -195,22 +307,13 @@ try {
     await page
         .getByRole('button', { name: 'Copy and Restart', exact: true })
         .click();
-    console.log('[CHECK] Waiting for graceful configuration restart');
-    await new Promise((resolve, reject) => {
-        if (application.process().exitCode !== null) return resolve();
-        const timeout = setTimeout(
-            () => reject(new Error('Configuration restart did not exit')),
-            15000,
-        );
-        application.process().once('exit', () => {
-            clearTimeout(timeout);
-            resolve();
-        });
-    });
+    console.log('[CHECK] Waiting for graceful unified migration restart');
+    await waitForGracefulExit(application);
+
     application = await launch();
     application.process().stderr?.on('data', (chunk) => {
         const match = String(chunk).match(
-            /Configuration directory migration failed: ([A-Z_]+)/,
+            /Configuration directory migration failed: ([A-Za-z0-9_-]+)/,
         );
         if (match) console.error(`[FAIL] Configuration migration: ${match[1]}`);
     });
@@ -219,12 +322,12 @@ try {
     await page.getByRole('button', { name: /^Settings\b/ }).waitFor();
     assert.equal(
         await application.evaluate(({ app }) => app.getPath('userData')),
-        target,
+        migratedTarget,
     );
     const restored = await page.evaluate(() =>
         window.electronAPI.settings.getSettings(),
     );
-    assert.equal(restored.dataPath, source);
+    assert.equal(restored.dataPath, migratedTarget);
     assert.equal(restored.initialSetupCompleted, true);
     assert.equal(restored.requireHealthCheckOnLaunch, true);
     assert.ok(
@@ -233,17 +336,83 @@ try {
         )) === originalToken,
         'The isolated access token must remain decryptable after migration',
     );
-    assert.ok(
-        (
-            await page.evaluate(() =>
-                window.electronAPI.chromeEnvironments.getAll(),
-            )
-        ).some((item) => item.name === 'Directory migration fixture'),
+    const migratedEnvs = await page.evaluate(() =>
+        window.electronAPI.chromeEnvironments.getAll(),
     );
-    await fs.access(path.join(source, 'app-settings.json'));
-    await fs.access(path.join(target, 'app-settings.json'));
+    const migratedProfile = migratedEnvs.find(
+        (item) => item.name === 'Directory migration fixture',
+    );
+    assert.ok(migratedProfile);
+    assert.ok(
+        migratedProfile.dataDir.startsWith(
+            path.join(migratedTarget, 'environments'),
+        ),
+        `Profile dataDir must relocate into migrated target, got ${migratedProfile.dataDir}`,
+    );
+    assert.equal(
+        await fs.readFile(
+            path.join(migratedProfile.dataDir, 'synthetic-marker.txt'),
+            'utf8',
+        ),
+        'profile-payload',
+    );
+    const migratedKernels = await page.evaluate(() =>
+        window.electronAPI.kernels.getStatus(),
+    );
+    assert.equal(migratedKernels.activeKernelId, 'fixture-fp');
+    assert.equal(migratedKernels.activeSingboxId, 'fixture-sb');
+    assert.ok(
+        migratedKernels.installedKernels[0].executablePath.startsWith(
+            path.join(migratedTarget, 'kernels'),
+        ),
+    );
+    assert.ok(
+        migratedKernels.installedSingbox[0].executablePath.startsWith(
+            path.join(migratedTarget, 'kernels'),
+        ),
+    );
+    // Original folder remains intact as backup
+    await fs.access(path.join(firstRunTarget, 'app-settings.json'));
+    await fs.access(path.join(migratedTarget, 'app-settings.json'));
     console.log(
-        '[PASS] Configuration folder UI, graceful restart, original data retention, and encrypted token recovery',
+        '[PASS] Unified data migration relocates profiles, kernels, settings, and encrypted token while preserving backup',
+    );
+
+    // 4. Switch directly to an existing Cabin data folder without overwriting
+    await page.getByRole('button', { name: /^Settings\b/ }).click();
+    await page.getByTestId('change-config-directory').waitFor();
+    await application.evaluate(({ app, dialog }, target) => {
+        app.relaunch = () => {};
+        dialog.showOpenDialog = async () => ({
+            canceled: false,
+            filePaths: [target],
+        });
+    }, firstRunTarget);
+    await page.getByTestId('change-config-directory').click();
+    await page
+        .getByRole('button', { name: 'Switch and Restart', exact: true })
+        .waitFor();
+    await page
+        .getByRole('button', { name: 'Switch and Restart', exact: true })
+        .click();
+    await waitForGracefulExit(application);
+
+    application = await launch();
+    page = await application.firstWindow();
+    page.setDefaultTimeout(15000);
+    await page.getByRole('button', { name: /^Settings\b/ }).waitFor();
+    assert.equal(
+        await application.evaluate(({ app }) => app.getPath('userData')),
+        firstRunTarget,
+    );
+    assert.equal(
+        await page.evaluate(() =>
+            window.electronAPI.settings.getSettings().then((s) => s.dataPath),
+        ),
+        firstRunTarget,
+    );
+    console.log(
+        '[PASS] Direct switch to an existing Cabin data folder preserves existing files without overwriting',
     );
 } finally {
     await closeApplication();

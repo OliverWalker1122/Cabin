@@ -15,16 +15,27 @@ import {
 import {
     ArrowDownloadRegular,
     BoxRegular,
+    FolderOpenRegular,
     WindowMultipleRegular,
 } from '@fluentui/react-icons';
-import type { KernelDownloadProgress, KernelStatus } from '../../types';
+import type {
+    KernelDownloadProgress,
+    KernelStatus,
+    StorageDirectoryInfo,
+    StorageTargetInspection,
+} from '../../types';
 import { useI18n } from '../../i18n';
-import { kernelApi } from '../../services';
+import { kernelApi, systemApi } from '../../services';
 import ComponentReleaseLink from './ComponentReleaseLink';
 import { cleanIpcError } from './settingsShared';
 import { useSettingsStyles } from './settingsStyles';
 
+interface PendingStorageTarget extends StorageTargetInspection {
+    allowCreate?: boolean;
+}
+
 interface InitialSetupDialogProps {
+    dataDirectory?: string;
     status: KernelStatus;
     singboxReady: boolean;
     onStatusChange: (status: KernelStatus) => void;
@@ -32,18 +43,24 @@ interface InitialSetupDialogProps {
 }
 
 const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
+    dataDirectory = '',
     status,
     singboxReady,
     onStatusChange,
     onComplete,
 }) => {
-    const { locale, t } = useI18n();
+    const { isEn, locale, t } = useI18n();
     const styles = useSettingsStyles();
     const [busy, setBusy] = useState(false);
+    const [dirBusy, setDirBusy] = useState(false);
     const [error, setError] = useState('');
     const [progress, setProgress] = useState<KernelDownloadProgress | null>(
         null,
     );
+    const [storageInfo, setStorageInfo] =
+        useState<StorageDirectoryInfo | null>(null);
+    const [pendingTarget, setPendingTarget] =
+        useState<PendingStorageTarget | null>(null);
     const cancelled = useRef(false);
     const hasSingbox = singboxReady || Boolean(status.activeSingboxId);
     const hasFingerprint = Boolean(
@@ -62,6 +79,64 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
 
     useEffect(() => kernelApi.onDownloadProgress(setProgress), []);
 
+    useEffect(() => {
+        let active = true;
+        void systemApi
+            .getStorageInfo()
+            .then((info) => {
+                if (active && info) setStorageInfo(info);
+            })
+            .catch(() => {
+                // Fall back to settings.dataPath.
+            });
+        return () => {
+            active = false;
+        };
+    }, [dataDirectory]);
+
+    const currentDirectory = storageInfo?.dataDirectory || dataDirectory;
+    const recommendedDirectory = storageInfo?.recommendedDirectory || null;
+    const actionsDisabled = busy || dirBusy;
+
+    const inspectDirectory = async (targetPath: string, allowCreate = false) => {
+        try {
+            setError('');
+            const inspected = await systemApi.inspectStorageTarget(targetPath, {
+                allowCreate,
+            });
+            setPendingTarget({ ...inspected, allowCreate });
+        } catch (err) {
+            setError(cleanIpcError(err, locale));
+        }
+    };
+
+    const selectDataDirectory = async () => {
+        try {
+            setError('');
+            const result = await systemApi.selectFolder();
+            if (!result.canceled && result.filePaths[0]) {
+                await inspectDirectory(result.filePaths[0], false);
+            }
+        } catch (err) {
+            setError(cleanIpcError(err, locale));
+        }
+    };
+
+    const confirmDataDirectory = async () => {
+        if (!pendingTarget) return;
+        setDirBusy(true);
+        setError('');
+        try {
+            await systemApi.changeConfigDir(pendingTarget.targetPath, {
+                allowCreate: pendingTarget.allowCreate,
+            });
+        } catch (err) {
+            setError(cleanIpcError(err, locale));
+            setDirBusy(false);
+            setPendingTarget(null);
+        }
+    };
+
     const finish = async () => {
         setBusy(true);
         setError('');
@@ -77,6 +152,7 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
     const install = async () => {
         setBusy(true);
         setError('');
+        setPendingTarget(null);
         cancelled.current = false;
         try {
             if (!hasSingbox) {
@@ -135,11 +211,125 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                     <DialogContent>
                         <p>
                             {t(
-                                '先安装推荐组件，准备好代理连接和独立指纹浏览器。',
-                                'Install the recommended components for proxy connections and isolated fingerprint browsing.',
+                                '先确认数据目录，再安装推荐组件以准备代理连接和独立指纹浏览器。',
+                                'Confirm your data folder first, then install the recommended components for proxy connections and isolated fingerprint browsing.',
                             )}
                         </p>
                         <div className={styles.listStack}>
+                            <div
+                                className={styles.subPanel}
+                                data-testid="initial-setup-storage"
+                            >
+                                <div className={styles.row}>
+                                    <span>
+                                        <FolderOpenRegular />{' '}
+                                        {t('数据目录', 'Data Directory')}
+                                    </span>
+                                    <Button
+                                        size="small"
+                                        appearance="outline"
+                                        disabled={actionsDisabled}
+                                        data-testid="initial-setup-change-dir"
+                                        onClick={() =>
+                                            void selectDataDirectory()
+                                        }
+                                    >
+                                        {t('更改目录', 'Change Folder')}
+                                    </Button>
+                                </div>
+                                {currentDirectory && (
+                                    <span
+                                        className={styles.monoValue}
+                                        data-testid="initial-setup-data-path"
+                                    >
+                                        {currentDirectory}
+                                    </span>
+                                )}
+                                <span className={styles.detailHint}>
+                                    {t(
+                                        '配置、浏览器环境与下载的组件都将统一存放在此目录，独立于程序安装目录。',
+                                        'Settings, browser profiles, and downloaded components are stored together here, separate from the install folder.',
+                                    )}
+                                </span>
+                                {recommendedDirectory && !pendingTarget && (
+                                    <div className={styles.row}>
+                                        <span className={styles.detailHint}>
+                                            {isEn
+                                                ? `Suggested folder on your install drive: ${recommendedDirectory}`
+                                                : `建议使用安装盘独立目录：${recommendedDirectory}`}
+                                        </span>
+                                        <Button
+                                            size="small"
+                                            appearance="subtle"
+                                            disabled={actionsDisabled}
+                                            data-testid="initial-setup-use-recommended"
+                                            onClick={() =>
+                                                void inspectDirectory(
+                                                    recommendedDirectory,
+                                                    true,
+                                                )
+                                            }
+                                        >
+                                            {isEn
+                                                ? `Use ${recommendedDirectory}`
+                                                : `使用此目录`}
+                                        </Button>
+                                    </div>
+                                )}
+                                {pendingTarget && (
+                                    <div className={styles.detailFooter}>
+                                        <div className={styles.listStack}>
+                                            <span className={styles.detailHint}>
+                                                {pendingTarget.mode === 'switch'
+                                                    ? t(
+                                                          '检测到已有 Cabin 数据目录，将直接切换并重启，不会覆盖目录内已有文件：',
+                                                          'Existing Cabin data detected. Switch directly and restart without overwriting files:',
+                                                      )
+                                                    : t(
+                                                          '将把全部数据目录更改到以下位置并重启，随后继续组件安装：',
+                                                          'Switch the unified data folder to the location below and restart before installing components:',
+                                                      )}
+                                            </span>
+                                            <span className={styles.monoValue}>
+                                                {pendingTarget.targetPath}
+                                            </span>
+                                        </div>
+                                        <div className={styles.detailActions}>
+                                            <Button
+                                                size="small"
+                                                disabled={dirBusy}
+                                                onClick={() =>
+                                                    setPendingTarget(null)
+                                                }
+                                            >
+                                                {t('取消', 'Cancel')}
+                                            </Button>
+                                            <Button
+                                                size="small"
+                                                appearance="primary"
+                                                disabled={dirBusy}
+                                                data-testid="initial-setup-confirm-dir"
+                                                onClick={() =>
+                                                    void confirmDataDirectory()
+                                                }
+                                            >
+                                                {dirBusy
+                                                    ? t('正在重启…', 'Restarting…')
+                                                    : pendingTarget.mode ===
+                                                        'switch'
+                                                      ? t(
+                                                            '切换并重启',
+                                                            'Switch and Restart',
+                                                        )
+                                                      : t(
+                                                            '确认并重启',
+                                                            'Confirm and Restart',
+                                                        )}
+                                            </Button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
                             <div className={styles.subPanel}>
                                 <div className={styles.row}>
                                     <span>
@@ -229,7 +419,7 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                             </Button>
                         ) : (
                             <Button
-                                disabled={busy}
+                                disabled={actionsDisabled}
                                 data-testid="initial-setup-skip"
                                 onClick={() => void finish()}
                             >
@@ -238,7 +428,7 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                         )}
                         <Button
                             appearance="primary"
-                            disabled={busy}
+                            disabled={actionsDisabled}
                             icon={ready ? undefined : <ArrowDownloadRegular />}
                             data-testid="initial-setup-install"
                             onClick={() => void (ready ? finish() : install())}

@@ -93,7 +93,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const { showNotification } = useNotification();
     const hostPlatform = systemApi.getPlatform() || 'win32';
 
-    const [dataPath, setDataPath] = useDraftField(currentSettings.dataPath || '');
     const [proxyEnabled, setProxyEnabled] = useDraftField(
         Boolean(currentSettings.globalProxy?.enabled),
     );
@@ -132,7 +131,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
     const baselineFp = normalizeFpState(currentSettings.fingerprint);
     const isDirty =
-        dataPath.trim() !== (currentSettings.dataPath || '') ||
         proxyEnabled !== Boolean(currentSettings.globalProxy?.enabled) ||
         proxyAddress.trim() !== (currentSettings.globalProxy?.address || '') ||
         startupUrl.trim() !== (currentSettings.startupUrl || '') ||
@@ -160,26 +158,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         ),
     );
 
-    const handleSelectFolder = async () => {
-        try {
-            if (!systemApi.hasSettingsApi()) return;
-            const result = await systemApi.selectFolder();
-            if (result && !result.canceled && result.filePaths.length > 0) {
-                setDataPath(result.filePaths[0]);
-                setError('');
-            }
-        } catch {
-            setError(
-                t(
-                    '选择目录失败，请手动输入路径。',
-                    'Failed to select folder. Enter the path manually.',
-                ),
-            );
-        }
-    };
-
     const handleReset = () => {
-        setDataPath(currentSettings.dataPath || '');
         setProxyEnabled(Boolean(currentSettings.globalProxy?.enabled));
         setProxyAddress(currentSettings.globalProxy?.address || '');
         setStartupUrl(currentSettings.startupUrl || '');
@@ -200,7 +179,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
     const handleSave = async () => {
         if (saving) return false;
-        if (!dataPath.trim()) {
+        const effectiveDataPath = (currentSettings.dataPath || '').trim();
+        if (!effectiveDataPath) {
             onTabChange('general');
             setError(t('数据目录不能为空', 'Data directory cannot be empty'));
             return false;
@@ -220,7 +200,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
             setSaving(true);
             setError('');
             const ok = await onSave({
-                dataPath: dataPath.trim(),
+                dataPath: effectiveDataPath,
                 globalProxy: {
                     enabled: proxyEnabled,
                     address: proxyAddress.trim(),
@@ -292,7 +272,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
     const showFormHeaderActions =
         isDirty ||
-        activeTab === 'general' ||
         activeTab === 'browser' ||
         activeTab === 'privacy';
 
@@ -381,12 +360,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                     {activeTab === 'general' && (
                         <GeneralSettingsSection
                             hasUnsavedChanges={isDirty || saving}
-                            dataPath={dataPath}
-                            onDataPathChange={(next) => {
-                                setDataPath(next);
-                                setError('');
-                            }}
-                            onSelectFolder={() => void handleSelectFolder()}
+                            dataPath={currentSettings.dataPath || ''}
                             coreInfo={coreInfo}
                             theme={theme}
                             onThemeChange={(next) => {

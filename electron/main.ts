@@ -44,7 +44,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 app.setName('multichrome');
 const appData = app.getPath('appData');
 const explicitDirectory = process.env.MULTICHROME_USER_DATA || app.commandLine.getSwitchValue('user-data-dir');
-const directoryManager = createConfigurationDirectoryManager({ appData, explicitDirectory });
+const installDirectory = app.isPackaged ? path.dirname(process.execPath) : '';
+const directoryManager = createConfigurationDirectoryManager({ appData, explicitDirectory, installDirectory });
 app.setPath('userData', directoryManager.lockDirectory);
 
 // Only one process may own the stored proxy configuration and local listeners.
@@ -436,14 +437,24 @@ app.whenReady().then(() => {
         ipcMain,
         directoryManager,
         isEnglishLocale,
+        getDataPath: () =>
+            settingsRepository.getSettings().dataPath || app.getPath('userData'),
+        getConfigDirectory: () => app.getPath('userData'),
+        appDataPath: appData,
+        execPath: process.execPath,
+        isPackaged: app.isPackaged,
         canRestart: () => !checkingQuit && environmentService.getRunningEnvironmentSummary().count === 0
             && !kernelService.getStatus().downloading && !kernelService.getStatus().downloadingSingbox,
-        restart: (target: string) => performGracefulQuit(false, target),
+        restart: (request: {
+            target: string;
+            allowCreate?: boolean;
+            sourceDataDirectory?: string;
+        }) => performGracefulQuit(false, request),
     });
     if (directoryManager.migrationFailed) {
         log.error('Configuration directory migration failed:', directoryManager.migrationFailureCode);
-        dialog.showErrorBox(isEnglishLocale() ? 'Configuration directory unchanged' : '配置目录未更改',
-            isEnglishLocale() ? 'Copying configuration failed. Cabin is using the original directory; the original data is intact.' : '配置复制失败，Cabin 已继续使用原目录，原数据完整保留。');
+        dialog.showErrorBox(isEnglishLocale() ? 'Data directory unchanged' : '数据目录未更改',
+            isEnglishLocale() ? 'Moving the data directory failed. Cabin is using the original directory; all original data is intact.' : '数据目录迁移失败，Cabin 已继续使用原目录，原数据完整保留。');
     }
 
     // Asynchronously prune rolling audit log files older than 7 days without blocking startup
@@ -483,7 +494,11 @@ app.on('window-all-closed', () => {
 
 async function performGracefulQuit(
     closeAllEnvironmentsFirst = false,
-    nextConfigDirectory?: string,
+    nextDirectoryRequest?: {
+        target: string;
+        allowCreate?: boolean;
+        sourceDataDirectory?: string;
+    },
 ): Promise<void> {
     if (quitReady || checkingQuit) return;
     checkingQuit = true;
@@ -546,7 +561,12 @@ async function performGracefulQuit(
             }
         }
 
-        if (nextConfigDirectory) directoryManager.scheduleChange(nextConfigDirectory);
+        if (nextDirectoryRequest) {
+            directoryManager.scheduleChange(nextDirectoryRequest.target, {
+                allowCreate: nextDirectoryRequest.allowCreate,
+                sourceDataDirectory: nextDirectoryRequest.sourceDataDirectory,
+            });
+        }
         await automationService.shutdown();
         await proxyCoordinator.shutdown();
         unsubscribeEnvStatus();
@@ -562,7 +582,7 @@ async function performGracefulQuit(
         windowHighlightOverlay.destroy();
         trayManager.destroy();
         quitReady = true;
-        if (nextConfigDirectory) app.relaunch();
+        if (nextDirectoryRequest) app.relaunch();
         app.quit();
     } catch {
         log.error('关闭内置代理失败，请重试退出');
@@ -576,7 +596,7 @@ async function performGracefulQuit(
         );
     } finally {
         checkingQuit = false;
-        if (nextConfigDirectory && !quitReady) directoryManager.cancelChange();
+        if (nextDirectoryRequest && !quitReady) directoryManager.cancelChange();
         if (!quitReady) proxyCoordinator.closing = false;
     }
 }
