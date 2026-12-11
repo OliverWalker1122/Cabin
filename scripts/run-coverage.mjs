@@ -9,6 +9,7 @@
  * Usage:
  *   npm run test:coverage
  *   node scripts/run-coverage.mjs --badge-out=coverage.svg --json-out=coverage-badge.json
+ *   node scripts/run-coverage.mjs --badge-out=coverage.svg --json-out=coverage-badge.json --tests-badge-out=tests.svg --tests-json-out=test-badge.json
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,12 +17,21 @@ import { spawnSync } from 'node:child_process';
 import { renderBadgeSvg } from './generate-badge-svg.mjs';
 
 function parseArgs(argv) {
-    const opts = { badgeOut: '', jsonOut: '' };
+    const opts = {
+        badgeOut: '',
+        jsonOut: '',
+        testsBadgeOut: '',
+        testsJsonOut: '',
+    };
     for (const arg of argv) {
         if (arg.startsWith('--badge-out=')) {
             opts.badgeOut = arg.slice('--badge-out='.length);
         } else if (arg.startsWith('--json-out=')) {
             opts.jsonOut = arg.slice('--json-out='.length);
+        } else if (arg.startsWith('--tests-badge-out=')) {
+            opts.testsBadgeOut = arg.slice('--tests-badge-out='.length);
+        } else if (arg.startsWith('--tests-json-out=')) {
+            opts.testsJsonOut = arg.slice('--tests-json-out='.length);
         }
     }
     return opts;
@@ -100,6 +110,20 @@ console.log(
 );
 console.log('==================================================');
 
+const passRate =
+    totalTests > 0
+        ? ((passTests / totalTests) * 100).toFixed(
+              totalTests === passTests ? 0 : 1,
+          )
+        : '0';
+const testsColor = failTests === 0 && totalTests > 0 ? '16a34a' : 'dc2626';
+const testsBadgePayload = {
+    schemaVersion: 1,
+    label: 'tests',
+    message: `${passTests}/${totalTests} passed (${passRate}%)`,
+    color: testsColor,
+};
+
 if (opts.jsonOut) {
     fs.mkdirSync(path.dirname(path.resolve(opts.jsonOut)), { recursive: true });
     fs.writeFileSync(
@@ -119,6 +143,29 @@ if (opts.badgeOut) {
         color: `#${badgePayload.color}`,
     });
     fs.writeFileSync(opts.badgeOut, svg, 'utf8');
+}
+
+if (opts.testsJsonOut) {
+    fs.mkdirSync(path.dirname(path.resolve(opts.testsJsonOut)), {
+        recursive: true,
+    });
+    fs.writeFileSync(
+        opts.testsJsonOut,
+        JSON.stringify(testsBadgePayload, null, 2) + '\n',
+        'utf8',
+    );
+}
+
+if (opts.testsBadgeOut) {
+    fs.mkdirSync(path.dirname(path.resolve(opts.testsBadgeOut)), {
+        recursive: true,
+    });
+    const svg = renderBadgeSvg({
+        label: testsBadgePayload.label,
+        message: testsBadgePayload.message,
+        color: `#${testsBadgePayload.color}`,
+    });
+    fs.writeFileSync(opts.testsBadgeOut, svg, 'utf8');
 }
 
 if (process.env.GITHUB_STEP_SUMMARY) {

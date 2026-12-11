@@ -51,7 +51,20 @@ jobs:
         run: npm run prepare:singbox
 
       - name: Run unit & integration tests with V8 code coverage
-        run: npm run test:coverage
+        run: node scripts/run-coverage.mjs --badge-out=coverage/badges/coverage.svg --json-out=coverage/badges/coverage-badge.json --tests-badge-out=coverage/badges/tests.svg --tests-json-out=coverage/badges/test-badge.json
+
+      - name: Upload test & coverage badges
+        if: (success() || failure()) && matrix.os == 'ubuntu-24.04' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-badges
+          path: |
+            coverage/badges/coverage.svg
+            coverage/badges/coverage-badge.json
+            coverage/badges/tests.svg
+            coverage/badges/test-badge.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Build renderer & Electron main
         run: npm run build
@@ -63,3 +76,53 @@ jobs:
       - name: Exercise the Cabin desktop GUI with isolated profiles
         if: runner.os == 'Linux'
         uses: ./.github/actions/verify-desktop-gui
+
+  update-badges:
+    name: Update Badges
+    needs: verify
+    if: (success() || failure()) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Download generated badges
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: ci-badges
+          path: coverage/badges
+
+      - name: Publish test & coverage badges to badges branch
+        shell: bash
+        run: |
+          if [ ! -f coverage/badges/tests.svg ] || [ ! -f coverage/badges/coverage.svg ]; then
+            echo "Badge files not found; skipping publish."
+            exit 0
+          fi
+          TMP_BADGE_DIR="$(mktemp -d)"
+          git fetch origin badges:refs/remotes/origin/badges 2>/dev/null || true
+          if git show-ref --verify --quiet refs/remotes/origin/badges; then
+            git worktree add "$TMP_BADGE_DIR/repo" origin/badges
+          else
+            git worktree add --orphan -b badges "$TMP_BADGE_DIR/repo"
+          fi
+          cp coverage/badges/test-badge.json "$TMP_BADGE_DIR/repo/test-badge.json"
+          cp coverage/badges/tests.svg "$TMP_BADGE_DIR/repo/tests.svg"
+          cp coverage/badges/coverage-badge.json "$TMP_BADGE_DIR/repo/coverage-badge.json"
+          cp coverage/badges/coverage.svg "$TMP_BADGE_DIR/repo/coverage.svg"
+          cd "$TMP_BADGE_DIR/repo"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add test-badge.json tests.svg coverage-badge.json coverage.svg
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ci): update live test and coverage badges"
+            git push origin HEAD:refs/heads/badges
+          fi
+          cd "$GITHUB_WORKSPACE"
+          git worktree remove --force "$TMP_BADGE_DIR/repo" || true
+          rm -rf "$TMP_BADGE_DIR"

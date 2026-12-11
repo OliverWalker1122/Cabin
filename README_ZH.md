@@ -1,20 +1,32 @@
 <div align="center">
 
-<img src="assets/icon.png" alt="Cabin 的双太空舱图标" width="72" />
+<img src="assets/icon.png" alt="Cabin" width="72" />
 
 # Cabin
 
 **专为任意 AI Agent 打造的开源本地指纹浏览器**
 
+[![CI](https://github.com/OliverWalker1122/Cabin/actions/workflows/ci.yml/badge.svg)](https://github.com/OliverWalker1122/Cabin/actions/workflows/ci.yml)
+[![Release](https://github.com/OliverWalker1122/Cabin/actions/workflows/release.yml/badge.svg)](https://github.com/OliverWalker1122/Cabin/actions/workflows/release.yml)
+[![Tests](https://raw.githubusercontent.com/OliverWalker1122/Cabin/badges/tests.svg)](https://github.com/OliverWalker1122/Cabin/actions/workflows/ci.yml)
+[![Coverage](https://raw.githubusercontent.com/OliverWalker1122/Cabin/badges/coverage.svg)](https://github.com/OliverWalker1122/Cabin/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/OliverWalker1122/Cabin?label=release&color=0969da)](https://github.com/OliverWalker1122/Cabin/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)](https://github.com/OliverWalker1122/Cabin/releases)
+[![License](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20Commercial-orange.svg)](LICENSE)
+
 [English](README.md) · 简体中文
 
-[产品特色](#为什么选择-cabin) · [安装引导](#安装与首次初始化) · [手动使用教程](#手动使用教程) · [AI 接入教程](#ai-agent-接入教程) · [安全与验证](#安全验证与平台支持)
+[简介](#简介) · [核心特色](#核心特色) · [安装](#安装与初始化) · [手动教程](#手动使用教程) · [AI 接入教程](#ai-agent-接入教程) · [测试与覆盖率](#本地测试与覆盖率) · [文档](#文档) · [许可证](#许可证)
 
 </div>
 
+---
+
+## 简介
+
 **Cabin 是一款开源、本地优先（Local-First）的指纹浏览器（防关联多账号浏览器），核心设计是让任意 AI Agent 都能安全接入你的独立账号环境。**
 
-你可以为每个账号——无论是多个 AI 服务账号、TikTok/社媒矩阵、跨境电商店铺还是测试身份——分配独立的本地环境目录、持久化 C++ 级设备指纹（或系统官方 Google Chrome）以及 Fail-Closed 代理隧道。日常可以像普通指纹浏览器一样手动打开操作，也可以通过内置 **MCP + Guarded CDP** 让 **任意 AI Agent**（Claude Code、Cursor、Codex、Windsurf、Cline、Playwright/Puppeteer 或自研 Agent）直接接管**同一个已登录会话**——全程本地运行，零云端同步，无平台锁定。
+不同于依赖云端同步的传统商业指纹浏览器，也不同于每次冷启动丢登录态、易泄露代理或触发风控的裸跑无头脚本，Cabin 在你的本机为每个账号——AI 服务账号、TikTok/社媒矩阵、跨境电商店铺或测试身份——提供独立的环境目录、持久化 C++ 级设备指纹（或系统官方 Google Chrome）以及 Fail-Closed 代理隧道。日常可以手动打开操作，也可以通过内置 **MCP + Guarded CDP** 让 **任意 AI Agent**（Claude Code、Cursor、Codex、Windsurf、Cline、Playwright/Puppeteer 或自研 Agent）直接接管**同一个已登录会话**——零云端同步，无平台锁定。
 
 <p align="center">
   <img src="docs/images/overview-zh.png" alt="Cabin 桌面工作台展示隔离环境、绑定代理及浏览器运行状态" width="100%" />
@@ -22,18 +34,18 @@
 
 ---
 
-## 为什么选择 Cabin
+## 核心特色
 
 | 核心特色 | 实际能力 |
 | :--- | :--- |
 | **双引擎防关联 · 纯原生隐匿** | 每个环境可按需选用：**防关联浏览器**（`fingerprint-chromium`）为每个环境分配独立 32-bit 确定性指纹种子，在 C++ 底层隔离 Canvas、WebGL、Audio、字体、ClientRects 与硬件并发数，**默认零 JS 原型 Hook、零未打包扩展**；或选用**标准 Chrome**（系统官方 Google Chrome）搭配独立 `user-data-dir` 与原生 CDP 区域仿真，兼顾重要主号安全性。 |
 | **Fail-Closed 零泄露代理隔离** | 内置按需托管的 `sing-box` 代理引擎，支持 **HTTP、HTTPS、SOCKS5、VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC** 及指定网卡直连；支持分享链接、**Clash / Mihomo YAML 与 JSON** 一键粘贴与批量导入。绑定代理失效时**宁可阻断也绝不回退直连**，同步切断对应 CDP 会话，并强制阻断 **QUIC/UDP 绕过**、**WebRTC 真实 IP 泄露**与**本地 DNS 泄露**。 |
 | **开放协议，让任意 AI Agent 接入** | 清晰的**控制面 + 数据面**解耦：Cabin 内置 **MCP 服务**（Streamable HTTP + stdio）与 **本地 REST API** 负责环境调度、并发租约、换 IP、Cookie 与诊断；页面操作交给任意标准 **Guarded CDP** 客户端（`@playwright/mcp`、`chrome-devtools-mcp`、Playwright、Puppeteer 或自研脚本），不绑定任何特定 AI 厂商。 |
-| **Guarded CDP 防护与多 Agent 治理** | 网关层自动忽略外部自动化脚本覆盖 User-Agent、时区、语言、地理坐标、视口或新建空白无痕上下文（`Target.createBrowserContext`）的指令；内置**零扩展自动拟人化输入整形**，将瞬时点击、滚动与填表转化为自然贝塞尔轨迹与真人击键节奏；支持独占**环境租约**（防多 Agent 并发撞号，冲突返回 `409 PROFILE_LEASED`）与后台静默启动不抢焦点。 |
+| **Guarded CDP 防护与多 Agent 治理** | 网关层自动忽略外部自动化脚本覆盖 User-Agent、时区、语言、地理坐标或视口，并拦截新建空白无痕上下文（`Target.createBrowserContext`）；内置**零扩展自动拟人化输入整形**，将瞬时点击、滚动与填表转化为自然贝塞尔轨迹与真人击键节奏；支持独占**环境租约**（防多 Agent 并发撞号，冲突返回 `409 PROFILE_LEASED`）与后台静默启动不抢焦点。 |
 | **人工与 AI 共享同一持久会话** | 先手动登录一次，AI 即可复用同一个持久登录态；AI 执行过程中遇到验证码或二次验证（2FA）会自动暂停并标记待处理，人工直接切入该窗口完成验证后交回 AI。同时提供批量创建（单次最多 50 个并按顺序轮询分配代理）、分组/标签/常用收藏、窗口网格平铺、零扩展 JSON/Netscape Cookie 导入导出、手动「拟人输入」、保留 Cookie 清缓存及 7 天滚动 JSONL 审计日志。 |
 | **100% 本地优先 · 可审计验证** | 零云端同步、零遥测、无按席位订阅。环境数据、指纹种子、代理配置与内核全部保存在你指定的本地目录；代理凭据与自动化访问密钥经系统密钥链（`safeStorage`）加密保存；支持 `scrypt + AES-256-GCM` 离线加密备份（`.mcbackup`）；外部自动化默认关闭且仅监听 `127.0.0.1`；可选组件经官方 GitHub Release SHA-256 校验后安装。 |
 
-### 任意 AI Agent 如何接入 Cabin
+### 架构一览
 
 ```text
 任意 AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / 自研脚本）
@@ -54,11 +66,18 @@
 
 ---
 
-## 安装与首次初始化
+## 安装与初始化
 
-### 方式一：下载桌面安装包（推荐）
+### 下载桌面安装包（推荐）
 
 前往 **[GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases)** 下载最新版本（`0.19.2`）安装包（`Windows x64 .exe`、`Linux x64 .AppImage / .deb`、`macOS Apple Silicon .dmg / .zip`）。版本变更见 [更新日志](CHANGELOG.md#0192---2026-12-11)。
+
+可通过 Release 附带的 `SHA256SUMS.txt` 与 GitHub SLSA 构建溯源证明校验下载产物完整性：
+
+```bash
+sha256sum -c SHA256SUMS.txt
+gh attestation verify <downloaded-installer> --repo OliverWalker1122/Cabin
+```
 
 <details>
 <summary><strong>macOS（Apple Silicon）安装说明（ad-hoc 签名，未经 Apple 公证）</strong></summary>
@@ -69,7 +88,7 @@
 
 </details>
 
-### 方式二：从源码运行
+### 从源码运行
 
 安装 **Git** 与 **Node.js `22.23.4`**（与 CI 一致）后执行：
 
@@ -121,12 +140,12 @@ npm run dev
 2. 点击**启动**。全新安装默认开启启动前安全自检，会在打开窗口前核验代理出口 IP、时区/语言一致性、WebRTC 与 DNS 防泄露锁及内核状态。
 3. 在弹出的浏览器窗口中登录目标账号。之后每次打开该环境，Cookie、本地存储与硬件指纹都会持续保留在本机。
 
-### 第 4 步：常用多账号效率工具
+### 第 4 步：常用多账号工具与数据管理
 
-- **免扩展导入 / 导出 Cookie**：环境运行中打开**查看详情**，即可通过底层 CDP 导入或导出 JSON / Netscape 格式 Cookie，无需安装第三方扩展。
+- **免扩展导入 / 导出 Cookie**：环境运行中打开**查看详情**，即可通过底层 CDP 导入或导出 JSON / Netscape 格式 Cookie，无需安装第三方扩展。（从外部 Chromium 完整导入整个 Profile 目录已列入[路线图](ROADMAP_ZH.md)。）
 - **窗口平铺与一键定位**：同时打开多个账号时，可用工具栏一键网格平铺窗口，或在列表点击**定位**把对应账号窗口切到最前。
 - **拟人输入**：在运行中环境的 `···` 菜单点击**拟人输入**，可将文本按真人击键节奏输入到页面焦点处（适合禁止粘贴的场景）。
-- **界面配色**：在**设置 → 常规**中可切换默认黑白配色或 Cabin 太空舱配色（均支持浅色/深色外观）。
+- **数据目录、旧版合并与离线加密备份**：在**设置 → 常规**中可导出/恢复密码保护的 `.mcbackup`（`scrypt + AES-256-GCM`），自由切换或接回已有**数据目录**（空目录默认仅改指向，也可勾选复制并保留原目录作备份）；升级兼容旧版 `multichrome` 配置，支持**合并配置到此目录**而不搬动环境或内核。同页可切换默认黑白配色或 Cabin 太空舱配色（均支持浅色/深色）。
 
 ---
 
@@ -139,7 +158,7 @@ npm run dev
 1. 进入**设置 → 自动化与 MCP**。
 2. 打开**启用本地 CDP 与 MCP**。服务仅监听本机回环地址 `http://127.0.0.1:18922`（端口可改），并默认启用系统密钥链加密保护的随机访问密钥。
 3. 建议保持开启**CDP 自动拟人化输入**，让网关自动将 AI 的点击、滚动与输入整形为自然的人类节奏。
-4. （可选）开启**开机静默驻留托盘**，让 Cabin 在后台常驻（`--tray`），随时响应 AI 调用。
+4. （可选）开启**开机静默驻留托盘**（`--tray`），让 Cabin 在后台常驻，随时响应 AI 调用。
 5. 点击**测试连接**，确认显示「监听、鉴权和五项工具发现成功」。
 
 ### 第 2 步：一键复制完整接入配置（最快方式）
@@ -260,40 +279,46 @@ await page.goto('https://example.com');
 | `multichrome://diagnostics` | 实时查看活跃 Guarded CDP 会话、卡住的指令、断连原因与脱敏运行告警。 |
 | `multichrome://status` · `multichrome://profiles` | 查询当前自动化服务状态与脱敏环境列表。 |
 
-完整控制面、Guarded CDP 防护与 REST 协议细节见 [架构与自动化文档](docs/architecture_zh.md)。
-
 ---
 
-## 数据目录、加密备份与服务器运行
+## 本地测试与覆盖率
 
-- **自由管理数据目录与旧版兼容**：在**设置 → 常规 → 存储位置 → 数据目录 → 更改目录**中，可直接接回已有 Cabin 数据目录（不覆盖文件）；选择空目录时默认仅改指针，也可按需勾选复制现有设置、加密代理、环境与组件（保留原目录作备份）。升级时继续读取旧版 `multichrome` 配置；若旧版配置与数据分盘存放，可用**合并配置到此目录**合并配置而不搬动环境或内核，也不覆盖冲突文件。
-- **离线加密备份（`.mcbackup`）**：在**设置 → 常规**中可导出/恢复密码保护的 `.mcbackup`（`scrypt + AES-256-GCM`），覆盖设置、代理、环境元数据与 32-bit 指纹种子。从外部 Chromium 浏览器完整导入整个 Profile 目录已列入[路线图](ROADMAP_ZH.md)。
-- **托盘与服务器模式**：在有图形会话的 Linux 主机上，可使用 `--tray` 隐藏主窗口后台运行。无显示环境下直接通过 SSH 启动的 Linux 服务已列入[服务器路线图](ROADMAP_ZH.md)。
+Cabin 提供四层验证体系，内置原生 Node.js V8 代码覆盖率统计（`npm run test:coverage`）与桌面/MCP 端到端回归（详见 [docs/verification_zh.md](docs/verification_zh.md)）：
 
----
+| 层级 | 命令 | 覆盖与验证范围 |
+| :--- | :--- | :--- |
+| **L1 单元与集成测试（含 V8 覆盖率）** | `npm test` · `npm run test:coverage` | 验证领域策略、凭据恢复、代理配置、MCP/REST 与 CDP Guard 契约。主分支 CI 自动更新顶部测试通过率与覆盖率徽章。 |
+| **L2 核心安全与本地对抗 E2E** | `npm run test:e2e` | 离线覆盖 `fingerprint-chromium` 与系统 Chrome 双引擎：独立代理路由、断网 Fail-Closed 零直连泄露、WebRTC 防泄露、反 Hook（`lies=0`）与指纹确定性。 |
+| **L3 桌面与 MCP 客户端** | `npm run test:ui`（`-- --desktop-only`） | 在隔离数据目录中启动真实 Electron 窗口，验证页面交互、设置、批量操作及 `@playwright/mcp` / `chrome-devtools-mcp` / CDP 接入。 |
+| **L4 外网真站双内核抽检** | `npm run audit:live -- --proxy="<代理名>"` | 按需手动运行，通过真实代理分别实测双引擎在 CreepJS、BrowserScan、BrowserLeaks WebRTC 与 PixelScan 的表现。 |
 
-## 安全验证与平台支持
+外部自动化默认关闭，开启后仅监听 `127.0.0.1` 并强制校验访问密钥与回环 `Host`/`Origin`。本地可运行 `npm run ci` 执行完整 Lint、类型检查、单测与构建。
 
-外部自动化默认关闭，开启后仅监听 `127.0.0.1` 并强制校验访问密钥与回环 `Host`/`Origin`。绑定代理断开时，Cabin 会阻断该环境网络防止回退直连，并同步关闭受影响的 CDP 会话。复现方法见 [架构文档](docs/architecture_zh.md) 与 [验证文档](docs/verification_zh.md)。
-
-下表保留为 `0.18.2` 的历史桌面验证记录；当前 `0.19.2` 构建与安装包校验结果以 GitHub Actions 为准。
-
-| 平台 | 0.18.2 已记录的桌面验证 |
+| 平台 | 0.18.2 已记录的桌面验证（`0.19.2` 构建与安装包校验以 Actions 为准） |
 | :--- | :--- |
-| Windows x64 | 39 个桌面与客户端用例全部通过。打包后的可执行文件也通过了创建环境、退出并重新启动后恢复环境的检查。 |
-| Linux x64 | 在 WSL2 的 Ubuntu 22.04 中，原生 Linux Electron 使用 Xvfb 和 Openbox，通过了 26 个桌面用例。从 DEB 解包的应用也通过了创建环境和重启恢复检查。 |
-| macOS（Apple Silicon） | 尚无原生运行验收记录。发布时仅做构建、ARM64 架构与 ad-hoc 签名完整性校验，不额外申请 GUI 测试机。 |
-
-本地可运行 `npm run ci` 执行检查、单测与构建；在桌面会话中运行 `npm run test:ui -- --desktop-only` 会打开真实 Electron 窗口验证导航、环境管理与设置。更多见 [测试命令与记录](docs/verification_zh.md)。
+| Windows x64 | 39 个桌面与客户端用例全部通过；打包可执行文件通过创建环境与重启恢复检查。 |
+| Linux x64 | WSL2 Ubuntu 22.04（Xvfb + Openbox）下通过 26 个桌面用例；DEB 解包应用通过创建与重启恢复检查。 |
+| macOS（Apple Silicon） | 尚无原生运行验收记录；发布时校验构建、ARM64 架构与 ad-hoc 签名完整性，不额外申请 GUI 测试机。 |
 
 ---
 
-## 社区与项目文档
+## 文档
 
+- [产品定位](docs/product_zh.md) — 目标用户、典型场景与产品原则
+- [架构与核心机制](docs/architecture_zh.md) — 双引擎设计、Fail-Closed 代理策略、Guarded CDP、REST/MCP 控制面与分层结构
+- [测试体系与平台核验](docs/verification_zh.md) — 四层测试说明、外网检测观测与自动发布流程
+- [功能路线图](ROADMAP_ZH.md) — 当前进度、外部 Profile 迁入与无桌面 Linux 服务器规划（有图形会话的 Linux 当前可使用 `--tray` 后台运行）
+- [更新日志](CHANGELOG.md) — 版本发布历史（`0.19.2` 及历史版本）
+- [开发与构建指南](docs/development_zh.md) — 本地开发、测试命令与三端打包说明
+- [安全策略](SECURITY.md) — 安全模型与漏洞反馈方式
 - **社区**：[LINUX DO](https://linux.do/)
-- **文档**：[产品定位](docs/product_zh.md) · [架构与自动化](docs/architecture_zh.md) · [验证记录](docs/verification_zh.md) · [路线图](ROADMAP_ZH.md) · [更新日志](CHANGELOG.md)
-- **参与贡献**：[开发与打包](docs/development_zh.md) · [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md)
 
-## 开源许可与商业授权
+## 参与贡献
+
+欢迎提交 Issue、功能建议与 Pull Request。贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，并确认本地 `npm run ci` 全部通过。
+
+## 许可证
 
 Cabin 采用 **GNU AGPL v3.0（`AGPL-3.0-only`）与商业授权双许可**。个人及遵循 AGPL-3.0 的开源使用完全免费；如需闭源分发、闭源集成进商业产品/SaaS 服务，或豁免 AGPL-3.0 开源义务，请联系获取商业授权。Cabin 名称与双太空舱图标保留商标权。可选组件 `sing-box` 和 `fingerprint-chromium` 分别遵循各自的上游许可证。[开源许可证](LICENSE) · [商业授权与商标说明](COMMERCIAL-LICENSE.md)
+
+Cabin 是独立的开源项目，与 Google LLC 不存在隶属、认可或赞助关系。Google Chrome 是 Google LLC 的商标。
