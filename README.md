@@ -35,8 +35,8 @@ English · [简体中文](README_ZH.md)
 
 - **Dual-Engine Native Stealth**: Per-profile **`fingerprint-chromium` (Privacy Browser)** with deterministic 32-bit C++ fingerprint isolation (**zero JS hooks, zero extensions**) or **Official Google Chrome (Standard Chrome)**.
 - **Fail-Closed Zero-Leak Proxies**: Built-in `sing-box` supporting HTTP/HTTPS/SOCKS5/VLESS/VMess/Trojan/SS/Hysteria2/TUIC and Clash YAML/JSON import. Blocks QUIC/UDP, WebRTC, and local DNS leaks; never falls back to direct and cuts CDP if the proxy drops.
-- **Open Control Plane + Guarded CDP**: Built-in **MCP** (HTTP/stdio) and **REST** manage profiles, leases, IP rotation, and cookies; standard **Guarded CDP** lets `@playwright/mcp`, `chrome-devtools-mcp`, Playwright, and Puppeteer drive pages safely.
-- **Anti-Detection & Multi-Agent Safety**: Blocks external fingerprint/locale overrides and incognito contexts, shapes clicks/scrolls/typing into humanized Bezier curves and keystrokes, enforces exclusive profile leases (`409 PROFILE_LEASED`), and hands off CAPTCHA/2FA to a human.
+- **Open Control Plane + Guarded CDP**: Built-in **MCP** (HTTP/stdio) and **REST** manage profiles, IP rotation, and cookies; standard **Guarded CDP** lets `@playwright/mcp`, `chrome-devtools-mcp`, Playwright, and Puppeteer drive pages safely.
+- **Anti-Detection & Multi-Agent Isolation**: Blocks external fingerprint/locale overrides and incognito contexts, shapes clicks/scrolls/typing into humanized Bezier curves and keystrokes, and coordinates concurrent AI Agent sessions cleanly in the background.
 - **100% Local-First**: Zero cloud sync or telemetry. OS-keychain (`safeStorage`) credential encryption, `.mcbackup` (`scrypt + AES-256-GCM`) offline backups, loopback-only opt-in automation (`127.0.0.1`), and SHA-256 verified components.
 
 ```text
@@ -93,14 +93,14 @@ AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
    const { data } = await (await fetch('http://127.0.0.1:18922/api/v1/profiles/start', {
      method: 'POST',
      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-     body: JSON.stringify({ name: 'Profile-1', leaseOwner: 'agent-1' }),
+     body: JSON.stringify({ name: 'Profile-1' }),
    })).json();
    const browser = await chromium.connectOverCDP(data.wsEndpoint, { headers: { Authorization: `Bearer ${token}` } });
    const page = browser.contexts()[0].pages()[0] || (await browser.contexts()[0].newPage());
    ```
    *(Always reuse `browser.contexts()[0]` instead of `newContext()` to keep cookies and fingerprints intact.)*
 
-4. **Orchestrate & Hand Off**: Built-in MCP tools cover `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile`, and `manage_profile` (`create`, `clone`, `rotate_ip`, `clear_cache`, cookies, leases, checkpoints), plus `multichrome://playbook` and `multichrome://diagnostics`. When a site triggers CAPTCHA or 2FA, the AI flags a checkpoint — click **Locate** in Cabin, solve it manually, clear the flag, and continue.
+4. **Built-in MCP Tools**: Use `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile`, and `manage_profile` (`create`, `clone`, `rotate_ip`, `clear_cache`, `import_cookies`, `export_cookies`), plus `multichrome://playbook` and `multichrome://diagnostics` for autonomous inspection and recovery.
 
 ## Verification
 

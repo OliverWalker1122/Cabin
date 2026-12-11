@@ -32,8 +32,8 @@
 
 - **双引擎纯原生防关联**：按环境选用**防关联浏览器**（`fingerprint-chromium`，独立 32-bit C++ 确定性指纹，**默认零 JS Hook、零扩展**）或**标准 Chrome**（系统官方 Google Chrome）。
 - **Fail-Closed 零泄露代理**：内置 `sing-box`，支持 HTTP/HTTPS/SOCKS5/VLESS/VMess/Trojan/SS/Hysteria2/TUIC 及 Clash YAML/JSON 导入；强制阻断 QUIC/UDP、WebRTC 与本地 DNS 泄露，代理断线绝不回退直连并立即切断 CDP。
-- **控制面 + Guarded CDP 解耦**：内置 **MCP**（HTTP/stdio）与 **REST** 负责环境、租约、换 IP 与 Cookie；页面交互交给标准 `@playwright/mcp`、`chrome-devtools-mcp`、Playwright 或 Puppeteer。
-- **反检测与多 Agent 协同**：拦截外部覆盖指纹/时区/语言及新建空白无痕上下文，网关自动将点击/滚轮/输入整形为真人贝塞尔轨迹与击键节奏；支持独占租约锁（防撞号 `409 PROFILE_LEASED`）与验证码人工接手。
+- **控制面 + Guarded CDP 解耦**：内置 **MCP**（HTTP/stdio）与 **REST** 负责环境生命周期、换 IP 与 Cookie；页面交互交给标准 `@playwright/mcp`、`chrome-devtools-mcp`、Playwright 或 Puppeteer。
+- **反检测与多 Agent 并发**：拦截外部覆盖指纹/时区/语言及新建空白无痕上下文，网关自动将点击/滚轮/输入整形为真人贝塞尔轨迹与击键节奏，并支持多 AI Agent 后台并发隔离运行。
 - **100% 本地优先**：零云端同步、零遥测；凭据经系统密钥链（`safeStorage`）加密，支持 `.mcbackup`（`scrypt + AES-256-GCM`）离线备份，自动化默认关闭且仅监听 `127.0.0.1`，组件经 SHA-256 校验。
 
 ```text
@@ -90,14 +90,14 @@ AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
    const { data } = await (await fetch('http://127.0.0.1:18922/api/v1/profiles/start', {
      method: 'POST',
      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-     body: JSON.stringify({ name: 'Profile-1', leaseOwner: 'agent-1' }),
+     body: JSON.stringify({ name: 'Profile-1' }),
    })).json();
    const browser = await chromium.connectOverCDP(data.wsEndpoint, { headers: { Authorization: `Bearer ${token}` } });
    const page = browser.contexts()[0].pages()[0] || (await browser.contexts()[0].newPage());
    ```
    （务必复用 `browser.contexts()[0]`，不要调用 `newContext()`，以保留登录态与指纹。）
 
-4. **工具与人机接手**：内置 MCP 提供 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile`、`manage_profile`（创建、克隆、换 IP、清缓存、Cookie、租约、断点标记）及 `multichrome://playbook`、`multichrome://diagnostics`。遇人机验证或 2FA 时 AI 会标记断点，在 Cabin 点**定位**手动通过后清除标记即可继续。
+4. **内置 MCP 工具**：提供 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile`、`manage_profile`（创建、克隆、换 IP、清缓存、导入/导出 Cookie）及 `multichrome://playbook`、`multichrome://diagnostics`，支持 AI Agent 自主排障与闭环执行。
 
 ## 测试与验证
 
