@@ -54,6 +54,8 @@ test('DevTools MCP outputs client-agnostic mcpServers JSON combining HTTP profil
                 args: [
                     '-y',
                     CHROME_DEVTOOLS_MCP_PACKAGE,
+                    '--no-usage-statistics',
+                    '--no-performance-crux',
                     '--wsEndpoint=ws://127.0.0.1:18924/t/••••••••••••/devtools/browser',
                 ],
             },
@@ -77,6 +79,8 @@ test('DevTools MCP outputs client-agnostic mcpServers JSON combining HTTP profil
                 args: [
                     '-y',
                     CHROME_DEVTOOLS_MCP_PACKAGE,
+                    '--no-usage-statistics',
+                    '--no-performance-crux',
                     '--browserUrl=http://127.0.0.1:18922',
                 ],
             },
@@ -143,6 +147,7 @@ test('CDP script generates Playwright connectOverCDP code with and without auth 
     assert.match(authed, /import \{ chromium \} from 'playwright';/);
     assert.match(authed, /const token = 'synthetic-token';/);
     assert.match(authed, /Authorization: `Bearer \$\{token\}`/);
+    assert.match(authed, /if \(!res\.ok\) throw new Error\(await res\.text\(\)\);/);
     assert.match(authed, /chromium\.connectOverCDP\(data\.wsEndpoint/);
 
     const unauthed = buildAutomationSnippet({
@@ -167,6 +172,7 @@ test('buildAgentPlaybook generates token-free neutral orchestration rules withou
             });
             assert.equal(playbook.includes('mc_live_'), false);
             assert.match(playbook, /idle/);
+            assert.match(playbook, /409 PROFILE_BUSY/);
             assert.match(playbook, /diagnostics/);
             assert.equal(/leaseOwner|release_lease|租约|checkpoint|captcha/i.test(playbook), false);
         }

@@ -33,8 +33,8 @@
 - **双引擎纯原生防关联**：按环境选用**防关联浏览器**（`fingerprint-chromium`，独立 32-bit C++ 确定性指纹，**默认零 JS Hook、零扩展**）或**标准 Chrome**（系统官方 Google Chrome）。
 - **Fail-Closed 零泄露代理**：内置 `sing-box`，支持 HTTP/HTTPS/SOCKS5/VLESS/VMess/Trojan/SS/Hysteria2/TUIC 及 Clash YAML/JSON 导入；强制阻断 QUIC/UDP、WebRTC 与本地 DNS 泄露，代理断线绝不回退直连并立即切断 CDP。
 - **控制面 + Guarded CDP 解耦**：内置 **MCP**（HTTP/stdio）与 **REST** 负责环境生命周期、换 IP 与 Cookie；页面交互交给标准 `@playwright/mcp`、`chrome-devtools-mcp`、Playwright 或 Puppeteer。
-- **反检测与多 Agent 并发**：拦截外部覆盖指纹/时区/语言及新建空白无痕上下文，网关自动将点击/滚轮/输入整形为真人贝塞尔轨迹与击键节奏，并支持多 AI Agent 后台并发隔离运行。
-- **100% 本地优先**：零云端同步、零遥测；凭据经系统密钥链（`safeStorage`）加密，支持 `.mcbackup`（`scrypt + AES-256-GCM`）离线备份，自动化默认关闭且仅监听 `127.0.0.1`，组件经 SHA-256 校验。
+- **反检测与多 Agent 隔离**：拦截外部覆盖指纹/时区/语言及新建空白无痕上下文，网关自动将点击/滚轮/输入整形为真人贝塞尔轨迹与击键节奏，并执行原子级单会话占用隔离（冲突时在接口与应用日志同步返回 `409 PROFILE_BUSY`）。
+- **100% 本地优先**：零云端同步、Cabin 本体零遥测；凭据经系统密钥链（`safeStorage`）加密，支持 `.mcbackup`（`scrypt + AES-256-GCM`）离线备份，自动化默认关闭且仅监听 `127.0.0.1`，组件经 SHA-256 校验。
 
 ```text
 AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
@@ -48,7 +48,7 @@ AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
 
 ## 安装
 
-- **桌面安装包（推荐）**：前往 [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases) 下载 `0.19.2`（`Windows .exe`、`Linux .AppImage / .deb`、`macOS Apple Silicon .dmg / .zip`），可用 `sha256sum -c SHA256SUMS.txt` 或 `gh attestation verify <file> --repo OliverWalker1122/Cabin` 校验完整性。
+- **桌面安装包（推荐）**：前往 [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases) 下载最新发行版（`Windows .exe`、`Linux .AppImage / .deb`、`macOS Apple Silicon .dmg / .zip`；`main` 分支未发布改动将于下一版本打包），可用 `sha256sum -c SHA256SUMS.txt` 或 `gh attestation verify <file> --repo OliverWalker1122/Cabin` 校验完整性。
   > macOS 包仅面向 Apple Silicon（`arm64`），采用 **ad-hoc 签名、未经 Apple 公证**，仅做构建与签名校验、未做实机验收；首次打开如被拦截，请按 [Apple“仍要打开”指引](https://support.apple.com/en-us/102445)放行。
 - **从源码运行**（需 Git + Node.js `22.23.4`）：
   ```bash
@@ -66,10 +66,10 @@ AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
 ## AI Agent 接入
 
 1. **开启本地服务**：进入**设置 → 自动化与 MCP**，打开**启用本地 CDP 与 MCP**（仅监听 `127.0.0.1:18922` 并校验访问密钥，建议保持开启**CDP 自动拟人化输入**），点击**测试连接**确认就绪。
-2. **一键复制配置**：展开**快速接入**，选择 **Playwright MCP**、**DevTools MCP** 或 **CDP 脚本**，点击**复制完整接入**（自动填入本地密钥并附带 AI 编排规则；请勿泄露，随时可点**重置密钥**吊销旧连接）。
+2. **一键复制配置**：展开**快速接入**，选择 **Playwright MCP**、**DevTools MCP** 或 **CDP 脚本**，点击**复制完整接入**（复制含配置块与 AI 编排规则的 Markdown 并自动填入本地密钥；请仅将配置块写入本地客户端配置——Claude Code/Cursor/Windsurf/Cline 用 JSON，Codex 用对应 TOML——切勿泄露，随时可点**重置密钥**吊销旧连接）。
 3. **粘贴到 AI 客户端或脚本**：
 
-   **MCP 客户端**（Claude Code、Cursor、Codex、Windsurf、Cline 等）：
+   **MCP 客户端**（默认槽单任务配置，适用 Claude Code、Cursor、Windsurf、Cline；Codex 请改写为 TOML）：
    ```json
    {
      "mcpServers": {
@@ -81,21 +81,23 @@ AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
      }
    }
    ```
-   （偏好 `chrome-devtools-mcp@1.14.0` 可在快速接入切到 **DevTools MCP** 标签；仅支持 stdio 的客户端可运行 `node scripts/mcp-stdio.mjs` 并传入 `MULTICHROME_API_URL` 与 `MULTICHROME_API_TOKEN`。）
+   （偏好 `chrome-devtools-mcp@1.14.0` 可在快速接入切到 **DevTools MCP** 标签，已默认禁用 `--no-usage-statistics --no-performance-crux`；仅支持 stdio 的客户端可运行 `node scripts/mcp-stdio.mjs` 并传入 `MULTICHROME_API_URL` 与 `MULTICHROME_API_TOKEN`。）
 
-   **Playwright / CDP 脚本**（适合多环境并发）：
+   **Playwright / CDP 脚本**（多环境并发推荐，需先安装 `npm i playwright`）：
    ```javascript
    import { chromium } from 'playwright';
    const token = process.env.CABIN_TOKEN;
-   const { data } = await (await fetch('http://127.0.0.1:18922/api/v1/profiles/start', {
+   const res = await fetch('http://127.0.0.1:18922/api/v1/profiles/start', {
      method: 'POST',
      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
      body: JSON.stringify({ name: 'Profile-1' }),
-   })).json();
+   });
+   if (!res.ok) throw new Error(await res.text());
+   const { data } = await res.json();
    const browser = await chromium.connectOverCDP(data.wsEndpoint, { headers: { Authorization: `Bearer ${token}` } });
    const page = browser.contexts()[0].pages()[0] || (await browser.contexts()[0].newPage());
    ```
-   （务必复用 `browser.contexts()[0]`，不要调用 `newContext()`，以保留登录态与指纹。）
+   （并发场景务必连接各环境专属 `wsEndpoint` 并复用 `browser.contexts()[0]`，不要调用 `newContext()`；任务结束断开 CDP 即可让环境立即回归空闲。）
 
 4. **内置 MCP 工具**：提供 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile`、`manage_profile`（创建、克隆、换 IP、清缓存、导入/导出 Cookie）及 `multichrome://playbook`、`multichrome://diagnostics`，支持 AI Agent 自主排障与闭环执行。
 
@@ -103,12 +105,12 @@ AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
 
 | 层级 | 命令 | 范围 |
 | :--- | :--- | :--- |
-| **L1 单测与 V8 覆盖率** | `npm test` · `npm run test:coverage` | 领域策略、代理、MCP/REST 与 CDP Guard 契约（主分支 CI 自动更新徽章） |
+| **L1 单测与 V8 覆盖率** | `npm test` · `npm run test:coverage` | 领域策略、代理、MCP/REST 与 CDP Guard 契约（徽章同步自 `main` 分支 Ubuntu CI） |
 | **L2 安全对抗 E2E** | `npm run test:e2e` | 双引擎离线代理隔离、断网零直连、WebRTC 防泄露与 `lies=0` 反 Hook |
-| **L3 桌面与 MCP** | `npm run test:ui`（`-- --desktop-only`） | Electron UI 与真实 Playwright/DevTools MCP 及 CDP 客户端 |
+| **L3 桌面与 MCP** | `npm run test:ui` · `npm run test:ui -- --desktop-only` | 完整桌面 GUI + 真实 Playwright/DevTools MCP 与 CDP 客户端（`--desktop-only` 仅跑桌面 GUI 子集） |
 | **L4 外网真站抽检** | `npm run audit:live -- --proxy="<代理名>"` | 按需双引擎抽检 CreepJS、BrowserScan、BrowserLeaks 与 PixelScan |
 
-本地运行 `npm run ci` 执行完整检查与构建。历史桌面验证记录（`0.18.2`）：Windows x64（`39/39`）、Linux x64 WSL2（`26/26`）、macOS Apple Silicon（仅构建/ARM64/签名校验）；当前 `0.19.2` 校验以 GitHub Actions 为准。详见[验证文档](docs/verification_zh.md)。
+本地运行 `npm run ci` 执行完整检查与构建。历史桌面验证记录（`0.18.2`）：Windows x64（`39/39`）、Linux x64 WSL2（`26/26`）、macOS Apple Silicon（仅构建/ARM64/签名校验）；最新 `main` 校验以 GitHub Actions 为准。详见[验证文档](docs/verification_zh.md)。
 
 ## 文档与社区
 

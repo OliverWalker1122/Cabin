@@ -771,7 +771,12 @@ test('By-name HTTP start/stop (/api/v1/profiles/start), self-discoverable 503 hi
         method: 'Browser.getVersion',
     });
     assert.equal(pingRes.result.echoedMethod, 'Browser.getVersion');
+    const postRestartClosed = new Promise((resolve) =>
+        postRestartWs.once('close', resolve),
+    );
     postRestartWs.close();
+    await postRestartClosed;
+    await new Promise((resolve) => setTimeout(resolve, 25));
 
     const stopByName = await httpRequest({
         port,

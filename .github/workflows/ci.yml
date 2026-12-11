@@ -51,10 +51,11 @@ jobs:
         run: npm run prepare:singbox
 
       - name: Run unit & integration tests with V8 code coverage
+        id: run_tests
         run: node scripts/run-coverage.mjs --badge-out=coverage/badges/coverage.svg --json-out=coverage/badges/coverage-badge.json --tests-badge-out=coverage/badges/tests.svg --tests-json-out=coverage/badges/test-badge.json
 
       - name: Upload test & coverage badges
-        if: (success() || failure()) && matrix.os == 'ubuntu-24.04' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: (success() || failure()) && steps.run_tests.outcome != 'skipped' && matrix.os == 'ubuntu-24.04' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v7
         with:
           name: ci-badges
@@ -63,7 +64,7 @@ jobs:
             coverage/badges/coverage-badge.json
             coverage/badges/tests.svg
             coverage/badges/test-badge.json
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
 
       - name: Build renderer & Electron main
@@ -85,28 +86,70 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
+      - name: Verify head SHA and badge artifact availability
+        id: preflight
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: |
+          set -euo pipefail
+          REMOTE_MAIN_SHA="$(git ls-remote origin refs/heads/main | awk '{print $1}')"
+          if [ -z "$REMOTE_MAIN_SHA" ]; then
+            echo "::error::Unable to resolve origin/main SHA."
+            exit 1
+          fi
+          if [ "$REMOTE_MAIN_SHA" != "$GITHUB_SHA" ]; then
+            echo "Skipping badge update: current SHA ($GITHUB_SHA) does not match origin/main ($REMOTE_MAIN_SHA)."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ARTIFACT_COUNT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '[.artifacts[] | select(.name == "ci-badges" and .expired == false)] | length')"
+          if [ "$ARTIFACT_COUNT" -eq 0 ]; then
+            if [ "$VERIFY_RESULT" = "success" ]; then
+              echo "::error::Expected ci-badges artifact is missing after successful verify job."
+              exit 1
+            fi
+            echo "No ci-badges artifact uploaded (verify failed before test step); skipping badge publish."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "should_publish=true" >> "$GITHUB_OUTPUT"
+
       - name: Download generated badges
+        if: steps.preflight.outputs.should_publish == 'true'
         uses: actions/download-artifact@v8
-        continue-on-error: true
         with:
           name: ci-badges
           path: coverage/badges
 
       - name: Publish test & coverage badges to badges branch
+        if: steps.preflight.outputs.should_publish == 'true'
         shell: bash
         run: |
-          if [ ! -f coverage/badges/tests.svg ] || [ ! -f coverage/badges/coverage.svg ]; then
-            echo "Badge files not found; skipping publish."
-            exit 0
-          fi
+          set -euo pipefail
+          for f in test-badge.json tests.svg coverage-badge.json coverage.svg; do
+            if [ ! -s "coverage/badges/$f" ]; then
+              echo "::error::Missing or empty badge artifact file: coverage/badges/$f"
+              exit 1
+            fi
+          done
           TMP_BADGE_DIR="$(mktemp -d)"
-          git fetch origin badges:refs/remotes/origin/badges 2>/dev/null || true
-          if git show-ref --verify --quiet refs/remotes/origin/badges; then
+          cleanup() {
+            cd "$GITHUB_WORKSPACE" || true
+            git worktree remove --force "$TMP_BADGE_DIR/repo" 2>/dev/null || true
+            rm -rf "$TMP_BADGE_DIR"
+          }
+          trap cleanup EXIT
+          REMOTE_BADGES="$(git ls-remote --heads origin badges)"
+          if [ -n "$REMOTE_BADGES" ]; then
+            git fetch --no-tags --depth=1 origin badges:refs/remotes/origin/badges
             git worktree add "$TMP_BADGE_DIR/repo" origin/badges
           else
             git worktree add --orphan -b badges "$TMP_BADGE_DIR/repo"
@@ -120,9 +163,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add test-badge.json tests.svg coverage-badge.json coverage.svg
           if ! git diff --cached --quiet; then
-            git commit -m "chore(ci): update live test and coverage badges"
+            git commit -m "chore(ci): update live test and coverage badges (${GITHUB_SHA:0:7})"
             git push origin HEAD:refs/heads/badges
           fi
-          cd "$GITHUB_WORKSPACE"
-          git worktree remove --force "$TMP_BADGE_DIR/repo" || true
-          rm -rf "$TMP_BADGE_DIR"

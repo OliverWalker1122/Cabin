@@ -36,8 +36,8 @@ English · [简体中文](README_ZH.md)
 - **Dual-Engine Native Stealth**: Per-profile **`fingerprint-chromium` (Privacy Browser)** with deterministic 32-bit C++ fingerprint isolation (**zero JS hooks, zero extensions**) or **Official Google Chrome (Standard Chrome)**.
 - **Fail-Closed Zero-Leak Proxies**: Built-in `sing-box` supporting HTTP/HTTPS/SOCKS5/VLESS/VMess/Trojan/SS/Hysteria2/TUIC and Clash YAML/JSON import. Blocks QUIC/UDP, WebRTC, and local DNS leaks; never falls back to direct and cuts CDP if the proxy drops.
 - **Open Control Plane + Guarded CDP**: Built-in **MCP** (HTTP/stdio) and **REST** manage profiles, IP rotation, and cookies; standard **Guarded CDP** lets `@playwright/mcp`, `chrome-devtools-mcp`, Playwright, and Puppeteer drive pages safely.
-- **Anti-Detection & Multi-Agent Isolation**: Blocks external fingerprint/locale overrides and incognito contexts, shapes clicks/scrolls/typing into humanized Bezier curves and keystrokes, and coordinates concurrent AI Agent sessions cleanly in the background.
-- **100% Local-First**: Zero cloud sync or telemetry. OS-keychain (`safeStorage`) credential encryption, `.mcbackup` (`scrypt + AES-256-GCM`) offline backups, loopback-only opt-in automation (`127.0.0.1`), and SHA-256 verified components.
+- **Anti-Detection & Multi-Agent Isolation**: Blocks external fingerprint/locale overrides and incognito contexts, shapes clicks/scrolls/typing into humanized Bezier curves and keystrokes, and enforces atomic single-owner CDP isolation (`409 PROFILE_BUSY` in both API/CDP responses and App Logs).
+- **100% Local-First**: Zero cloud sync or Cabin telemetry. OS-keychain (`safeStorage`) credential encryption, `.mcbackup` (`scrypt + AES-256-GCM`) offline backups, loopback-only opt-in automation (`127.0.0.1`), and SHA-256 verified components.
 
 ```text
 AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
@@ -51,7 +51,7 @@ AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
 
 ## Install
 
-- **Desktop Installer (Recommended)**: Download `0.19.2` from [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases) (`Windows .exe`, `Linux .AppImage / .deb`, `macOS Apple Silicon .dmg / .zip`). Verify with `sha256sum -c SHA256SUMS.txt` or `gh attestation verify <file> --repo OliverWalker1122/Cabin`.
+- **Desktop Installer (Recommended)**: Download the latest release from [GitHub Releases](https://github.com/OliverWalker1122/Cabin/releases) (`Windows .exe`, `Linux .AppImage / .deb`, `macOS Apple Silicon .dmg / .zip`; changes on `main` ship in the next release). Verify with `sha256sum -c SHA256SUMS.txt` or `gh attestation verify <file> --repo OliverWalker1122/Cabin`.
   > macOS builds target Apple Silicon (`arm64`), are **ad-hoc signed without Apple notarization**, and have build/signature checks without native runtime acceptance; allow via [Apple’s Open Anyway guide](https://support.apple.com/en-us/102445).
 - **Run from Source** (requires Git + Node.js `22.23.4`):
   ```bash
@@ -69,10 +69,10 @@ AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
 ## AI Agent Setup
 
 1. **Enable Local Service**: Go to **Settings → Automation & MCP**, turn on **Enable Local CDP & MCP** (`127.0.0.1:18922`, token-authenticated; keep **Humanize CDP Input** on), and click **Test connection**.
-2. **Copy Config (1 Click)**: Open **Quick Connect → Expand**, pick **Playwright MCP**, **DevTools MCP**, or **CDP Script**, and click **Copy Complete Setup** (includes your live token and AI playbook; keep private and rotate via **Reset token** anytime).
+2. **Copy Config (1 Click)**: Open **Quick Connect → Expand**, pick **Playwright MCP**, **DevTools MCP**, or **CDP Script**, and click **Copy Complete Setup** (copies Markdown with the config block + AI playbook and your live token; paste only the config block into your client's local config — JSON for Claude Code/Cursor/Windsurf/Cline, or TOML equivalents for Codex — keep private and rotate via **Reset token** anytime).
 3. **Paste Into Your AI Agent or Script**:
 
-   **MCP Agents** (Claude Code, Cursor, Codex, Windsurf, Cline, etc.):
+   **MCP Agents** *(single-task default-slot setup for Claude Code, Cursor, Windsurf, Cline; use TOML in Codex)*:
    ```json
    {
      "mcpServers": {
@@ -84,21 +84,23 @@ AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
      }
    }
    ```
-   *(Switch to **DevTools MCP** in Quick Connect for `chrome-devtools-mcp@1.14.0`; stdio-only clients can run `node scripts/mcp-stdio.mjs` with `MULTICHROME_API_URL` and `MULTICHROME_API_TOKEN`.)*
+   *(Switch to **DevTools MCP** in Quick Connect for `chrome-devtools-mcp@1.14.0` with `--no-usage-statistics --no-performance-crux`; stdio-only clients can run `node scripts/mcp-stdio.mjs` with `MULTICHROME_API_URL` and `MULTICHROME_API_TOKEN`.)*
 
-   **Playwright / CDP Scripts** (parallel multi-profile control):
+   **Playwright / CDP Scripts** *(parallel multi-profile isolation; requires `npm i playwright`)*:
    ```javascript
    import { chromium } from 'playwright';
    const token = process.env.CABIN_TOKEN;
-   const { data } = await (await fetch('http://127.0.0.1:18922/api/v1/profiles/start', {
+   const res = await fetch('http://127.0.0.1:18922/api/v1/profiles/start', {
      method: 'POST',
      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
      body: JSON.stringify({ name: 'Profile-1' }),
-   })).json();
+   });
+   if (!res.ok) throw new Error(await res.text());
+   const { data } = await res.json();
    const browser = await chromium.connectOverCDP(data.wsEndpoint, { headers: { Authorization: `Bearer ${token}` } });
    const page = browser.contexts()[0].pages()[0] || (await browser.contexts()[0].newPage());
    ```
-   *(Always reuse `browser.contexts()[0]` instead of `newContext()` to keep cookies and fingerprints intact.)*
+   *(For parallel agents, always connect to each profile's returned `wsEndpoint` and reuse `browser.contexts()[0]` instead of `newContext()`. Disconnect CDP when done to return the profile to `idle`.)*
 
 4. **Built-in MCP Tools**: Use `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile`, and `manage_profile` (`create`, `clone`, `rotate_ip`, `clear_cache`, `import_cookies`, `export_cookies`), plus `multichrome://playbook` and `multichrome://diagnostics` for autonomous inspection and recovery.
 
@@ -106,12 +108,12 @@ AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
 
 | Layer | Command | Scope |
 | :--- | :--- | :--- |
-| **L1 Unit & V8 Coverage** | `npm test` · `npm run test:coverage` | Domain policies, proxies, MCP/REST & CDP Guard contracts (badges updated by CI on `main`) |
+| **L1 Unit & V8 Coverage** | `npm test` · `npm run test:coverage` | Domain policies, proxies, MCP/REST & CDP Guard contracts (badges track Ubuntu CI on `main`) |
 | **L2 Security E2E** | `npm run test:e2e` | Offline dual-engine proxy isolation, fail-closed zero leak, WebRTC lock, `lies=0` anti-hook |
-| **L3 Desktop & MCP** | `npm run test:ui` (`-- --desktop-only`) | Electron UI flows and live Playwright/DevTools MCP & CDP clients |
+| **L3 Desktop & MCP** | `npm run test:ui` · `npm run test:ui -- --desktop-only` | Full desktop GUI + live Playwright/DevTools MCP & CDP clients (`--desktop-only` runs the desktop GUI subset) |
 | **L4 Live Audit** | `npm run audit:live -- --proxy="<Name>"` | Optional on-demand dual-engine audit on CreepJS, BrowserScan, BrowserLeaks & PixelScan |
 
-Run `npm run ci` locally for lint, type checks, tests, and build. Recorded desktop verification (`0.18.2`): Windows x64 (`39/39`), Linux x64 WSL2 (`26/26`), macOS Apple Silicon (build/ARM64/signature check only); current `0.19.2` checks run in GitHub Actions. See [Verification](docs/verification.md).
+Run `npm run ci` locally for lint, type checks, tests, and build. Recorded desktop verification (`0.18.2`): Windows x64 (`39/39`), Linux x64 WSL2 (`26/26`), macOS Apple Silicon (build/ARM64/signature check only); latest `main` checks run in GitHub Actions. See [Verification](docs/verification.md).
 
 ## Docs, Community & License
 

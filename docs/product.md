@@ -12,7 +12,7 @@ Cabin is an open-source, AI-first, local-first browser for people who work with 
 | TikTok, social media and store operators | See which client or shop is active and which proxy is bound to it. Keep results attributable to the right account when delegating work to AI. |
 | Those same users with existing automation or a server | Bring existing profiles and scripts and eventually run the same task on their own Linux server. The roadmap tracks migration and server support separately. |
 
-Consider an operator asking an AI client to summarize pending orders from shops A and B. The operator selects two profiles. The client reads each shop in its own session and labels the results by shop. If B requires sign-in, the operator should see that B needs attention and still receive the result for A. This is a design and acceptance scenario. The connected client implements the shop-specific steps.
+Consider an operator asking an AI client to summarize pending orders from shops A and B. The operator selects two profiles. The client reads each shop in its own session and labels the results by shop. If B requires re-authentication, the run should clearly report that B's session expired while still returning the result for A, leaving the next step to the connected client. This is a design and acceptance scenario. The connected client implements the shop-specific steps.
 
 ## Why an operator would choose Cabin
 

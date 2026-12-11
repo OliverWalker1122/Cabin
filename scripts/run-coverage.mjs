@@ -67,14 +67,20 @@ if (proc.stderr) {
 }
 
 // Parse test pass summary from Node's spec reporter
-const totalTests = Number((combined.match(/ℹ tests (\d+)/) || [])[1] || 0);
+const totalMatch = combined.match(/ℹ tests (\d+)/);
+const hasTestSummary = Boolean(totalMatch);
+const totalTests = Number((totalMatch || [])[1] || 0);
 const passTests = Number((combined.match(/ℹ pass (\d+)/) || [])[1] || 0);
 const failTests = Number((combined.match(/ℹ fail (\d+)/) || [])[1] || 0);
+const cancelledTests = Number((combined.match(/ℹ cancelled (\d+)/) || [])[1] || 0);
+const exitCode = typeof proc.status === 'number' ? proc.status : 1;
+const procOk = exitCode === 0;
 
 // Parse V8 overall coverage row: `ℹ all files | 82.45 | 73.12 | 87.90 |`
 const allFilesMatch = combined.match(
     /all files\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)\s*\|/,
 );
+const hasCoverageSummary = Boolean(allFilesMatch);
 const linePct = allFilesMatch ? Number(allFilesMatch[1]) : 0;
 const branchPct = allFilesMatch ? Number(allFilesMatch[2]) : 0;
 const funcPct = allFilesMatch ? Number(allFilesMatch[3]) : 0;
@@ -82,31 +88,49 @@ const funcPct = allFilesMatch ? Number(allFilesMatch[3]) : 0;
 const lineLabel = linePct.toFixed(1);
 const branchLabel = branchPct.toFixed(1);
 const funcLabel = funcPct.toFixed(1);
-const color =
-    failTests === 0 && linePct >= 80
-        ? '16a34a'
-        : failTests === 0 && linePct >= 65
-          ? 'ca8a04'
-          : 'dc2626';
+const testsHealthy =
+    procOk &&
+    hasTestSummary &&
+    failTests === 0 &&
+    cancelledTests === 0 &&
+    totalTests > 0;
+const color = !hasCoverageSummary || !testsHealthy
+    ? 'dc2626'
+    : linePct >= 80
+      ? '16a34a'
+      : linePct >= 65
+        ? 'ca8a04'
+        : 'dc2626';
+
+const sourceMeta = {
+    ...(process.env.GITHUB_SHA ? { commitSha: process.env.GITHUB_SHA } : {}),
+    runnerOs: process.env.RUNNER_OS || process.platform,
+    suite: 'l1-unit-integration',
+    exitCode,
+};
 
 const badgePayload = {
     schemaVersion: 1,
     label: 'coverage',
-    message: `${lineLabel}% lines`,
+    message: hasCoverageSummary ? `${lineLabel}% lines` : 'unavailable',
     color,
     metrics: {
+        hasCoverageSummary,
+        hasTestSummary,
         lines: linePct,
         branches: branchPct,
         functions: funcPct,
         testsTotal: totalTests,
         testsPassed: passTests,
         testsFailed: failTests,
+        testsCancelled: cancelledTests,
+        ...sourceMeta,
     },
 };
 
 console.log('\n==================================================');
 console.log(
-    `L1 V8 Code Coverage (prod modules): Lines ${lineLabel}% | Branches ${branchLabel}% | Functions ${funcLabel}% | Tests ${passTests}/${totalTests}`,
+    `L1 V8 Code Coverage (prod modules): Lines ${hasCoverageSummary ? `${lineLabel}%` : 'N/A'} | Branches ${hasCoverageSummary ? `${branchLabel}%` : 'N/A'} | Functions ${hasCoverageSummary ? `${funcLabel}%` : 'N/A'} | Tests ${hasTestSummary ? `${passTests}/${totalTests}` : 'no results'}${cancelledTests > 0 ? ` (${cancelledTests} cancelled)` : ''}`,
 );
 console.log('==================================================');
 
@@ -116,12 +140,25 @@ const passRate =
               totalTests === passTests ? 0 : 1,
           )
         : '0';
-const testsColor = failTests === 0 && totalTests > 0 ? '16a34a' : 'dc2626';
+const testsColor = testsHealthy ? '16a34a' : 'dc2626';
+const testsMessage = !hasTestSummary
+    ? 'no results'
+    : cancelledTests > 0
+      ? `${passTests}/${totalTests} passed (${cancelledTests} cancelled)`
+      : `${passTests}/${totalTests} passed (${passRate}%)`;
 const testsBadgePayload = {
     schemaVersion: 1,
     label: 'tests',
-    message: `${passTests}/${totalTests} passed (${passRate}%)`,
+    message: testsMessage,
     color: testsColor,
+    metrics: {
+        hasTestSummary,
+        testsTotal: totalTests,
+        testsPassed: passTests,
+        testsFailed: failTests,
+        testsCancelled: cancelledTests,
+        ...sourceMeta,
+    },
 };
 
 if (opts.jsonOut) {

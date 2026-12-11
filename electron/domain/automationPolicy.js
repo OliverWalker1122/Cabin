@@ -574,30 +574,12 @@ function checkKeys(args, keys) {
 }
 
 export function validateProfileAction(args, start = false) {
-    // Tolerate legacy lease fields quietly for backward compatibility while keeping
-    // concurrency coordination strictly internal and transparent.
-    const LEGACY_IGNORED_KEYS = new Set([
-        'leaseOwner',
-        'leaseTtlSeconds',
-        'forceLease',
-    ]);
-    const allowedKeys = start
-        ? ['profileId', 'name', 'setActive', 'background']
-        : ['profileId', 'name', 'clearCache'];
-    const unknownKeys = Object.keys(args).filter(
-        (key) => !allowedKeys.includes(key) && !LEGACY_IGNORED_KEYS.has(key),
+    checkKeys(
+        args,
+        start
+            ? ['profileId', 'name', 'setActive', 'background']
+            : ['profileId', 'name', 'clearCache', 'force'],
     );
-    if (unknownKeys.length > 0) {
-        throw createValidationError(
-            `Unknown tool argument(s): ${unknownKeys.join(', ')}. Allowed arguments: ${allowedKeys.join(', ')}`,
-            'INVALID_INPUT',
-            400,
-            {
-                unknownKeys,
-                allowedKeys: [...allowedKeys],
-            },
-        );
-    }
     const profileId = args.profileId == null ? undefined : validateUuid(args.profileId, 'profileId');
     const name = validateOptionalString(args.name, 'name', { maxLength: 120 });
     if (Boolean(profileId) === Boolean(name)) {
@@ -623,10 +605,14 @@ export function validateProfileAction(args, start = false) {
     if (args.clearCache !== undefined && typeof args.clearCache !== 'boolean') {
         throw createValidationError('clearCache must be a boolean', 'INVALID_INPUT', 400);
     }
+    if (args.force !== undefined && typeof args.force !== 'boolean') {
+        throw createValidationError('force must be a boolean', 'INVALID_INPUT', 400);
+    }
     return {
         profileId,
         name,
         ...(args.clearCache ? { clearCache: true } : {}),
+        ...(args.force ? { force: true } : {}),
     };
 }
 

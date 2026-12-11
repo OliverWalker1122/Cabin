@@ -692,16 +692,32 @@ export function createAutomationBackend({
                 if (filters.status === 'stopped' && env.isRunning) {
                     return false;
                 }
-                if (
-                    filters.status === 'idle' &&
-                    !isProfileIdleForAutomation({
-                        isRunning: env.isRunning,
-                        activeCdpSessions: sessionCount,
-                        inFlightLifecycleOps:
-                            inFlightOpsByProfile.get(env.id) || 0,
-                    })
-                ) {
-                    return false;
+                if (filters.status === 'idle') {
+                    const inFlightLifecycleOps =
+                        (coordinator.isProfileBusy?.(env.id) ? 1 : 0) +
+                        (inFlightOpsByProfile.get(env.id) || 0);
+                    const proxySummary = env.proxyId
+                        ? proxyMap.get(env.proxyId) || null
+                        : null;
+                    const proxyHealthy = !env.proxyId
+                        ? true
+                        : Boolean(
+                              proxySummary &&
+                                  proxySummary.status === 'running' &&
+                                  (typeof proxyManager?.isRunning !==
+                                      'function' ||
+                                      proxyManager.isRunning(env.proxyId)),
+                          );
+                    if (
+                        !isProfileIdleForAutomation({
+                            isRunning: env.isRunning,
+                            activeCdpSessions: sessionCount,
+                            inFlightLifecycleOps,
+                            proxyHealthy,
+                        })
+                    ) {
+                        return false;
+                    }
                 }
                 if (filters.query) {
                     const needle = filters.query.toLowerCase();
@@ -795,9 +811,25 @@ export function createAutomationBackend({
             background = true,
         } = {}) {
             return runProfileOperation({ profileId, name }, async (resolvedId) => {
-                await findProfileBySelector({
+                const { env: existingEnv } = await findProfileBySelector({
                     profileId: resolvedId,
                 });
+
+                const existingSessions =
+                    Number(cdpGuard?.getProfileSessionCount?.(resolvedId)) || 0;
+                if (existingSessions > 0) {
+                    throw createValidationError(
+                        `Profile "${existingEnv.name}" is already occupied by an active AI CDP session. Select another idle profile via list_profiles(status="idle") or disconnect the active CDP session first.`,
+                        'PROFILE_BUSY',
+                        409,
+                        {
+                            profileId: resolvedId,
+                            profileName: existingEnv.name,
+                            activeCdpSessions: existingSessions,
+                            hint: 'Call list_profiles(status="idle") to pick another available profile, or disconnect the existing CDP client first.',
+                        },
+                    );
+                }
 
                 let initialInternalConn = null;
                 if (typeof chromeManager.launchEnvironmentForAutomation === 'function') {
@@ -838,14 +870,31 @@ export function createAutomationBackend({
                 const proxyMap = getProxySummaryMap();
                 ensureProfileProxyRunning(updatedEnv, proxyMap);
 
-                // Protect another AI agent actively connected on the default slot unless setActive: true was explicitly requested
+                // Protect another AI agent actively connected on the default slot (whether explicit or
+                // implicitly resolved from a single desktop-launched profile) unless setActive: true was explicitly requested.
+                const activeSlotOwnerIds =
+                    typeof cdpGuard?.getActiveSlotProfileIds === 'function'
+                        ? cdpGuard.getActiveSlotProfileIds()
+                        : [];
+                let otherActiveSlotProfileId =
+                    activeSlotOwnerIds.find((id) => id !== resolvedId) || null;
+                if (
+                    !otherActiveSlotProfileId &&
+                    (cdpGuard?.getActiveSlotSessionCount?.() ?? 0) > 0 &&
+                    activeProfileId &&
+                    activeProfileId !== resolvedId
+                ) {
+                    otherActiveSlotProfileId = activeProfileId;
+                }
                 const activeSlotBusyOnOther =
                     explicitSetActive === undefined &&
-                    Boolean(activeProfileId) &&
-                    activeProfileId !== resolvedId &&
-                    (cdpGuard?.getActiveSlotSessionCount?.() ?? 0) > 0;
+                    Boolean(otherActiveSlotProfileId);
 
-                if (setActive !== false && !activeSlotBusyOnOther) {
+                if (activeSlotBusyOnOther) {
+                    if (!activeProfileId && otherActiveSlotProfileId) {
+                        activeProfileId = otherActiveSlotProfileId;
+                    }
+                } else if (setActive !== false) {
                     const previousActive = activeProfileId;
                     activeProfileId = resolvedId;
                     if (previousActive !== resolvedId) {
@@ -895,9 +944,26 @@ export function createAutomationBackend({
             profileId,
             name,
             clearCache = false,
+            force = false,
         } = {}) {
             return runProfileOperation({ profileId, name }, async (resolvedId) => {
                 const { env } = await findProfileBySelector({ profileId: resolvedId });
+
+                const activeSessions =
+                    Number(cdpGuard?.getProfileSessionCount?.(resolvedId)) || 0;
+                if (!force && activeSessions > 0) {
+                    throw createValidationError(
+                        `Profile "${env.name}" has an active AI CDP session (${activeSessions}). Disconnect the CDP client first, or pass force: true to terminate the session and stop the browser.`,
+                        'PROFILE_BUSY',
+                        409,
+                        {
+                            profileId: resolvedId,
+                            profileName: env.name,
+                            activeCdpSessions: activeSessions,
+                            hint: 'Disconnect your CDP client to return the profile to idle, or retry stop_profile with force: true to forcefully stop the browser.',
+                        },
+                    );
+                }
 
                 cdpGuard?.disconnectProfileSessions?.(
                     resolvedId,

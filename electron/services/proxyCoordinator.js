@@ -12,6 +12,7 @@ export class ProxyCoordinator {
         this.pending = Promise.resolve();
         this.activeLaunches = new Set();
         this.profileOperations = new Map();
+        this.profileOpCounts = new Map();
         this.closing = false;
         this.shutdownPromise = null;
     }
@@ -43,14 +44,25 @@ export class ProxyCoordinator {
     }
 
     runForProfile(id, operation) {
+        if (this.closing) return Promise.reject(new Error('程序正在退出'));
         const preceding = this.profileOperations.get(id) || Promise.resolve();
+        this.profileOpCounts.set(id, (this.profileOpCounts.get(id) || 0) + 1);
+        const decrement = () => {
+            const next = (this.profileOpCounts.get(id) || 1) - 1;
+            if (next <= 0) this.profileOpCounts.delete(id);
+            else this.profileOpCounts.set(id, next);
+        };
         const result = this.runLaunch(() => preceding.then(operation));
-        const settled = result.catch(() => {});
+        const settled = result.then(decrement, decrement);
         this.profileOperations.set(id, settled);
         settled.then(() => {
             if (this.profileOperations.get(id) === settled) this.profileOperations.delete(id);
         });
         return result;
+    }
+
+    isProfileBusy(id) {
+        return Boolean(id && (this.profileOpCounts.get(id) || 0) > 0);
     }
 
     async assertProxyUnused(id, removing = false) {

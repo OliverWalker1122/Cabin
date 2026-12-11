@@ -147,43 +147,81 @@ export async function verifyMcpClients({ port, token, profileId, bridgePath, pro
     await once(probeServer, 'listening');
     const probeUrl = `http://127.0.0.1:${probeServer.address().port}/probe`;
 
-    let cdpBrowser = null;
-    let probePage = null;
+    const waitForProfileIdle = async (timeoutMs = 5000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            const res = await fetch(`${origin}/api/v1/profiles?status=idle`, {
+                headers: { Authorization: `Bearer ${token}` },
+            }).catch(() => null);
+            if (res?.ok) {
+                const payload = await res.json().catch(() => null);
+                const list = payload?.data?.profiles || [];
+                if (list.some((item) => item.id === profileId)) {
+                    return;
+                }
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        throw new Error(`Timed out waiting for profile ${profileId} to return to idle between CDP clients`);
+    };
+
+    const withProbePage = async (fn, { createIfMissing = false } = {}) => {
+        await waitForProfileIdle();
+        const browser = await chromium.connectOverCDP(ws);
+        try {
+            const context = browser.contexts()[0];
+            let page = context.pages().find((p) => p.url().startsWith(probeUrl));
+            if (!page) {
+                if (!createIfMissing) {
+                    throw new Error(`Probe page ${probeUrl} not found`);
+                }
+                page = await context.newPage();
+                await page.goto(probeUrl, { waitUntil: 'domcontentloaded' });
+            }
+            await page.bringToFront();
+            return await fn(page);
+        } finally {
+            await browser.close().catch(() => {});
+            await waitForProfileIdle().catch(() => {});
+        }
+    };
+
     try {
         // 1. Verify Quick-Connect Tab 1: CDP Script (`chromium.connectOverCDP` click + fill + pressSequentially)
-        cdpBrowser = await chromium.connectOverCDP(ws);
-        const context = cdpBrowser.contexts()[0];
-        probePage = await context.newPage();
-        await probePage.goto(probeUrl, { waitUntil: 'domcontentloaded' });
-        await probePage.bringToFront();
+        await withProbePage(
+            async (probePage) => {
+                await probePage.mouse.move(340, 260);
+                await probePage.evaluate(() => window.__resetProbe());
+                await probePage.locator('#probeBtn').click();
+                await probePage.mouse.wheel(0, 420);
+                await probePage.locator('#probe').fill('CdpFill');
+                const cdpFillProbe = await probePage.evaluate(() => ({
+                    value: document.getElementById('probe').value,
+                    ...window.__probe,
+                }));
+                assertHumanizedProbe('CDP Script click + fill()', cdpFillProbe, 'CdpFill', { expectClick: true });
+                if (cdpFillProbe.wheelEvents < 3 || Math.round(cdpFillProbe.wheelDeltaY) !== 420) {
+                    throw new Error(`CDP Script momentum wheel check failed: ${JSON.stringify(cdpFillProbe)}`);
+                }
+                await probePage.evaluate(() => window.scrollTo(0, 0));
 
-        await probePage.mouse.move(340, 260);
-        await probePage.evaluate(() => window.__resetProbe());
-        await probePage.locator('#probeBtn').click();
-        await probePage.mouse.wheel(0, 420);
-        await probePage.locator('#probe').fill('CdpFill');
-        const cdpFillProbe = await probePage.evaluate(() => ({
-            value: document.getElementById('probe').value,
-            ...window.__probe,
-        }));
-        assertHumanizedProbe('CDP Script click + fill()', cdpFillProbe, 'CdpFill', { expectClick: true });
-        if (cdpFillProbe.wheelEvents < 3 || Math.round(cdpFillProbe.wheelDeltaY) !== 420) {
-            throw new Error(`CDP Script momentum wheel check failed: ${JSON.stringify(cdpFillProbe)}`);
-        }
-        await probePage.evaluate(() => window.scrollTo(0, 0));
+                await probePage.evaluate(() => window.__resetProbe());
+                await probePage.locator('#probe').pressSequentially('CdpSeq');
+                const cdpSeqProbe = await probePage.evaluate(() => ({
+                    value: document.getElementById('probe').value,
+                    ...window.__probe,
+                }));
+                assertHumanizedProbe('CDP Script pressSequentially()', cdpSeqProbe, 'CdpSeq');
 
-        await probePage.evaluate(() => window.__resetProbe());
-        await probePage.locator('#probe').pressSequentially('CdpSeq');
-        const cdpSeqProbe = await probePage.evaluate(() => ({
-            value: document.getElementById('probe').value,
-            ...window.__probe,
-        }));
-        assertHumanizedProbe('CDP Script pressSequentially()', cdpSeqProbe, 'CdpSeq');
+                // Reset probe before disconnecting so Playwright MCP owns the sole CDP session
+                await probePage.evaluate(() => window.__resetProbe());
+            },
+            { createIfMissing: true },
+        );
 
         const binaries = path.join(projectRoot, 'node_modules');
 
         // 2. Verify Quick-Connect Tab 3: Playwright MCP (`@playwright/mcp` `browser_click` + `browser_type` over Guarded CDP)
-        await probePage.evaluate(() => window.__resetProbe());
         await verify(
             'Playwright MCP',
             stdio([path.join(binaries, '@playwright/mcp/cli.js'), '--cdp-endpoint', ws]),
@@ -235,14 +273,17 @@ export async function verifyMcpClients({ port, token, profileId, bridgePath, pro
                 }
             },
         );
-        const pwMcpProbe = await probePage.evaluate(() => ({
-            value: document.getElementById('probe').value,
-            ...window.__probe,
-        }));
+        const pwMcpProbe = await withProbePage(async (probePage) => {
+            const snapshot = await probePage.evaluate(() => ({
+                value: document.getElementById('probe').value,
+                ...window.__probe,
+            }));
+            await probePage.evaluate(() => window.__resetProbe());
+            return snapshot;
+        });
         assertHumanizedProbe('Playwright MCP browser_click + browser_type', pwMcpProbe, 'PwMcp', { expectClick: true });
 
         // 3. Verify Quick-Connect Tab 2: Chrome DevTools MCP (`chrome-devtools-mcp` `click` + `fill` over Guarded CDP)
-        await probePage.evaluate(() => window.__resetProbe());
         await verify(
             'Chrome DevTools MCP',
             stdio([
@@ -311,14 +352,16 @@ export async function verifyMcpClients({ port, token, profileId, bridgePath, pro
                 }
             },
         );
-        const dtMcpProbe = await probePage.evaluate(() => ({
-            value: document.getElementById('probe').value,
-            ...window.__probe,
-        }));
+        const dtMcpProbe = await withProbePage(async (probePage) => {
+            const snapshot = await probePage.evaluate(() => ({
+                value: document.getElementById('probe').value,
+                ...window.__probe,
+            }));
+            await probePage.close().catch(() => {});
+            return snapshot;
+        });
         assertHumanizedProbe('Chrome DevTools MCP click + fill', dtMcpProbe, 'DtMcp', { expectClick: true });
     } finally {
-        await probePage?.close().catch(() => {});
-        await cdpBrowser?.close().catch(() => {});
         probeServer.closeAllConnections();
         await new Promise(resolve => probeServer.close(resolve));
     }

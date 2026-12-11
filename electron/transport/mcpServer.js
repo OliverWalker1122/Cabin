@@ -107,7 +107,7 @@ export const MCP_TOOLS = [
     {
         name: 'start_profile',
         description:
-            'Launch a Cabin profile with its Fail-Closed proxy, timezone and language coherence, and C++ fingerprint seed, then return its guarded CDP endpoint for @playwright/mcp, chrome-devtools-mcp, or Playwright connectOverCDP.',
+            'Launch a Cabin profile with its Fail-Closed proxy, timezone and language coherence, and C++ fingerprint seed, then return its guarded CDP endpoint for @playwright/mcp, chrome-devtools-mcp, or Playwright connectOverCDP. Returns 409 PROFILE_BUSY if another active AI CDP session already occupies this profile.',
         annotations: {
             title: 'Start Browser Profile',
             readOnlyHint: false,
@@ -137,7 +137,7 @@ export const MCP_TOOLS = [
     {
         name: 'stop_profile',
         description:
-            'Close all pages in the selected profile, including unsaved work. A shared proxy may stay warm for other profiles.',
+            'Shut down the browser process for the selected profile, closing all open pages. Returns 409 PROFILE_BUSY if an active AI CDP session is still connected unless force: true is passed. A shared proxy may stay warm for other profiles.',
         annotations: {
             title: 'Stop Browser Profile',
             readOnlyHint: false,
@@ -155,6 +155,11 @@ export const MCP_TOOLS = [
                     type: 'boolean',
                     description:
                         'Optionally clear HTTP, code, and GPU caches right after stopping while keeping cookies intact.',
+                },
+                force: {
+                    type: 'boolean',
+                    description:
+                        'Forcefully disconnect active AI CDP sessions and stop the browser process (defaults to false).',
                 },
             },
         },
@@ -357,6 +362,8 @@ export function createMcpHandler({
             summary.setActive = args.setActive;
         if (typeof args.clearCache === 'boolean')
             summary.clearCache = args.clearCache;
+        if (typeof args.force === 'boolean')
+            summary.force = args.force;
         if (toolName === 'manage_profile' && args.action === 'import_cookies') {
             summary.hasCookiePayload = Boolean(
                 args.cookiesText || args.cookies,
@@ -365,18 +372,25 @@ export function createMcpHandler({
         return summary;
     }
 
-    function extractProfileIdentity(args, result) {
+    function extractProfileIdentity(args, result, error = null) {
+        const errDetails =
+            error && typeof error === 'object' && error.details && typeof error.details === 'object'
+                ? error.details
+                : null;
         const profileId =
             (typeof result?.profileId === 'string' && result.profileId) ||
             (typeof result?.activeProfileId === 'string' &&
                 result.activeProfileId) ||
             (typeof result?.profile?.id === 'string' && result.profile.id) ||
+            (typeof errDetails?.profileId === 'string' && errDetails.profileId) ||
             (typeof args?.profileId === 'string' && args.profileId) ||
             undefined;
         const profileName =
             (typeof result?.name === 'string' && result.name) ||
             (typeof result?.profile?.name === 'string' &&
                 result.profile.name) ||
+            (typeof errDetails?.profileName === 'string' &&
+                errDetails.profileName) ||
             (typeof args?.name === 'string' && args.name) ||
             undefined;
         return { profileId, profileName };
@@ -425,7 +439,18 @@ export function createMcpHandler({
 
     async function handleSingleMessage(msg) {
         const version = requestVersion(msg);
-        if (version && !MCP_VERSIONS.includes(version)) return unsupportedVersion(msg?.id, version);
+        if (version && !MCP_VERSIONS.includes(version)) {
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'mcp',
+                action: 'mcp.protocol.rejected',
+                outcome: 'blocked',
+                message: `MCP 请求使用了不支持的协议版本: ${version}`,
+                details: { version, errorCode: 'UNSUPPORTED_PROTOCOL_VERSION' },
+            });
+            return unsupportedVersion(msg?.id, version);
+        }
         const response = await dispatch(msg);
         if (version === MODERN_MCP_VERSION && response?.result) response.result.resultType = 'complete';
         return response;
@@ -433,6 +458,15 @@ export function createMcpHandler({
 
     async function dispatch(msg) {
         if (!isPlainObject(msg) || msg.jsonrpc !== '2.0') {
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'mcp',
+                action: 'mcp.request.invalid',
+                outcome: 'error',
+                message: 'MCP 请求格式无效：不是合法的 JSON-RPC 2.0 对象',
+                details: { errorCode: 'INVALID_REQUEST' },
+            });
             return buildJsonRpcError(
                 isPlainObject(msg) && 'id' in msg ? msg.id : null,
                 -32600,
@@ -447,6 +481,15 @@ export function createMcpHandler({
         const id = msg.id;
 
         if (typeof msg.method !== 'string' || !msg.method.trim()) {
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'mcp',
+                action: 'mcp.request.invalid',
+                outcome: 'error',
+                message: 'MCP 请求缺少 method 字段',
+                details: { errorCode: 'INVALID_REQUEST' },
+            });
             return buildJsonRpcError(id, -32600, 'Missing JSON-RPC method');
         }
 
@@ -492,6 +535,15 @@ export function createMcpHandler({
                     const toolName =
                         typeof params.name === 'string' ? params.name.trim() : '';
                     if (!toolName) {
+                        emitAudit({
+                            level: 'warn',
+                            category: 'automation',
+                            actor: 'mcp',
+                            action: 'mcp.tools.call',
+                            outcome: 'error',
+                            message: 'MCP tools/call 缺少必需参数 name',
+                            details: { errorCode: 'INVALID_PARAMS' },
+                        });
                         return buildJsonRpcError(
                             id,
                             -32602,
@@ -531,11 +583,17 @@ export function createMcpHandler({
                     } catch (toolErr) {
                         const durationMs = Math.max(0, Date.now() - startedAt);
                         const { profileId, profileName } =
-                            extractProfileIdentity(safeArgs, null);
+                            extractProfileIdentity(safeArgs, null, toolErr);
                         const errMessage = sanitizeAutomationErrorMessage(
                             toolErr,
                             'Tool execution failed',
                         );
+                        const errCode =
+                            toolErr &&
+                            typeof toolErr === 'object' &&
+                            typeof toolErr.code === 'string'
+                                ? toolErr.code
+                                : 'TOOL_EXECUTION_ERROR';
                         emitAudit({
                             level: 'warn',
                             category: 'automation',
@@ -545,15 +603,10 @@ export function createMcpHandler({
                             profileId,
                             profileName,
                             durationMs,
-                            message: `MCP 调用 ${actionLabel}${profileName ? ` [${profileName}]` : ''} 失败: ${errMessage}`,
+                            message: `MCP 调用 ${actionLabel}${profileName ? ` [${profileName}]` : ''} 失败 (${errCode}): ${errMessage}`,
                             details: {
                                 ...summarizeMcpArgs(toolName, safeArgs),
-                                errorCode:
-                                    toolErr &&
-                                    typeof toolErr === 'object' &&
-                                    typeof toolErr.code === 'string'
-                                        ? toolErr.code
-                                        : 'TOOL_EXECUTION_ERROR',
+                                errorCode: errCode,
                             },
                         });
                         if (toolErr && toolErr.isUnknownTool) {
@@ -619,11 +672,11 @@ export function createMcpHandler({
                         const playbookLines = [
                             '# Cabin AI-First Agent Playbook',
                             '',
-                            '1. Discover ready profiles: call `list_profiles` with `status: "idle"` (automatically excludes busy profiles in active use) or filter directly by `name` or `query`.',
-                            '2. Start safely without stealing focus: call `start_profile` (`background: true` is automatic). Use the returned profile-scoped `wsEndpoint` (`browser.contexts()[0]`) for parallel sessions.',
+                            '1. Discover ready profiles: call `list_profiles` with `status: "idle"` (automatically excludes busy profiles, profiles mid-launch/close, and profiles with unhealthy bound proxies) or filter directly by `name` or `query`. If `start_profile` or CDP connection returns `409 PROFILE_BUSY`, another agent already occupies that profile—re-query `status: "idle"` and pick another profile.',
+                            '2. Start safely without stealing focus: call `start_profile` (`background: true` is automatic). For parallel sessions, always connect to each profile\'s returned profile-scoped `wsEndpoint` (`browser.contexts()[0]`) rather than the shared default CDP slot.',
                             '3. Keep page interactions trusted: always use native CDP click, scroll, and typing tools so Guarded CDP shapes realistic pointer curves and keystroke rhythms. Avoid `evaluate_script` DOM `el.click()` or synthetic `dispatchEvent(new MouseEvent or KeyboardEvent)` (`isTrusted: false`). For inputs >= 100 chars on Puppeteer or `chrome-devtools-mcp`, prefer `type_text` (or chunked input) because Puppeteer `fill()` falls back to direct `el.value` assignment at 100+ chars.',
                             '4. Inspect errors and recover autonomously: when any tool call fails or a CDP session stalls or disconnects, inspect the structured `error.details`, call `list_profiles(name="<ProfileName>", view="detail")`, or read `multichrome://diagnostics` to see stalled CDP methods, disconnect reasons, and recent runtime warnings or errors, then decide whether to `rotate_ip`, `import_cookies`, reconnect, or restart the profile.',
-                            '5. Clean up: call `stop_profile` when the task completes.',
+                            '5. Clean up: disconnect your CDP client when your task finishes so the profile immediately returns to `idle`. Call `stop_profile` only when you want to shut down the browser process (pass `force: true` only to terminate an active CDP session).',
                         ];
                         return buildJsonRpcResult(id, {
                             contents: [
@@ -635,6 +688,15 @@ export function createMcpHandler({
                             ],
                         });
                     }
+                    emitAudit({
+                        level: 'warn',
+                        category: 'automation',
+                        actor: 'mcp',
+                        action: 'mcp.resources.read',
+                        outcome: 'error',
+                        message: `MCP 请求读取未知资源 URI: ${uri || '(empty)'}`,
+                        details: { uri: uri || '(empty)', errorCode: 'UNKNOWN_RESOURCE' },
+                    });
                     return buildJsonRpcError(
                         id,
                         -32602,
@@ -646,6 +708,15 @@ export function createMcpHandler({
                     return buildJsonRpcResult(id, { prompts: [] });
 
                 default:
+                    emitAudit({
+                        level: 'warn',
+                        category: 'automation',
+                        actor: 'mcp',
+                        action: 'mcp.method_not_found',
+                        outcome: 'error',
+                        message: `MCP 请求调用未知方法: ${method}`,
+                        details: { method, errorCode: 'METHOD_NOT_FOUND' },
+                    });
                     return buildJsonRpcError(
                         id,
                         -32601,
@@ -653,6 +724,15 @@ export function createMcpHandler({
                     );
             }
         } catch (err) {
+            emitAudit({
+                level: 'error',
+                category: 'automation',
+                actor: 'mcp',
+                action: `mcp.${method}`,
+                outcome: 'error',
+                message: `MCP 请求 ${method} 发生内部错误: ${sanitizeAutomationErrorMessage(err)}`,
+                details: { method, errorCode: 'INTERNAL_ERROR' },
+            });
             return buildJsonRpcError(id, -32603, err);
         }
     }

@@ -162,9 +162,65 @@ export function createCdpGuard({
     const wss = new WebSocketServer({ noServer: true });
     /** @type {Set<any>} */
     const sessions = new Set();
+    /** @type {Set<{ profileId: string, targetType: string, targetId?: string, isActiveSlot: boolean }>} */
+    const connectingClaims = new Set();
     /** @type {Array<Record<string, any>>} */
     const recentClosures = [];
     const MAX_RECENT_CLOSURES = 30;
+
+    function countProfileSessions(profileId) {
+        let count = 0;
+        for (const entry of sessions) {
+            if (!entry.closed && entry.profileId === profileId) {
+                count += 1;
+            }
+        }
+        for (const claim of connectingClaims) {
+            if (claim.profileId === profileId) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    function hasConflictingOccupancy(profileId, wsRoute) {
+        const targetType = wsRoute.targetType;
+        const targetId = wsRoute.targetId || '';
+        for (const entry of sessions) {
+            if (entry.closed || entry.profileId !== profileId) continue;
+            if (targetType === 'browser' || entry.targetType === 'browser') {
+                return true;
+            }
+            if (targetId && entry.targetId === targetId) {
+                return true;
+            }
+        }
+        for (const claim of connectingClaims) {
+            if (claim.profileId !== profileId) continue;
+            if (targetType === 'browser' || claim.targetType === 'browser') {
+                return true;
+            }
+            if (targetId && claim.targetId === targetId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function getActiveSlotProfileIds() {
+        const ids = new Set();
+        for (const entry of sessions) {
+            if (!entry.closed && entry.isActiveSlot && entry.profileId) {
+                ids.add(entry.profileId);
+            }
+        }
+        for (const claim of connectingClaims) {
+            if (claim.isActiveSlot && claim.profileId) {
+                ids.add(claim.profileId);
+            }
+        }
+        return Array.from(ids);
+    }
 
     function recordSessionClosure(summary) {
         recentClosures.unshift(summary);
@@ -258,6 +314,12 @@ export function createCdpGuard({
             if (!entry.closed && entry.profileId) {
                 counts[entry.profileId] =
                     (counts[entry.profileId] || 0) + 1;
+            }
+        }
+        for (const claim of connectingClaims) {
+            if (claim.profileId) {
+                counts[claim.profileId] =
+                    (counts[claim.profileId] || 0) + 1;
             }
         }
         return counts;
@@ -481,6 +543,11 @@ export function createCdpGuard({
                 closeSessionPair(entry, 1011, reason);
             }
         }
+        for (const claim of Array.from(connectingClaims)) {
+            if (claim.profileId === profileId) {
+                claim.abort?.(reason, 503, 'PROFILE_STOPPED');
+            }
+        }
     }
 
     function disconnectActiveSlotSessions(
@@ -495,11 +562,22 @@ export function createCdpGuard({
                 closeSessionPair(entry, 1001, reason);
             }
         }
+        for (const claim of Array.from(connectingClaims)) {
+            if (
+                claim.isActiveSlot &&
+                (!exceptProfileId || claim.profileId !== exceptProfileId)
+            ) {
+                claim.abort?.(reason, 409, 'ACTIVE_PROFILE_CHANGED');
+            }
+        }
     }
 
     function closeAll() {
         for (const entry of Array.from(sessions)) {
             closeSessionPair(entry, 1001, 'CDP Guard shutting down');
+        }
+        for (const claim of Array.from(connectingClaims)) {
+            claim.abort?.('CDP Guard shutting down', 503, 'SERVICE_STOPPED');
         }
     }
 
@@ -510,6 +588,21 @@ export function createCdpGuard({
         }
 
         if (req.method !== 'GET') {
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.discovery.rejected',
+                outcome: 'blocked',
+                profileId: route.profileId || undefined,
+                message: `CDP 发现接口拒绝不支持的方法 (${req.method})`,
+                details: {
+                    statusCode: 405,
+                    errorCode: 'METHOD_NOT_ALLOWED',
+                    method: req.method,
+                    route: pathname,
+                },
+            });
             res.writeHead(405, {
                 'Content-Type': 'application/json; charset=utf-8',
                 Allow: 'GET',
@@ -524,7 +617,39 @@ export function createCdpGuard({
         }
 
         const boundPort = getBoundPort();
-        const resolved = await backend.resolveGuardedCdpTarget(route.profileId);
+        let resolved;
+        try {
+            resolved = await backend.resolveGuardedCdpTarget(route.profileId);
+        } catch (err) {
+            const statusCode =
+                err && typeof err === 'object' && Number.isInteger(err.statusCode)
+                    ? err.statusCode
+                    : 503;
+            const errCode =
+                err && typeof err === 'object' && typeof err.code === 'string'
+                    ? err.code
+                    : 'TARGET_UNAVAILABLE';
+            const safeReason = sanitizeAutomationErrorMessage(err);
+            logger?.warn?.(
+                `[CDPGuard] Discovery rejected (${statusCode}): ${safeReason}`,
+            );
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.discovery.rejected',
+                outcome: 'blocked',
+                profileId: route.profileId || undefined,
+                message: `CDP 发现接口请求被拒绝 (${statusCode}): ${safeReason}`,
+                details: {
+                    statusCode,
+                    errorCode: errCode,
+                    route: pathname,
+                    isActiveSlot: route.isActiveSlot,
+                },
+            });
+            throw err;
+        }
 
         const discoveryPath = route.kind === 'version' ? '/json/version' : '/json/list';
         let rawPayload;
@@ -602,6 +727,18 @@ export function createCdpGuard({
         const boundPort = getBoundPort();
         const securityCheck = verifyLoopbackRequestSecurity(req, boundPort);
         if (!securityCheck.ok) {
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.upgrade.rejected',
+                outcome: 'blocked',
+                message: `CDP 连接升级被安全策略拒绝 (${securityCheck.status}): ${securityCheck.message}`,
+                details: {
+                    statusCode: securityCheck.status,
+                    errorCode: securityCheck.code,
+                },
+            });
             writeUpgradeError(
                 socket,
                 securityCheck.status,
@@ -620,6 +757,18 @@ export function createCdpGuard({
             boundPort,
         );
         if (!authCheck.ok) {
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.upgrade.rejected',
+                outcome: 'blocked',
+                message: `CDP 连接升级鉴权失败 (${authCheck.status}): ${authCheck.code}`,
+                details: {
+                    statusCode: authCheck.status,
+                    errorCode: authCheck.code,
+                },
+            });
             writeUpgradeError(
                 socket,
                 authCheck.status,
@@ -634,6 +783,18 @@ export function createCdpGuard({
 
         const wsRoute = parseCdpWsRoute(pathname);
         if (!wsRoute) {
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.upgrade.rejected',
+                outcome: 'blocked',
+                message: `CDP 连接路径无效 (404): ${pathname}`,
+                details: {
+                    statusCode: 404,
+                    errorCode: 'UNKNOWN_CDP_PATH',
+                },
+            });
             writeUpgradeError(
                 socket,
                 404,
@@ -650,6 +811,22 @@ export function createCdpGuard({
                 wsRoute.isActiveSlot ? null : wsRoute.profileId,
             );
             if (wsRoute.isActiveSlot && wsRoute.profileId && wsRoute.profileId !== resolved.profileId) {
+                emitAudit({
+                    level: 'warn',
+                    category: 'automation',
+                    actor: 'cdp',
+                    action: 'cdp.upgrade.rejected',
+                    outcome: 'blocked',
+                    profileId: resolved.profileId,
+                    profileName: resolved.name,
+                    message: `CDP 默认槽连接拒绝 (409)：当前默认环境已切换为 [${resolved.name}]`,
+                    details: {
+                        statusCode: 409,
+                        errorCode: 'ACTIVE_PROFILE_CHANGED',
+                        requestedProfileId: wsRoute.profileId,
+                        activeProfileId: resolved.profileId,
+                    },
+                });
                 writeUpgradeError(
                     socket,
                     409,
@@ -709,6 +886,64 @@ export function createCdpGuard({
             return;
         }
 
+        // Atomic single-owner occupancy check before upstream handshake (no await between check & claim)
+        if (hasConflictingOccupancy(resolved.profileId, wsRoute)) {
+            const activeCount = countProfileSessions(resolved.profileId);
+            const busyMsg = `Profile "${resolved.name}" is already occupied by an active AI CDP session. Pick another idle profile via list_profiles(status="idle") or disconnect the existing CDP session first.`;
+            logger?.warn?.(
+                `[CDPGuard] Upgrade rejected (409 PROFILE_BUSY): ${resolved.name}`,
+            );
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.upgrade.rejected',
+                outcome: 'blocked',
+                profileId: resolved.profileId,
+                profileName: resolved.name,
+                message: `拒绝 CDP 接入 [${resolved.name}]：环境正被其他 AI 会话占用`,
+                details: {
+                    statusCode: 409,
+                    errorCode: 'PROFILE_BUSY',
+                    targetType: wsRoute.targetType,
+                    isActiveSlot: wsRoute.isActiveSlot,
+                    activeCdpSessions: activeCount,
+                },
+            });
+            writeUpgradeError(
+                socket,
+                409,
+                'Conflict',
+                busyMsg,
+                'PROFILE_BUSY',
+                {
+                    profileId: resolved.profileId,
+                    profileName: resolved.name,
+                    activeCdpSessions: activeCount,
+                    targetType: wsRoute.targetType,
+                    hint: 'Select another available profile via list_profiles(status="idle") or close the active CDP client first.',
+                },
+            );
+            return;
+        }
+
+        const claim = {
+            profileId: resolved.profileId,
+            targetType: wsRoute.targetType,
+            targetId: wsRoute.targetId || '',
+            isActiveSlot: Boolean(wsRoute.isActiveSlot),
+            aborted: false,
+            abort: null,
+        };
+        connectingClaims.add(claim);
+        let claimReleased = false;
+        const releaseClaim = () => {
+            if (claimReleased) return;
+            claimReleased = true;
+            connectingClaims.delete(claim);
+        };
+        socket.once('close', releaseClaim);
+
         const upstreamUrl =
             wsRoute.targetType === 'browser'
                 ? resolved.internalWsEndpoint
@@ -721,6 +956,8 @@ export function createCdpGuard({
                 maxPayload: 128 * 1024 * 1024,
             });
         } catch (err) {
+            releaseClaim();
+            socket.off('close', releaseClaim);
             const safeMsg = sanitizeAutomationErrorMessage(
                 err,
                 'Upstream connect failed',
@@ -757,7 +994,9 @@ export function createCdpGuard({
         let opened = false;
         const connectStartedAt = Date.now();
         const connectTimer = setTimeout(() => {
-            if (!opened) {
+            if (!opened && !claim.aborted) {
+                releaseClaim();
+                socket.off('close', releaseClaim);
                 const elapsedMs = Math.max(0, Date.now() - connectStartedAt);
                 try {
                     upstreamWs.terminate?.();
@@ -798,9 +1037,51 @@ export function createCdpGuard({
             }
         }, 5000);
 
+        claim.abort = (reason, statusCode = 503, code = 'UPGRADE_ABORTED') => {
+            if (claim.aborted || opened) return;
+            claim.aborted = true;
+            clearTimeout(connectTimer);
+            releaseClaim();
+            socket.off('close', releaseClaim);
+            try {
+                upstreamWs.terminate?.();
+            } catch {
+                // ignore
+            }
+            emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'cdp',
+                action: 'cdp.upgrade.rejected',
+                outcome: 'blocked',
+                profileId: resolved.profileId,
+                profileName: resolved.name,
+                message: `CDP 握手被中止 (${statusCode}): ${reason}`,
+                details: {
+                    statusCode,
+                    errorCode: code,
+                    targetType: wsRoute.targetType,
+                    isActiveSlot: wsRoute.isActiveSlot,
+                },
+            });
+            writeUpgradeError(
+                socket,
+                statusCode,
+                statusCode === 409 ? 'Conflict' : 'Service Unavailable',
+                reason,
+                code,
+                {
+                    profileId: resolved.profileId,
+                    profileName: resolved.name,
+                },
+            );
+        };
+
         upstreamWs.once('error', (err) => {
-            if (!opened) {
+            if (!opened && !claim.aborted) {
                 clearTimeout(connectTimer);
+                releaseClaim();
+                socket.off('close', releaseClaim);
                 const safeMsg = sanitizeAutomationErrorMessage(
                     err,
                     'Failed to connect to browser CDP endpoint',
@@ -835,13 +1116,35 @@ export function createCdpGuard({
         });
 
         upstreamWs.once('open', () => {
+            if (claim.aborted) {
+                upstreamWs.terminate();
+                return;
+            }
             opened = true;
             clearTimeout(connectTimer);
 
             // Discovery and the upstream connection may straddle an active-target switch.
             const snapshot = wsRoute.isActiveSlot && backend.getActiveTargetSnapshot?.();
             if (snapshot && snapshot.activeProfileId !== resolved.profileId) {
+                releaseClaim();
+                socket.off('close', releaseClaim);
                 upstreamWs.terminate();
+                emitAudit({
+                    level: 'warn',
+                    category: 'automation',
+                    actor: 'cdp',
+                    action: 'cdp.upgrade.rejected',
+                    outcome: 'blocked',
+                    profileId: resolved.profileId,
+                    profileName: resolved.name,
+                    message: `CDP 默认槽握手期间目标环境已切换，连接已中止`,
+                    details: {
+                        statusCode: 409,
+                        errorCode: 'ACTIVE_PROFILE_CHANGED',
+                        requestedProfileId: resolved.profileId,
+                        activeProfileId: snapshot.activeProfileId,
+                    },
+                });
                 writeUpgradeError(
                     socket,
                     409,
@@ -856,12 +1159,19 @@ export function createCdpGuard({
                 );
                 return;
             }
+            if (socket.destroyed) {
+                releaseClaim();
+                socket.off('close', releaseClaim);
+                upstreamWs.terminate();
+                return;
+            }
             wss.handleUpgrade(req, socket, head, (clientWs) => {
                 const startedAt = Date.now();
                 const entry = {
                     profileId: resolved.profileId,
                     profileName: resolved.name || '',
                     targetType: wsRoute.targetType,
+                    targetId: wsRoute.targetId || '',
                     isActiveSlot: wsRoute.isActiveSlot,
                     auditSessionId: randomUUID().slice(0, 8),
                     startedAt,
@@ -894,6 +1204,8 @@ export function createCdpGuard({
                     },
                 };
                 sessions.add(entry);
+                releaseClaim();
+                socket.off('close', releaseClaim);
                 notifySessionsChanged();
 
                 if (slowCommandWarnMs > 0) {
@@ -2599,16 +2911,8 @@ export function createCdpGuard({
         disconnectActiveSlotSessions,
         closeAll,
         closeAllSessions: closeAll,
-        getActiveSessionCount: () => sessions.size,
-        getProfileSessionCount: (profileId) => {
-            let count = 0;
-            for (const entry of sessions) {
-                if (!entry.closed && entry.profileId === profileId) {
-                    count += 1;
-                }
-            }
-            return count;
-        },
+        getActiveSessionCount: () => sessions.size + connectingClaims.size,
+        getProfileSessionCount: (profileId) => countProfileSessions(profileId),
         getActiveSlotSessionCount: () => {
             let count = 0;
             for (const entry of sessions) {
@@ -2616,8 +2920,14 @@ export function createCdpGuard({
                     count += 1;
                 }
             }
+            for (const claim of connectingClaims) {
+                if (claim.isActiveSlot) {
+                    count += 1;
+                }
+            }
             return count;
         },
+        getActiveSlotProfileIds,
         getAllProfileSessionCounts,
         getProfileDiagnostics,
         getDiagnosticsSnapshot,

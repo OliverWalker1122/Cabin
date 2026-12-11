@@ -7,21 +7,23 @@ const SILENT_TRAY_FLAGS = new Set([
 
 /**
  * Determine whether a running profile is currently idle and ready for an AI session.
- * Concurrency is coordinated automatically via live CDP session tracking and
- * in-flight lifecycle mutexes—never via user-facing leases or manual checkpoints.
+ * Concurrency is coordinated automatically via live CDP session tracking, shared
+ * in-flight lifecycle operations, and bound proxy health.
  *
- * @param {{ isRunning?: boolean, activeCdpSessions?: number, inFlightLifecycleOps?: number }} state
+ * @param {{ isRunning?: boolean, activeCdpSessions?: number, inFlightLifecycleOps?: number, proxyHealthy?: boolean }} state
  * @returns {boolean}
  */
 export function isProfileIdleForAutomation({
     isRunning = false,
     activeCdpSessions = 0,
     inFlightLifecycleOps = 0,
+    proxyHealthy = true,
 } = {}) {
     return (
         Boolean(isRunning) &&
         Number(activeCdpSessions) <= 0 &&
-        Number(inFlightLifecycleOps) <= 0
+        Number(inFlightLifecycleOps) <= 0 &&
+        proxyHealthy !== false
     );
 }
 

@@ -256,6 +256,15 @@ export class AutomationServer {
         this.cdpGuard.closeAll();
     }
 
+    emitAudit(event) {
+        if (!this.onAuditEvent) return;
+        try {
+            this.onAuditEvent(event);
+        } catch {
+            // never disrupt HTTP handling on audit sink error
+        }
+    }
+
     async syncConfig({
         enabled,
         localApiEnabled,
@@ -308,6 +317,32 @@ export class AutomationServer {
 
         server.on('upgrade', (req, socket, head) => {
             if (!this.enabled) {
+                this.emitAudit({
+                    level: 'warn',
+                    category: 'automation',
+                    actor: 'cdp',
+                    action: 'cdp.upgrade.rejected',
+                    outcome: 'blocked',
+                    message: 'CDP 连接升级被拒绝 (503): 本地自动化服务已关闭',
+                    details: { statusCode: 503, errorCode: 'SERVICE_DISABLED' },
+                });
+                const body = JSON.stringify({
+                    ok: false,
+                    error: {
+                        code: 'SERVICE_DISABLED',
+                        message: 'Local CDP & MCP service is disabled',
+                    },
+                });
+                try {
+                    socket.write(
+                        `HTTP/1.1 503 Service Unavailable\r\n` +
+                            `Content-Type: application/json; charset=utf-8\r\n` +
+                            `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+                            `Connection: close\r\n\r\n${body}`,
+                    );
+                } catch {
+                    // ignore socket write errors
+                }
                 socket.destroy();
                 return;
             }
@@ -392,11 +427,25 @@ export class AutomationServer {
 
     async handleRequest(req, res) {
         try {
+            const method = (req.method || 'GET').toUpperCase();
             const securityCheck = verifyLoopbackRequestSecurity(
                 req,
                 this.boundPort,
             );
             if (!securityCheck.ok) {
+                this.emitAudit({
+                    level: 'warn',
+                    category: 'automation',
+                    actor: 'rest',
+                    action: 'http.security.rejected',
+                    outcome: 'blocked',
+                    message: `本地自动化请求被安全策略拒绝 (${securityCheck.status}): ${securityCheck.message}`,
+                    details: {
+                        method,
+                        statusCode: securityCheck.status,
+                        errorCode: securityCheck.code,
+                    },
+                });
                 sendError(
                     res,
                     securityCheck.status,
@@ -407,6 +456,19 @@ export class AutomationServer {
             }
 
             if (!this.enabled) {
+                this.emitAudit({
+                    level: 'warn',
+                    category: 'automation',
+                    actor: 'rest',
+                    action: 'http.service_disabled',
+                    outcome: 'blocked',
+                    message: '本地自动化服务未启用，请求已拒绝 (503)',
+                    details: {
+                        method,
+                        statusCode: 503,
+                        errorCode: 'SERVICE_DISABLED',
+                    },
+                });
                 sendError(
                     res,
                     503,
@@ -423,6 +485,19 @@ export class AutomationServer {
                 this.boundPort || DEFAULT_AUTOMATION_PORT,
             );
             if (!authCheck.ok) {
+                this.emitAudit({
+                    level: 'warn',
+                    category: 'automation',
+                    actor: 'rest',
+                    action: 'http.auth.rejected',
+                    outcome: 'blocked',
+                    message: `本地自动化接口鉴权失败 (${authCheck.status}): ${authCheck.message}`,
+                    details: {
+                        method,
+                        statusCode: authCheck.status,
+                        errorCode: authCheck.code,
+                    },
+                });
                 sendError(
                     res,
                     authCheck.status,
@@ -466,54 +541,84 @@ export class AutomationServer {
                     await this.handleRestRequest(req, res, urlObj);
                     if (
                         this.onAuditEvent &&
-                        (req.method || 'GET').toUpperCase() !== 'GET'
+                        (method !== 'GET' || res.statusCode >= 400)
                     ) {
                         const durationMs = Math.max(0, Date.now() - restStart);
-                        this.onAuditEvent({
+                        this.emitAudit({
                             level: res.statusCode >= 400 ? 'warn' : 'info',
                             category: 'automation',
                             actor: 'rest',
-                            action: `rest.${(req.method || 'POST').toLowerCase()}`,
+                            action: `rest.${method.toLowerCase()}`,
                             outcome: res.statusCode >= 400 ? 'error' : 'ok',
                             profileId: routeProfileId,
                             durationMs,
-                            message: `本地 API ${(req.method || 'POST').toUpperCase()} ${pathname} -> HTTP ${res.statusCode}（${durationMs}ms）`,
+                            message: `本地 API ${method} ${pathname} -> HTTP ${res.statusCode}（${durationMs}ms）`,
                             details: {
-                                method: (req.method || 'POST').toUpperCase(),
+                                method,
                                 path: pathname,
                                 statusCode: res.statusCode,
                             },
                         });
                     }
                 } catch (restErr) {
-                    if (this.onAuditEvent) {
-                        const durationMs = Math.max(0, Date.now() - restStart);
-                        this.onAuditEvent({
-                            level: 'warn',
-                            category: 'automation',
-                            actor: 'rest',
-                            action: `rest.${(req.method || 'GET').toLowerCase()}`,
-                            outcome: 'error',
-                            profileId: routeProfileId,
-                            durationMs,
-                            message: `本地 API ${(req.method || 'GET').toUpperCase()} ${pathname} 失败: ${sanitizeAutomationErrorMessage(restErr)}`,
-                            details: {
-                                method: (req.method || 'GET').toUpperCase(),
-                                path: pathname,
-                                errorCode:
-                                    restErr &&
-                                    typeof restErr === 'object' &&
-                                    typeof restErr.code === 'string'
-                                        ? restErr.code
-                                        : 'INTERNAL_ERROR',
-                            },
-                        });
-                    }
+                    const durationMs = Math.max(0, Date.now() - restStart);
+                    const errStatus =
+                        restErr &&
+                        typeof restErr === 'object' &&
+                        typeof restErr.statusCode === 'number'
+                            ? restErr.statusCode
+                            : 500;
+                    const errCode =
+                        restErr &&
+                        typeof restErr === 'object' &&
+                        typeof restErr.code === 'string'
+                            ? restErr.code
+                            : 'INTERNAL_ERROR';
+                    const errProfileId =
+                        routeProfileId ||
+                        (typeof restErr?.details?.profileId === 'string'
+                            ? restErr.details.profileId
+                            : undefined);
+                    const errProfileName =
+                        typeof restErr?.details?.profileName === 'string'
+                            ? restErr.details.profileName
+                            : undefined;
+                    this.emitAudit({
+                        level: errStatus >= 500 ? 'error' : 'warn',
+                        category: 'automation',
+                        actor: 'rest',
+                        action: `rest.${method.toLowerCase()}`,
+                        outcome: 'error',
+                        profileId: errProfileId,
+                        profileName: errProfileName,
+                        durationMs,
+                        message: `本地 API ${method} ${pathname}${errProfileName ? ` [${errProfileName}]` : ''} 失败 (${errStatus} ${errCode}): ${sanitizeAutomationErrorMessage(restErr)}`,
+                        details: {
+                            method,
+                            path: pathname,
+                            statusCode: errStatus,
+                            errorCode: errCode,
+                        },
+                    });
                     throw restErr;
                 }
                 return;
             }
 
+            this.emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'rest',
+                action: 'http.not_found',
+                outcome: 'error',
+                message: `本地自动化请求访问未知路径 (404): ${method} ${pathname}`,
+                details: {
+                    method,
+                    path: pathname,
+                    statusCode: 404,
+                    errorCode: 'NOT_FOUND',
+                },
+            });
             sendError(res, 404, 'NOT_FOUND', `Unknown endpoint: ${pathname}`);
         } catch (err) {
             const statusCode =
@@ -536,6 +641,19 @@ export class AutomationServer {
         const method = (req.method || 'GET').toUpperCase();
 
         if (method === 'GET') {
+            this.emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'mcp',
+                action: 'mcp.transport.rejected',
+                outcome: 'blocked',
+                message: 'MCP 接口拒绝 GET 请求 (405)：请使用 POST /mcp',
+                details: {
+                    method,
+                    statusCode: 405,
+                    errorCode: 'METHOD_NOT_ALLOWED',
+                },
+            });
             sendError(
                 res,
                 405,
@@ -553,6 +671,19 @@ export class AutomationServer {
         }
 
         if (method !== 'POST') {
+            this.emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'mcp',
+                action: 'mcp.transport.rejected',
+                outcome: 'blocked',
+                message: `MCP 接口拒绝不支持的方法 (${method}, 405)`,
+                details: {
+                    method,
+                    statusCode: 405,
+                    errorCode: 'METHOD_NOT_ALLOWED',
+                },
+            });
             sendError(
                 res,
                 405,
@@ -565,6 +696,18 @@ export class AutomationServer {
 
         const rawBody = await readRequestBody(req, this.maxBodyBytes);
         if (!rawBody.trim()) {
+            this.emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'mcp',
+                action: 'mcp.transport.rejected',
+                outcome: 'error',
+                message: 'MCP 请求体为空 (400)',
+                details: {
+                    statusCode: 400,
+                    errorCode: 'EMPTY_BODY',
+                },
+            });
             sendJson(res, 400, {
                 jsonrpc: '2.0',
                 id: null,
@@ -577,6 +720,18 @@ export class AutomationServer {
         try {
             parsed = JSON.parse(rawBody);
         } catch {
+            this.emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'mcp',
+                action: 'mcp.transport.rejected',
+                outcome: 'error',
+                message: 'MCP 请求 JSON 解析失败 (400)',
+                details: {
+                    statusCode: 400,
+                    errorCode: 'PARSE_ERROR',
+                },
+            });
             sendJson(res, 400, {
                 jsonrpc: '2.0',
                 id: null,
@@ -586,7 +741,22 @@ export class AutomationServer {
         }
 
         const invalid = validateTransport(parsed, req.headers);
-        if (invalid) { sendJson(res, 400, invalid); return; }
+        if (invalid) {
+            this.emitAudit({
+                level: 'warn',
+                category: 'automation',
+                actor: 'mcp',
+                action: 'mcp.transport.rejected',
+                outcome: 'error',
+                message: `MCP 传输层校验失败 (400): ${sanitizeAutomationErrorMessage(invalid?.error?.message, 'Invalid MCP transport headers')}`,
+                details: {
+                    statusCode: 400,
+                    errorCode: 'INVALID_MCP_TRANSPORT',
+                },
+            });
+            sendJson(res, 400, invalid);
+            return;
+        }
         const rpcResponse = await this.mcpHandler.handlePayload(parsed);
         if (rpcResponse === null) {
             res.writeHead(202, BASE_SECURITY_HEADERS);

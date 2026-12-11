@@ -2368,6 +2368,28 @@ async function main() {
                             ws.send(JSON.stringify(msg));
                         });
 
+                    // First verify headerless URL-prefix WebSocket (`ws://127.0.0.1:<port>/t/<token>/devtools/browser`) for CLI tools (`@playwright/mcp` / `chrome-devtools-mcp`), then close cleanly before attaching `guardWs`
+                    const pathTokenWs = new WebSocket(
+                        `ws://127.0.0.1:${automationPort}/t/${activeToken}/devtools/browser`,
+                    );
+                    openGuardSockets.push(pathTokenWs);
+                    await new Promise((resolve, reject) => {
+                        pathTokenWs.once('open', resolve);
+                        pathTokenWs.once('error', reject);
+                    });
+                    const pathTokenVer = await sendGuardCdp(pathTokenWs, {
+                        id: 9001,
+                        method: 'Browser.getVersion',
+                        params: {},
+                    });
+                    const pathTokenClosed = new Promise((resolve) =>
+                        pathTokenWs.once('close', resolve),
+                    );
+                    pathTokenWs.close();
+                    await pathTokenClosed;
+                    await sleep(60);
+                    const pathTokenWsOk = Boolean(pathTokenVer.result?.product);
+
                     const guardWs = new WebSocket(browserWsUrl, {
                         headers: authHeader,
                     });
@@ -2389,22 +2411,35 @@ async function main() {
                         throw new Error('Expected renderer profile objects to hide internal concurrency fields');
                     }
 
-                    // Also verify headerless URL-prefix WebSocket (`ws://127.0.0.1:<port>/t/<token>/devtools/browser`) for CLI tools (`@playwright/mcp` / `chrome-devtools-mcp`)
-                    const pathTokenWs = new WebSocket(
-                        `ws://127.0.0.1:${automationPort}/t/${activeToken}/devtools/browser`,
-                    );
-                    openGuardSockets.push(pathTokenWs);
-                    await new Promise((resolve, reject) => {
-                        pathTokenWs.once('open', resolve);
-                        pathTokenWs.once('error', reject);
+                    // Verify atomic single-owner isolation: a competing WebSocket on busy envA must fail with 409 PROFILE_BUSY
+                    const competingStatus = await new Promise((resolve) => {
+                        const competingWs = new WebSocket(startedA.data.wsEndpoint, {
+                            headers: authHeader,
+                        });
+                        competingWs.once('unexpected-response', (_req, res) => {
+                            const chunks = [];
+                            res.on('data', (c) => chunks.push(Buffer.from(c)));
+                            res.on('end', () => {
+                                resolve({
+                                    statusCode: res.statusCode,
+                                    body: Buffer.concat(chunks).toString('utf8'),
+                                });
+                            });
+                        });
+                        competingWs.once('open', () => {
+                            competingWs.terminate();
+                            resolve({ statusCode: 101, body: '' });
+                        });
+                        competingWs.once('error', () => {});
                     });
-                    const pathTokenVer = await sendGuardCdp(pathTokenWs, {
-                        id: 9001,
-                        method: 'Browser.getVersion',
-                        params: {},
-                    });
-                    pathTokenWs.close();
-                    const pathTokenWsOk = Boolean(pathTokenVer.result?.product);
+                    if (
+                        competingStatus.statusCode !== 409 ||
+                        !competingStatus.body.includes('PROFILE_BUSY')
+                    ) {
+                        throw new Error(
+                            `Expected competing CDP upgrade on busy envA to return 409 PROFILE_BUSY, got ${JSON.stringify(competingStatus)}`,
+                        );
+                    }
 
                     let cid = 1;
                     // Verify Target.createBrowserContext is blocked with foolproof hint
@@ -2664,8 +2699,8 @@ async function main() {
                         });
                         return sock;
                     };
-                    const [wsAlpha, wsBeta, wsGamma] = await Promise.all([
-                        openExplicitWs(startedA.data.wsEndpoint, true),
+                    const wsAlpha = guardWs;
+                    const [wsBeta, wsGamma] = await Promise.all([
                         openExplicitWs(startedClone.data.wsEndpoint, false),
                         openExplicitWs(startedGamma.data.wsEndpoint, true),
                     ]);
@@ -2753,6 +2788,31 @@ async function main() {
                         verAfterSwitch.json?.webSocketDebuggerUrl?.endsWith(`/${cloned.id}`) &&
                         wsBeta.readyState === WebSocket.OPEN &&
                         wsGamma.readyState === WebSocket.OPEN;
+
+                    // Verify non-forced stop_profile rejects occupied profile with PROFILE_BUSY before disconnecting CDP sessions
+                    let busyStopRejected = false;
+                    try {
+                        await callMcpTool('stop_profile', {
+                            profileId: cloned.id,
+                        });
+                    } catch (stopBusyErr) {
+                        busyStopRejected = String(stopBusyErr?.message || '').includes('PROFILE_BUSY');
+                    }
+                    if (!busyStopRejected) {
+                        throw new Error(
+                            'Expected non-forced stop_profile on busy cloned profile to fail with PROFILE_BUSY',
+                        );
+                    }
+
+                    const closeSocket = (sock) =>
+                        sock.readyState === WebSocket.CLOSED
+                            ? Promise.resolve()
+                            : new Promise((resolve) => {
+                                  sock.once('close', resolve);
+                                  sock.close();
+                              });
+                    await Promise.all([closeSocket(wsBeta), closeSocket(wsGamma)]);
+                    await sleep(60);
 
                     await Promise.all([
                         callMcpTool('stop_profile', { profileId: mcpEnvC.id }),
