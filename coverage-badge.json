@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "label": "coverage",
+  "message": "80.9% lines",
+  "color": "16a34a",
+  "metrics": {
+    "hasCoverageSummary": true,
+    "hasTestSummary": true,
+    "lines": 80.88,
+    "branches": 73.84,
+    "functions": 86.64,
+    "testsTotal": 311,
+    "testsPassed": 311,
+    "testsFailed": 0,
+    "testsCancelled": 0,
+    "commitSha": "b03b3f3973408cf43b8865501c8b653009b01817",
+    "runnerOs": "Linux",
+    "suite": "l1-unit-integration",
+    "exitCode": 0
+  }
+}
