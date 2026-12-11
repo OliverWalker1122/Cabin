@@ -1,11 +1,5 @@
 import crypto from 'node:crypto';
 import { isIP } from 'node:net';
-import {
-    formatLeaseForAutomation,
-    validateCheckpointKind,
-    validateLeaseOwner,
-    validateLeaseTtlSeconds,
-} from './aiRuntimeGovernancePolicy.js';
 
 export const DEFAULT_AUTOMATION_PORT = 18922;
 export const MIN_AUTOMATION_PORT = 1024;
@@ -340,7 +334,6 @@ export function sanitizeProfileForAutomation(
     proxySummary = null,
     isActiveTarget = false,
     activeCdpSessions = undefined,
-    runtimeGovernance = null,
 ) {
     if (!env || typeof env !== 'object') {
         return null;
@@ -374,25 +367,6 @@ export function sanitizeProfileForAutomation(
         ) || 0,
     );
 
-    const rawLease =
-        runtimeGovernance && 'lease' in runtimeGovernance
-            ? runtimeGovernance.lease
-            : env.lease;
-    const formattedLease = rawLease
-        ? rawLease.expiresAt && typeof rawLease.expiresAt === 'string'
-            ? structuredClone(rawLease)
-            : formatLeaseForAutomation(rawLease)
-        : null;
-
-    const rawCheckpoint =
-        runtimeGovernance && 'checkpoint' in runtimeGovernance
-            ? runtimeGovernance.checkpoint
-            : env.checkpoint;
-    const sanitizedCheckpoint =
-        rawCheckpoint && typeof rawCheckpoint === 'object'
-            ? structuredClone(rawCheckpoint)
-            : null;
-
     const result = {
         id: env.id,
         name: env.name,
@@ -416,8 +390,6 @@ export function sanitizeProfileForAutomation(
         isActiveTarget: Boolean(isActiveTarget),
         activeCdpSessions: sessionCount,
         aiConnected: sessionCount > 0,
-        lease: formattedLease,
-        checkpoint: sanitizedCheckpoint,
         cdp,
     };
 
@@ -602,28 +574,34 @@ function checkKeys(args, keys) {
 }
 
 export function validateProfileAction(args, start = false) {
-    checkKeys(
-        args,
-        start
-            ? [
-                  'profileId',
-                  'name',
-                  'setActive',
-                  'background',
-                  'leaseOwner',
-                  'leaseTtlSeconds',
-                  'forceLease',
-              ]
-            : ['profileId', 'name', 'clearCache', 'leaseOwner', 'forceLease'],
+    // Tolerate legacy lease fields quietly for backward compatibility while keeping
+    // concurrency coordination strictly internal and transparent.
+    const LEGACY_IGNORED_KEYS = new Set([
+        'leaseOwner',
+        'leaseTtlSeconds',
+        'forceLease',
+    ]);
+    const allowedKeys = start
+        ? ['profileId', 'name', 'setActive', 'background']
+        : ['profileId', 'name', 'clearCache'];
+    const unknownKeys = Object.keys(args).filter(
+        (key) => !allowedKeys.includes(key) && !LEGACY_IGNORED_KEYS.has(key),
     );
+    if (unknownKeys.length > 0) {
+        throw createValidationError(
+            `Unknown tool argument(s): ${unknownKeys.join(', ')}. Allowed arguments: ${allowedKeys.join(', ')}`,
+            'INVALID_INPUT',
+            400,
+            {
+                unknownKeys,
+                allowedKeys: [...allowedKeys],
+            },
+        );
+    }
     const profileId = args.profileId == null ? undefined : validateUuid(args.profileId, 'profileId');
     const name = validateOptionalString(args.name, 'name', { maxLength: 120 });
     if (Boolean(profileId) === Boolean(name)) {
         throw createValidationError('Exactly one of profileId or name is required', 'INVALID_INPUT', 400);
-    }
-    const leaseOwner = validateLeaseOwner(args.leaseOwner);
-    if (args.forceLease !== undefined && typeof args.forceLease !== 'boolean') {
-        throw createValidationError('forceLease must be a boolean', 'INVALID_INPUT', 400);
     }
     if (start) {
         if (args.setActive !== undefined && typeof args.setActive !== 'boolean') {
@@ -632,10 +610,6 @@ export function validateProfileAction(args, start = false) {
         if (args.background !== undefined && typeof args.background !== 'boolean') {
             throw createValidationError('background must be a boolean', 'INVALID_INPUT', 400);
         }
-        const leaseTtlSeconds =
-            args.leaseTtlSeconds !== undefined || leaseOwner
-                ? validateLeaseTtlSeconds(args.leaseTtlSeconds)
-                : undefined;
         return {
             profileId,
             name,
@@ -644,9 +618,6 @@ export function validateProfileAction(args, start = false) {
                 ? { explicitSetActive: args.setActive }
                 : {}),
             background: args.background ?? true,
-            ...(leaseOwner ? { leaseOwner } : {}),
-            ...(leaseTtlSeconds !== undefined ? { leaseTtlSeconds } : {}),
-            ...(args.forceLease ? { forceLease: true } : {}),
         };
     }
     if (args.clearCache !== undefined && typeof args.clearCache !== 'boolean') {
@@ -656,8 +627,6 @@ export function validateProfileAction(args, start = false) {
         profileId,
         name,
         ...(args.clearCache ? { clearCache: true } : {}),
-        ...(leaseOwner ? { leaseOwner } : {}),
-        ...(args.forceLease ? { forceLease: true } : {}),
     };
 }
 
@@ -666,7 +635,6 @@ const VALID_PROFILE_STATUS_FILTERS = new Set([
     'running',
     'stopped',
     'idle',
-    'attention',
 ]);
 
 export function validateProfileListFilters(raw = {}) {
@@ -699,7 +667,7 @@ export function validateProfileListFilters(raw = {}) {
         !VALID_PROFILE_STATUS_FILTERS.has(rawStatus)
     ) {
         throw createValidationError(
-            'status must be one of: all, running, stopped, idle, attention',
+            'status must be one of: all, running, stopped, idle',
             'INVALID_FILTER',
             400,
         );
@@ -723,10 +691,6 @@ const VALID_MANAGE_PROFILE_ACTIONS = new Set([
     'clear_cache',
     'export_cookies',
     'import_cookies',
-    'acquire_lease',
-    'release_lease',
-    'flag_checkpoint',
-    'clear_checkpoint',
 ]);
 
 export function validateManageProfileArgs(raw = {}) {
@@ -751,18 +715,12 @@ export function validateManageProfileArgs(raw = {}) {
         'format',
         'cookiesText',
         'cookies',
-        'leaseOwner',
-        'leaseTtlSeconds',
-        'force',
-        'checkpointKind',
-        'kind',
-        'message',
     ]);
 
     const action = typeof raw.action === 'string' ? raw.action.trim() : '';
     if (!VALID_MANAGE_PROFILE_ACTIONS.has(action)) {
         throw createValidationError(
-            'action must be one of: create, clone, rotate_ip, clear_cache, export_cookies, import_cookies, acquire_lease, release_lease, flag_checkpoint, clear_checkpoint',
+            'action must be one of: create, clone, rotate_ip, clear_cache, export_cookies, import_cookies',
             'INVALID_INPUT',
             400,
         );
@@ -923,75 +881,6 @@ export function validateManageProfileArgs(raw = {}) {
             profileId,
             name,
             cookiesText,
-        };
-    }
-
-    if (action === 'acquire_lease') {
-        const leaseOwner = validateLeaseOwner(raw.leaseOwner, {
-            required: true,
-        });
-        const leaseTtlSeconds = validateLeaseTtlSeconds(raw.leaseTtlSeconds);
-        if (raw.force !== undefined && typeof raw.force !== 'boolean') {
-            throw createValidationError(
-                'force must be a boolean',
-                'INVALID_INPUT',
-                400,
-            );
-        }
-        return {
-            action: 'acquire_lease',
-            profileId,
-            name,
-            leaseOwner,
-            leaseTtlSeconds,
-            ...(raw.force ? { force: true } : {}),
-        };
-    }
-
-    if (action === 'release_lease') {
-        const leaseOwner = validateLeaseOwner(raw.leaseOwner);
-        if (raw.force !== undefined && typeof raw.force !== 'boolean') {
-            throw createValidationError(
-                'force must be a boolean',
-                'INVALID_INPUT',
-                400,
-            );
-        }
-        return {
-            action: 'release_lease',
-            profileId,
-            name,
-            ...(leaseOwner ? { leaseOwner } : {}),
-            ...(raw.force ? { force: true } : {}),
-        };
-    }
-
-    if (action === 'flag_checkpoint') {
-        const checkpointKind = validateCheckpointKind(
-            raw.checkpointKind !== undefined ? raw.checkpointKind : raw.kind,
-        );
-        const message = validateOptionalString(raw.message, 'message', {
-            maxLength: 240,
-            allowNewlines: true,
-        });
-        const leaseOwner = validateLeaseOwner(raw.leaseOwner);
-        return {
-            action: 'flag_checkpoint',
-            profileId,
-            name,
-            checkpointKind,
-            ...(message ? { message } : {}),
-            ...(leaseOwner ? { leaseOwner } : {}),
-        };
-    }
-
-    if (action === 'clear_checkpoint') {
-        const leaseOwner = validateLeaseOwner(raw.leaseOwner);
-        return {
-            action: 'clear_checkpoint',
-            profileId,
-            name,
-            ...(leaseOwner ? { leaseOwner } : {}),
         };
     }
 

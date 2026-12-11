@@ -2382,26 +2382,11 @@ async function main() {
                     if (liveEnvSessions < 1) {
                         throw new Error(`Expected live activeCdpSessions >= 1 on connected profile, got ${liveEnvSessions}`);
                     }
-                    await callMcpTool('manage_profile', {
-                        action: 'flag_checkpoint',
-                        profileId: envA.id,
-                        checkpointKind: 'captcha',
-                        message: 'E2E challenge check',
-                    });
-                    const flaggedKind = await cdp.eval(
-                        `window.electronAPI.chromeEnvironments.getAll().then(list => list.find(e => e.id === ${JSON.stringify(envA.id)})?.checkpoint?.kind || '')`,
+                    const exposedInternalFields = await cdp.eval(
+                        `window.electronAPI.chromeEnvironments.getAll().then(list => { const e = list.find(item => item.id === ${JSON.stringify(envA.id)}); return Boolean(e && ('lease' in e || 'checkpoint' in e)); })`,
                     );
-                    if (flaggedKind !== 'captcha') {
-                        throw new Error(`Expected live checkpoint.kind === 'captcha', got ${flaggedKind}`);
-                    }
-                    await cdp.eval(
-                        `window.electronAPI.chromeEnvironments.clearCheckpoint(${JSON.stringify(envA.id)})`,
-                    );
-                    const clearedKind = await cdp.eval(
-                        `window.electronAPI.chromeEnvironments.getAll().then(list => list.find(e => e.id === ${JSON.stringify(envA.id)})?.checkpoint?.kind || '')`,
-                    );
-                    if (clearedKind !== '') {
-                        throw new Error(`Expected checkpoint cleared via IPC, got ${clearedKind}`);
+                    if (exposedInternalFields) {
+                        throw new Error('Expected renderer profile objects to hide internal concurrency fields');
                     }
 
                     // Also verify headerless URL-prefix WebSocket (`ws://127.0.0.1:<port>/t/<token>/devtools/browser`) for CLI tools (`@playwright/mcp` / `chrome-devtools-mcp`)
@@ -2616,30 +2601,18 @@ async function main() {
                         callMcpTool('start_profile', {
                             profileId: mcpEnvC.id,
                             setActive: false,
-                            leaseOwner: 'e2e-agent-gamma',
                         }),
                     ]);
-                    if (!String(startedGamma.data?.wsEndpoint || '').includes('leaseOwner=e2e-agent-gamma')) {
-                        throw new Error(`Expected leased wsEndpoint to carry leaseOwner, got ${startedGamma.data?.wsEndpoint}`);
+                    if (String(startedGamma.data?.wsEndpoint || '').includes('leaseOwner')) {
+                        throw new Error(`Expected clean wsEndpoint without leaseOwner, got ${startedGamma.data?.wsEndpoint}`);
                     }
-                    // Verify Guarded CDP Data-Plane rejects unleased WebSocket upgrade to leased profile with 409!
-                    const rogueStatus = await new Promise((resolve) => {
-                        const rogueWs = new WebSocket(
-                            `ws://127.0.0.1:${automationPort}/devtools/browser/${mcpEnvC.id}`,
-                            { headers: authHeader },
-                        );
-                        rogueWs.once('unexpected-response', (_req, res) => {
-                            res.resume();
-                            resolve(res.statusCode || 0);
-                        });
-                        rogueWs.once('open', () => {
-                            rogueWs.close();
-                            resolve(200);
-                        });
-                        rogueWs.once('error', () => resolve(0));
+                    // Verify active CDP sessions exclude busy envA from idle pool while freshly warmed profiles remain selectable
+                    const idlePoolCheck = await callMcpTool('list_profiles', {
+                        status: 'idle',
                     });
-                    if (rogueStatus !== 409) {
-                        throw new Error(`Expected 409 Conflict on unleased WS upgrade to leased profile, got ${rogueStatus}`);
+                    const idleIds = (idlePoolCheck.data?.profiles || []).map((item) => item.id);
+                    if (idleIds.includes(envA.id) || !idleIds.includes(mcpEnvC.id)) {
+                        throw new Error(`Expected busy envA excluded and idle mcpEnvC included in idle pool, got ${JSON.stringify(idleIds)}`);
                     }
                     // Verify real Chromium cookie round-trip via 5th MCP tool `manage_profile`
                     const importedCookiesMcp = await callMcpTool('manage_profile', {
@@ -2782,10 +2755,7 @@ async function main() {
                         wsGamma.readyState === WebSocket.OPEN;
 
                     await Promise.all([
-                        callMcpTool('stop_profile', {
-                            profileId: mcpEnvC.id,
-                            leaseOwner: 'e2e-agent-gamma',
-                        }),
+                        callMcpTool('stop_profile', { profileId: mcpEnvC.id }),
                         callMcpTool('stop_profile', { profileId: cloned.id }),
                         callMcpTool('stop_profile', { profileId: envA.id }),
                     ]);

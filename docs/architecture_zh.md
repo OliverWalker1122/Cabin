@@ -43,7 +43,7 @@
 | 环境管理（控制面） | REST `/api/v1/profiles` 系列端点、内置 MCP（`POST /mcp` 或 stdio 桥接） | 共用环境服务。MCP 提供 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile`、`manage_profile`。编排说明由资源 `multichrome://playbook` 提供。 |
 | 页面操作（数据面） | 环境专属的 CDP 发现地址与 WebSocket | Playwright 或 Puppeteer 脚本可直接连接。使用 MCP 的客户端可另接官方 Playwright MCP 或 Chrome DevTools MCP 操作页面。标准发现端点包括 `/json/version` 和 `/json/list`。 |
 
-- **租约与人工接管**。多个任务共享环境池时可在启动时传入 `leaseOwner`。有效租约同时约束控制面操作和 CDP 连接，持有者不匹配时返回 `409 PROFILE_LEASED`。任务可查询空闲或待处理环境。遇到验证码或双因素认证时，应暂停该环境的任务，上报检查点并交由人工处理。代理维护操作与人工验证分别处理，换 IP 不会清除这两类检查点。
+- **无感并发协调**。Cabin 在底层自动完成多 Agent 并发隔离：`ProxyCoordinator` 串行化单环境生命周期操作；活跃 CDP 会话与进行中的启停操作会自动将忙碌环境排除出 `status=idle`；启动新环境时自动保护其他 Agent 正在使用的默认槽位。CDP 会话断开或环境停止后立即自动回到空闲状态，无需用户感知租约，也不设置强制人工接管的阻断环节。
 - **会话保护**。客户端复用环境的默认上下文 `browser.contexts()[0]`。网关拦截 `Target.createBrowserContext` 及会覆盖既有语言、时区、地理位置、视口或 UA 配置的指令。启用输入整形时，网关按 CDP 会话顺序调度键盘、鼠标和滚轮事件。绑定代理断线时，网关关闭对应连接并中止排队操作。具体命令与转发逻辑见[协议策略](../electron/domain/cdpGuardPolicy.js)和[中继实现](../electron/transport/cdpGuardRelay.js)。
 - **访问边界**。浏览器使用私有随机高端口。外部客户端通过网关选择目标环境，响应隐藏内部端口。HTTP 请求及 WebSocket 升级均校验回环 `Host`，拒绝含 `Origin` 的请求。环境摘要和错误信息对凭据及路径脱敏。已验证的客户端版本、平台和场景见[验收记录](verification_zh.md)。
 

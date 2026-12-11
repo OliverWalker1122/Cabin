@@ -743,11 +743,6 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                                 onOpenDataDir={() =>
                                                     ws.handleOpenDataDir(env.id)
                                                 }
-                                                onClearCheckpoint={() =>
-                                                    void ws.handleClearCheckpoint(
-                                                        env.id,
-                                                    )
-                                                }
                                                 onInspectProxyLogs={
                                                     onInspectProxyLogs
                                                 }

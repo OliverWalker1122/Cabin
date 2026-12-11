@@ -40,7 +40,7 @@ export const MCP_RESOURCES = [
         uri: 'multichrome://playbook',
         name: 'Cabin AI Agent Playbook',
         description:
-            'Token-free AI-First orchestration rules for pooling idle profiles, acquiring leases, inspecting diagnostics, and managing bound proxies.',
+            'Token-free AI-First orchestration rules for selecting idle profiles, driving trusted CDP interactions, inspecting diagnostics, and managing bound proxies.',
         mimeType: 'text/markdown',
     },
 ];
@@ -87,9 +87,9 @@ export const MCP_TOOLS = [
                 },
                 status: {
                     type: 'string',
-                    enum: ['all', 'running', 'stopped', 'idle', 'attention'],
+                    enum: ['all', 'running', 'stopped', 'idle'],
                     description:
-                        'Filter by state (`idle` returns running profiles with zero active sessions, no lease, and no checkpoint; `attention` returns profiles flagged with a checkpoint; defaults to all).',
+                        'Filter by state (`idle` returns running profiles currently available for a new AI session; defaults to all).',
                 },
                 name: {
                     type: 'string',
@@ -131,23 +131,6 @@ export const MCP_TOOLS = [
                     description:
                         'Launch without stealing OS foreground focus (defaults to true for AI workflows).',
                 },
-                leaseOwner: {
-                    type: 'string',
-                    description:
-                        'Optional agent identifier to acquire an exclusive concurrency lease on this profile.',
-                },
-                leaseTtlSeconds: {
-                    type: 'integer',
-                    minimum: 10,
-                    maximum: 86400,
-                    description:
-                        'Optional lease duration in seconds when leaseOwner is set (defaults to 900).',
-                },
-                forceLease: {
-                    type: 'boolean',
-                    description:
-                        'Override an existing lease held by another agent (defaults to false).',
-                },
             },
         },
     },
@@ -172,16 +155,6 @@ export const MCP_TOOLS = [
                     type: 'boolean',
                     description:
                         'Optionally clear HTTP, code, and GPU caches right after stopping while keeping cookies intact.',
-                },
-                leaseOwner: {
-                    type: 'string',
-                    description:
-                        'Optional lease owner identifier verifying caller ownership before stopping.',
-                },
-                forceLease: {
-                    type: 'boolean',
-                    description:
-                        'Force stop even if leased by another agent (defaults to false).',
                 },
             },
         },
@@ -209,7 +182,7 @@ export const MCP_TOOLS = [
     {
         name: 'manage_profile',
         description:
-            'Provision or govern Cabin profile infrastructure: create, clone, rotate bound managed proxy IP (`rotate_ip`), clear disk cache, import or export cookies over native CDP, acquire or release concurrency leases, and flag or clear risk checkpoints.',
+            'Provision or maintain Cabin profile infrastructure: create, clone, rotate bound managed proxy IP (`rotate_ip`), clear disk cache, and import or export cookies over native CDP.',
         annotations: {
             title: 'Manage Profile Infrastructure',
             readOnlyHint: false,
@@ -231,12 +204,8 @@ export const MCP_TOOLS = [
                         'clear_cache',
                         'export_cookies',
                         'import_cookies',
-                        'acquire_lease',
-                        'release_lease',
-                        'flag_checkpoint',
-                        'clear_checkpoint',
                     ],
-                    description: 'Infrastructure or governance operation to execute.',
+                    description: 'Infrastructure operation to execute.',
                 },
                 ...PROFILE_SELECTOR_PROPERTIES,
                 newName: {
@@ -281,34 +250,6 @@ export const MCP_TOOLS = [
                 },
                 cookies: {
                     description: 'Alias for `cookiesText`: accepts JSON or Netscape string or JSON cookie array for `import_cookies`.',
-                },
-                leaseOwner: {
-                    type: 'string',
-                    description: 'Agent identifier for `acquire_lease`, `release_lease`, `flag_checkpoint`, or `clear_checkpoint`.',
-                },
-                leaseTtlSeconds: {
-                    type: 'integer',
-                    minimum: 10,
-                    maximum: 86400,
-                    description: 'Lease duration in seconds for `acquire_lease` (defaults to 900).',
-                },
-                force: {
-                    type: 'boolean',
-                    description: 'Force override on `acquire_lease` or `release_lease`.',
-                },
-                checkpointKind: {
-                    type: 'string',
-                    enum: ['captcha', 'two_factor', 'auth_expired', 'rate_limited', 'attention'],
-                    description: 'Checkpoint category for `flag_checkpoint`.',
-                },
-                kind: {
-                    type: 'string',
-                    enum: ['captcha', 'two_factor', 'auth_expired', 'rate_limited', 'attention'],
-                    description: 'Alias for `checkpointKind` on `flag_checkpoint`.',
-                },
-                message: {
-                    type: 'string',
-                    description: 'Optional sanitized context note (up to 240 chars) for `flag_checkpoint`.',
                 },
             },
         },
@@ -412,10 +353,6 @@ export function createMcpHandler({
         if (typeof args.status === 'string') summary.status = args.status;
         if (typeof args.group === 'string') summary.group = args.group;
         if (typeof args.tag === 'string') summary.tag = args.tag;
-        if (typeof args.leaseOwner === 'string')
-            summary.leaseOwner = args.leaseOwner;
-        if (typeof args.checkpointKind === 'string' || typeof args.kind === 'string')
-            summary.checkpointKind = args.checkpointKind || args.kind;
         if (typeof args.setActive === 'boolean')
             summary.setActive = args.setActive;
         if (typeof args.clearCache === 'boolean')
@@ -682,11 +619,11 @@ export function createMcpHandler({
                         const playbookLines = [
                             '# Cabin AI-First Agent Playbook',
                             '',
-                            '1. Discover ready profiles: call `list_profiles` with `status: "idle"` (excludes busy, leased, and flagged profiles) or filter directly by `name` or `query`.',
-                            '2. Start safely without stealing focus: call `start_profile` with `leaseOwner: "<agent-id>"` (`background: true` is automatic). Use the returned profile-scoped `wsEndpoint` (`browser.contexts()[0]`) for parallel sessions.',
+                            '1. Discover ready profiles: call `list_profiles` with `status: "idle"` (automatically excludes busy profiles in active use) or filter directly by `name` or `query`.',
+                            '2. Start safely without stealing focus: call `start_profile` (`background: true` is automatic). Use the returned profile-scoped `wsEndpoint` (`browser.contexts()[0]`) for parallel sessions.',
                             '3. Keep page interactions trusted: always use native CDP click, scroll, and typing tools so Guarded CDP shapes realistic pointer curves and keystroke rhythms. Avoid `evaluate_script` DOM `el.click()` or synthetic `dispatchEvent(new MouseEvent or KeyboardEvent)` (`isTrusted: false`). For inputs >= 100 chars on Puppeteer or `chrome-devtools-mcp`, prefer `type_text` (or chunked input) because Puppeteer `fill()` falls back to direct `el.value` assignment at 100+ chars.',
                             '4. Inspect errors and recover autonomously: when any tool call fails or a CDP session stalls or disconnects, inspect the structured `error.details`, call `list_profiles(name="<ProfileName>", view="detail")`, or read `multichrome://diagnostics` to see stalled CDP methods, disconnect reasons, and recent runtime warnings or errors, then decide whether to `rotate_ip`, `import_cookies`, reconnect, or restart the profile.',
-                            '5. Clean up: call `stop_profile` (with `leaseOwner`) or `manage_profile(action: "release_lease")` when the task completes.',
+                            '5. Clean up: call `stop_profile` when the task completes.',
                         ];
                         return buildJsonRpcResult(id, {
                             contents: [

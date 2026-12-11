@@ -81,15 +81,6 @@ export class EnvironmentService {
     private readonly kernelManager: KernelService;
     private readonly proxyManager: ProxyService;
     private activeCdpSessionCountGetter: ((id: string) => number) | null = null;
-    private runtimeGovernanceGetter:
-        | ((id: string) => {
-              lease?: ChromeEnvironment['lease'];
-              checkpoint?: ChromeEnvironment['checkpoint'];
-          })
-        | null = null;
-    private clearCheckpointHandler:
-        | ((id: string) => { profileId: string; cleared: boolean })
-        | null = null;
 
     constructor(
         proxyManager: ProxyService,
@@ -184,63 +175,24 @@ export class EnvironmentService {
         this.activeCdpSessionCountGetter = getter;
     }
 
-    public setRuntimeGovernanceGetter(
-        getter:
-            | ((id: string) => {
-                  lease?: ChromeEnvironment['lease'];
-                  checkpoint?: ChromeEnvironment['checkpoint'];
-              })
-            | null,
-    ): void {
-        this.runtimeGovernanceGetter = getter;
-    }
-
-    public setClearCheckpointHandler(
-        handler:
-            | ((id: string) => { profileId: string; cleared: boolean })
-            | null,
-    ): void {
-        this.clearCheckpointHandler = handler;
-    }
-
-    public clearEnvironmentCheckpoint(id: string): {
-        profileId: string;
-        cleared: boolean;
-    } {
-        if (!this.clearCheckpointHandler) {
-            return { profileId: id, cleared: false };
-        }
-        return this.clearCheckpointHandler(id);
-    }
-
     public async getAllEnvironments(): Promise<ChromeEnvironment[]> {
         try {
             const list = this.repository.findAllActive((id) =>
                 this.launchService.isRunning(id),
             );
-            if (
-                !this.activeCdpSessionCountGetter &&
-                !this.runtimeGovernanceGetter
-            ) {
+            if (!this.activeCdpSessionCountGetter) {
                 return list;
             }
-            return list.map((env) => {
-                const gov = this.runtimeGovernanceGetter?.(env.id);
-                return {
-                    ...env,
-                    activeCdpSessions: env.isRunning
-                        ? Math.max(
+            return list.map((env) => ({
+                ...env,
+                activeCdpSessions: env.isRunning
+                    ? Math.max(
+                          0,
+                          Number(this.activeCdpSessionCountGetter?.(env.id)) ||
                               0,
-                              Number(this.activeCdpSessionCountGetter?.(env.id)) ||
-                                  0,
-                          )
-                        : 0,
-                    ...(gov?.lease ? { lease: gov.lease } : { lease: null }),
-                    ...(gov?.checkpoint
-                        ? { checkpoint: gov.checkpoint }
-                        : { checkpoint: null }),
-                };
-            });
+                      )
+                    : 0,
+            }));
         } catch (error) {
             log.error('获取所有环境失败:', error);
             throw error;

@@ -14,7 +14,6 @@ import {
     tokens,
 } from '@fluentui/react-components';
 import {
-    CheckmarkCircleRegular,
     CopyRegular,
     DeleteRegular,
     DocumentTextRegular,
@@ -69,7 +68,6 @@ export interface EnvironmentTableRowProps {
     onOpenHumanTyping?: () => void;
     onClone?: () => void;
     onOpenDataDir: () => void;
-    onClearCheckpoint?: () => void;
     onInspectProxyLogs: (proxyId: string) => void;
     onDelete: () => void;
 }
@@ -102,7 +100,6 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
     onOpenHumanTyping,
     onClone,
     onOpenDataDir,
-    onClearCheckpoint,
     onInspectProxyLogs,
     onDelete,
 }) => {
@@ -296,55 +293,6 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
                             <span className={styles.statusStopped}>
                                 {t('未运行', 'Stopped')}
                             </span>
-                        )}
-                        {env.lease && (env.activeCdpSessions ?? 0) === 0 && (
-                            <Tooltip
-                                content={
-                                    isEn
-                                        ? `Leased by ${env.lease.owner} (${env.lease.remainingSeconds}s remaining)`
-                                        : `已由 ${env.lease.owner} 租用（剩余 ${env.lease.remainingSeconds} 秒）`
-                                }
-                                relationship="description"
-                            >
-                                <Badge appearance="outline" color="informative" size="small">
-                                    {t('已租用', 'Leased')}
-                                </Badge>
-                            </Tooltip>
-                        )}
-                        {env.checkpoint && (
-                            <Tooltip
-                                content={
-                                    env.checkpoint.message
-                                        ? `${env.checkpoint.message}`
-                                        : isEn
-                                          ? 'Flagged by AI agent for attention'
-                                          : '已由 AI 标记为待处理状态'
-                                }
-                                relationship="description"
-                            >
-                                <Badge
-                                    appearance="tint"
-                                    color={
-                                        env.checkpoint.kind === 'rate_limited' ||
-                                        env.checkpoint.kind === 'attention'
-                                            ? 'warning'
-                                            : 'danger'
-                                    }
-                                    size="small"
-                                >
-                                    {env.checkpoint.kind === 'captcha'
-                                        ? t('需人工验证', 'Verification')
-                                        : env.checkpoint.kind === 'two_factor'
-                                          ? t('需二次验证', '2FA Required')
-                                          : env.checkpoint.kind ===
-                                              'auth_expired'
-                                            ? t('登录失效', 'Session Expired')
-                                            : env.checkpoint.kind ===
-                                                'rate_limited'
-                                              ? t('触发限流', 'Rate Limited')
-                                              : t('待处理', 'Needs Attention')}
-                                </Badge>
-                            </Tooltip>
                         )}
                     </div>
                     {env.isRunning && memoryBytes && (
@@ -566,14 +514,6 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
                                         onClick={onClone}
                                     >
                                         {t('克隆环境', 'Clone')}
-                                    </MenuItem>
-                                )}
-                                {env.checkpoint && onClearCheckpoint && (
-                                    <MenuItem
-                                        icon={<CheckmarkCircleRegular />}
-                                        onClick={onClearCheckpoint}
-                                    >
-                                        {t('清除待处理标记', 'Clear Status Flag')}
                                     </MenuItem>
                                 )}
                                 <MenuItem

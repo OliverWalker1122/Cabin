@@ -1,5 +1,5 @@
 1. **Fail-Closed 零泄露（第一原则）**：绑定代理时宁可连不上也绝不回退直连，强制阻断 QUIC/UDP、WebRTC 与本地 DNS 泄露，代理断开即切断对应 CDP 会话。
 2. **Local-First 本地优先**：所有环境、指纹种子和代理配置仅存本机、零云端同步；凭据必须经系统密钥库加密，日志、接口与代码仓库严禁泄露明文或真实数据。
 3. **AI-First**：新能力优先服务 AI 自主调度与 Guarded CDP 防护；内置 MCP 只管环境、页面操作交给标准 CDP 客户端；外部自动化默认关闭且仅监听 `127.0.0.1`。
-4. **纯原生隐匿**：`fingerprint-chromium` 默认仅用原生 CLI 参数、`Preferences` 与底层 CDP，不默认注入 JS 原型 Hook 或未打包扩展；遇人机验证即停交人工。
+4. **纯原生隐匿**：`fingerprint-chromium` 默认仅用原生 CLI 参数、`Preferences` 与底层 CDP，不默认注入 JS 原型 Hook 或未打包扩展。
 5. **向后兼容**：不破坏已有本地 SQLite、`electron-store` 与浏览器数据，变更必须兼容迁移并容忍历史字段；架构分层、界面与验收细则见 `docs/`。

@@ -5,14 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { matchesTagFilter } from '../domain/environmentTags.js';
-import {
-    createCheckpointRecord,
-    createLeaseRecord,
-    evaluateLeaseAccess,
-    formatLeaseForAutomation,
-    isLeaseActive,
-    shouldAutoClearCheckpointOnAction,
-} from '../domain/aiRuntimeGovernancePolicy.js';
+import { isProfileIdleForAutomation } from '../domain/aiRuntimeGovernancePolicy.js';
 import {
     DEFAULT_AUTOMATION_PORT,
     createValidationError,
@@ -121,10 +114,8 @@ export function createAutomationBackend({
     let cdpGuard = null;
     let getBoundPort = () => DEFAULT_AUTOMATION_PORT;
     let stateListener = null;
-    let governanceListener = null;
     const boundProxyByProfile = new Map();
-    const leaseByProfile = new Map();
-    const checkpointByProfile = new Map();
+    const inFlightOpsByProfile = new Map();
 
     const coordinator = proxyIntegration?.runForProfile
         ? proxyIntegration
@@ -132,7 +123,17 @@ export function createAutomationBackend({
 
     async function runProfileOperation(selector, operation) {
         const id = selector.profileId || (await findProfileBySelector(selector)).env.id;
-        return coordinator.runForProfile(id, () => operation(id));
+        inFlightOpsByProfile.set(id, (inFlightOpsByProfile.get(id) || 0) + 1);
+        try {
+            return await coordinator.runForProfile(id, () => operation(id));
+        } finally {
+            const next = (inFlightOpsByProfile.get(id) || 1) - 1;
+            if (next <= 0) {
+                inFlightOpsByProfile.delete(id);
+            } else {
+                inFlightOpsByProfile.set(id, next);
+            }
+        }
     }
 
     function notifyStateChanged() {
@@ -143,33 +144,6 @@ export function createAutomationBackend({
                 // ignore listener error
             }
         }
-    }
-
-    function notifyGovernanceChanged() {
-        if (typeof governanceListener === 'function') {
-            try {
-                governanceListener();
-            } catch {
-                // ignore listener error
-            }
-        }
-        notifyStateChanged();
-    }
-
-    function getProfileRuntimeGovernance(profileId, nowMs = Date.now()) {
-        const rawLease = leaseByProfile.get(profileId);
-        if (rawLease && !isLeaseActive(rawLease, nowMs)) {
-            leaseByProfile.delete(profileId);
-        }
-        const activeLease = formatLeaseForAutomation(
-            leaseByProfile.get(profileId),
-            nowMs,
-        );
-        const rawCheckpoint = checkpointByProfile.get(profileId);
-        return {
-            lease: activeLease,
-            checkpoint: rawCheckpoint ? structuredClone(rawCheckpoint) : null,
-        };
     }
 
     function collectRecentIssues({ profileId = undefined, limit = 10 } = {}) {
@@ -213,28 +187,6 @@ export function createAutomationBackend({
             return issues;
         } catch {
             return [];
-        }
-    }
-
-    function assertLeasePermitted(env, requesterOwner, force = false) {
-        if (force) return;
-        const check = evaluateLeaseAccess(
-            leaseByProfile.get(env.id),
-            requesterOwner,
-        );
-        if (!check.allowed) {
-            throw createValidationError(
-                `Profile "${env.name}" is currently leased by "${check.holder}" until ${check.expiresAt}`,
-                'PROFILE_LEASED',
-                409,
-                {
-                    profileId: env.id,
-                    profileName: env.name,
-                    leaseOwner: check.holder,
-                    expiresAt: check.expiresAt,
-                    hint: 'Pass the matching leaseOwner, wait for expiry, pick another idle profile, or pass forceLease: true.',
-                },
-            );
         }
     }
 
@@ -475,20 +427,11 @@ export function createAutomationBackend({
         return null;
     }
 
-    function buildGuardedEndpointsForProfile(profileId, leaseOwner = '') {
+    function buildGuardedEndpointsForProfile(profileId) {
         const port = getBoundPort();
-        const query =
-            typeof leaseOwner === 'string' && leaseOwner.trim()
-                ? `?leaseOwner=${encodeURIComponent(leaseOwner.trim())}`
-                : '';
         return {
-            httpEndpoint: `http://127.0.0.1:${port}/cdp/${encodeURIComponent(profileId)}${query}`,
-            wsEndpoint: buildGuardedBrowserWsUrl(
-                port,
-                profileId,
-                false,
-                leaseOwner,
-            ),
+            httpEndpoint: `http://127.0.0.1:${port}/cdp/${encodeURIComponent(profileId)}`,
+            wsEndpoint: buildGuardedBrowserWsUrl(port, profileId, false),
         };
     }
 
@@ -547,24 +490,6 @@ export function createAutomationBackend({
             stateListener = typeof listener === 'function' ? listener : null;
         },
 
-        setGovernanceListener(listener) {
-            governanceListener =
-                typeof listener === 'function' ? listener : null;
-        },
-
-        getProfileRuntimeGovernance(profileId) {
-            return getProfileRuntimeGovernance(profileId);
-        },
-
-        clearProfileCheckpoint(profileId) {
-            const validId = validateUuid(profileId, 'profileId');
-            const had = checkpointByProfile.delete(validId);
-            if (had) {
-                notifyGovernanceChanged();
-            }
-            return { profileId: validId, cleared: had };
-        },
-
         getActiveTargetSnapshot,
 
         isProfileProxyHealthy(profileId) {
@@ -584,7 +509,7 @@ export function createAutomationBackend({
             return Boolean(summary && summary.status === 'running');
         },
 
-        async resolveGuardedCdpTarget(requestedProfileId = null, options = {}) {
+        async resolveGuardedCdpTarget(requestedProfileId = null) {
             const allEnvs = await chromeManager.getAllEnvironments();
             const list = Array.isArray(allEnvs) ? allEnvs : [];
             const proxyMap = getProxySummaryMap();
@@ -639,33 +564,6 @@ export function createAutomationBackend({
                                 name: item.name,
                             })),
                         },
-                    );
-                }
-            }
-
-            const activeLease = leaseByProfile.get(targetEnv.id);
-            if (isLeaseActive(activeLease)) {
-                if (options?.isActiveSlot) {
-                    if (
-                        options.requesterLeaseOwner &&
-                        options.requesterLeaseOwner !== activeLease.owner
-                    ) {
-                        assertLeasePermitted(
-                            targetEnv,
-                            options.requesterLeaseOwner,
-                            false,
-                        );
-                    } else if (
-                        !options.requesterLeaseOwner &&
-                        (cdpGuard?.getActiveSlotSessionCount?.() ?? 0) > 0
-                    ) {
-                        assertLeasePermitted(targetEnv, undefined, false);
-                    }
-                } else {
-                    assertLeasePermitted(
-                        targetEnv,
-                        options?.requesterLeaseOwner,
-                        false,
                     );
                 }
             }
@@ -788,7 +686,6 @@ export function createAutomationBackend({
                           ) || 0,
                       )
                     : 0;
-                const gov = getProfileRuntimeGovernance(env.id);
                 if (filters.status === 'running' && !env.isRunning) {
                     return false;
                 }
@@ -797,14 +694,13 @@ export function createAutomationBackend({
                 }
                 if (
                     filters.status === 'idle' &&
-                    (!env.isRunning ||
-                        sessionCount > 0 ||
-                        Boolean(gov.lease) ||
-                        Boolean(gov.checkpoint))
+                    !isProfileIdleForAutomation({
+                        isRunning: env.isRunning,
+                        activeCdpSessions: sessionCount,
+                        inFlightLifecycleOps:
+                            inFlightOpsByProfile.get(env.id) || 0,
+                    })
                 ) {
-                    return false;
-                }
-                if (filters.status === 'attention' && !gov.checkpoint) {
                     return false;
                 }
                 if (filters.query) {
@@ -841,7 +737,6 @@ export function createAutomationBackend({
                           ) || 0,
                       )
                     : 0;
-                const gov = getProfileRuntimeGovernance(env.id);
                 if (filters.view === 'summary') {
                     return {
                         id: env.id,
@@ -851,9 +746,6 @@ export function createAutomationBackend({
                         isActiveTarget,
                         activeCdpSessions: sessionCount,
                         aiConnected: sessionCount > 0,
-                        leased: Boolean(gov.lease),
-                        leaseOwner: gov.lease?.owner || null,
-                        checkpointKind: gov.checkpoint?.kind || null,
                         proxyStatus:
                             proxySummary?.status ??
                             (env.proxyId ? 'unknown' : null),
@@ -865,7 +757,6 @@ export function createAutomationBackend({
                     proxySummary,
                     isActiveTarget,
                     sessionCount,
-                    gov,
                 );
                 const cdpDiag = cdpGuard?.getProfileDiagnostics?.(env.id);
                 const recentIssues = collectRecentIssues({
@@ -902,15 +793,11 @@ export function createAutomationBackend({
             setActive = true,
             explicitSetActive = undefined,
             background = true,
-            leaseOwner = undefined,
-            leaseTtlSeconds = undefined,
-            forceLease = false,
         } = {}) {
             return runProfileOperation({ profileId, name }, async (resolvedId) => {
-                const { env: preLaunchEnv } = await findProfileBySelector({
+                await findProfileBySelector({
                     profileId: resolvedId,
                 });
-                assertLeasePermitted(preLaunchEnv, leaseOwner, forceLease);
 
                 let initialInternalConn = null;
                 if (typeof chromeManager.launchEnvironmentForAutomation === 'function') {
@@ -973,10 +860,7 @@ export function createAutomationBackend({
                 const isActiveTarget = Boolean(
                     activeEnv && activeEnv.id === resolvedId,
                 );
-                const guardedCdp = buildGuardedEndpointsForProfile(
-                    resolvedId,
-                    leaseOwner || '',
-                );
+                const guardedCdp = buildGuardedEndpointsForProfile(resolvedId);
                 const proxySummary = updatedEnv.proxyId
                     ? proxyMap.get(updatedEnv.proxyId) || null
                     : null;
@@ -984,25 +868,8 @@ export function createAutomationBackend({
                     0,
                     Number(cdpGuard?.getProfileSessionCount?.(resolvedId)) || 0,
                 );
-                if (leaseOwner) {
-                    leaseByProfile.set(
-                        resolvedId,
-                        createLeaseRecord(
-                            leaseOwner,
-                            leaseTtlSeconds,
-                            Date.now(),
-                            leaseByProfile.get(resolvedId),
-                        ),
-                    );
-                }
-                const gov = getProfileRuntimeGovernance(resolvedId);
                 const port = getBoundPort();
-
-                if (leaseOwner) {
-                    notifyGovernanceChanged();
-                } else {
-                    notifyStateChanged();
-                }
+                notifyStateChanged();
 
                 return {
                     started: true,
@@ -1013,14 +880,12 @@ export function createAutomationBackend({
                     profileCdpEndpoint: guardedCdp.httpEndpoint,
                     activeCdpEndpoint: `http://127.0.0.1:${port}`,
                     wsEndpoint: guardedCdp.wsEndpoint,
-                    ...(gov.lease ? { lease: gov.lease } : {}),
                     profile: sanitizeProfileForAutomation(
                         updatedEnv,
                         guardedCdp,
                         proxySummary,
                         isActiveTarget,
                         sessionCount,
-                        gov,
                     ),
                 };
             });
@@ -1030,12 +895,9 @@ export function createAutomationBackend({
             profileId,
             name,
             clearCache = false,
-            leaseOwner = undefined,
-            forceLease = false,
         } = {}) {
             return runProfileOperation({ profileId, name }, async (resolvedId) => {
                 const { env } = await findProfileBySelector({ profileId: resolvedId });
-                assertLeasePermitted(env, leaseOwner, forceLease);
 
                 cdpGuard?.disconnectProfileSessions?.(
                     resolvedId,
@@ -1060,7 +922,6 @@ export function createAutomationBackend({
                     cacheCleared = true;
                 }
                 boundProxyByProfile.delete(resolvedId);
-                const leaseReleased = leaseByProfile.delete(resolvedId);
                 if (
                     env.proxyId &&
                     proxyIntegration &&
@@ -1072,18 +933,13 @@ export function createAutomationBackend({
                 if (activeProfileId === resolvedId) {
                     activeProfileId = null;
                 }
-                if (leaseReleased) {
-                    notifyGovernanceChanged();
-                } else {
-                    notifyStateChanged();
-                }
+                notifyStateChanged();
 
                 return {
                     profileId: resolvedId,
                     name: env.name,
                     stopped,
                     ...(clearCache ? { cacheCleared } : {}),
-                    ...(leaseReleased ? { leaseReleased: true } : {}),
                 };
             });
         },
@@ -1209,20 +1065,7 @@ export function createAutomationBackend({
                               : {}),
                       }
                     : rotated;
-                let checkpointCleared = false;
-                if (
-                    shouldAutoClearCheckpointOnAction(
-                        checkpointByProfile.get(env.id),
-                        'rotate_ip',
-                    )
-                ) {
-                    checkpointCleared = checkpointByProfile.delete(env.id);
-                }
-                if (checkpointCleared) {
-                    notifyGovernanceChanged();
-                } else {
-                    notifyStateChanged();
-                }
+                notifyStateChanged();
                 return {
                     action: 'rotate_ip',
                     profileId: env.id,
@@ -1232,7 +1075,6 @@ export function createAutomationBackend({
                             ? rotated.statusCode
                             : 200,
                     proxy: sanitizeProxyForAutomation(mergedSummary),
-                    ...(checkpointCleared ? { checkpointCleared: true } : {}),
                 };
             }
 
@@ -1338,106 +1180,11 @@ export function createAutomationBackend({
                     env.id,
                     input.cookiesText,
                 );
-                let checkpointCleared = false;
-                if (
-                    shouldAutoClearCheckpointOnAction(
-                        checkpointByProfile.get(env.id),
-                        'import_cookies',
-                    )
-                ) {
-                    checkpointCleared = checkpointByProfile.delete(env.id);
-                    notifyGovernanceChanged();
-                }
                 return {
                     action: 'import_cookies',
                     profileId: env.id,
                     name: env.name,
                     importedCount: imported.importedCount,
-                    ...(checkpointCleared ? { checkpointCleared: true } : {}),
-                };
-            }
-
-            if (action === 'acquire_lease') {
-                const { env } = await findProfileBySelector({
-                    profileId: input.profileId,
-                    name: input.name,
-                });
-                assertLeasePermitted(env, input.leaseOwner, Boolean(input.force));
-                const nextLease = createLeaseRecord(
-                    input.leaseOwner,
-                    input.leaseTtlSeconds,
-                    Date.now(),
-                    leaseByProfile.get(env.id),
-                );
-                leaseByProfile.set(env.id, nextLease);
-                notifyGovernanceChanged();
-                return {
-                    action: 'acquire_lease',
-                    profileId: env.id,
-                    name: env.name,
-                    lease: formatLeaseForAutomation(nextLease),
-                };
-            }
-
-            if (action === 'release_lease') {
-                const { env } = await findProfileBySelector({
-                    profileId: input.profileId,
-                    name: input.name,
-                });
-                assertLeasePermitted(env, input.leaseOwner, Boolean(input.force));
-                const hadActive = isLeaseActive(leaseByProfile.get(env.id));
-                leaseByProfile.delete(env.id);
-                if (hadActive) {
-                    notifyGovernanceChanged();
-                }
-                return {
-                    action: 'release_lease',
-                    profileId: env.id,
-                    name: env.name,
-                    released: hadActive,
-                };
-            }
-
-            if (action === 'flag_checkpoint') {
-                const { env } = await findProfileBySelector({
-                    profileId: input.profileId,
-                    name: input.name,
-                });
-                if (input.leaseOwner) {
-                    assertLeasePermitted(env, input.leaseOwner, false);
-                }
-                const checkpoint = createCheckpointRecord({
-                    kind: input.checkpointKind,
-                    message: input.message,
-                    flaggedBy: input.leaseOwner,
-                });
-                checkpointByProfile.set(env.id, checkpoint);
-                notifyGovernanceChanged();
-                return {
-                    action: 'flag_checkpoint',
-                    profileId: env.id,
-                    name: env.name,
-                    checkpoint: structuredClone(checkpoint),
-                };
-            }
-
-            if (action === 'clear_checkpoint') {
-                const { env } = await findProfileBySelector({
-                    profileId: input.profileId,
-                    name: input.name,
-                });
-                if (input.leaseOwner) {
-                    assertLeasePermitted(env, input.leaseOwner, false);
-                }
-                const cleared = checkpointByProfile.delete(env.id);
-                if (cleared) {
-                    notifyGovernanceChanged();
-                }
-                return {
-                    action: 'clear_checkpoint',
-                    profileId: env.id,
-                    name: env.name,
-                    cleared,
                 };
             }
 
@@ -1448,12 +1195,7 @@ export function createAutomationBackend({
             );
         },
 
-        async switchActiveProfile({
-            profileId,
-            name,
-            leaseOwner = undefined,
-            forceLease = false,
-        } = {}) {
+        async switchActiveProfile({ profileId, name } = {}) {
             // Allow clearing explicit selection back to automatic single-profile mode
             if (
                 (profileId === null || profileId === '') &&
@@ -1486,8 +1228,6 @@ export function createAutomationBackend({
                     409,
                 );
             }
-            assertLeasePermitted(env, leaseOwner, forceLease);
-
             ensureProfileProxyRunning(env);
             await waitForReadyInternalConnection(env.id, null, 4000);
 
@@ -1510,8 +1250,7 @@ export function createAutomationBackend({
         closeAutomationResources() {
             cdpGuard?.closeAll?.();
             boundProxyByProfile.clear();
-            leaseByProfile.clear();
-            checkpointByProfile.clear();
+            inFlightOpsByProfile.clear();
         },
     };
 

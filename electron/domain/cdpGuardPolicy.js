@@ -566,16 +566,11 @@ export function buildGuardedBrowserWsUrl(
     boundPort,
     profileId,
     isActiveSlot = false,
-    leaseOwner = '',
 ) {
     const suffix = isActiveSlot
         ? `/devtools/browser/active/${encodeURIComponent(profileId)}`
         : `/devtools/browser/${encodeURIComponent(profileId)}`;
-    const query =
-        typeof leaseOwner === 'string' && leaseOwner.trim()
-            ? `?leaseOwner=${encodeURIComponent(leaseOwner.trim())}`
-            : '';
-    return `ws://127.0.0.1:${boundPort}${suffix}${query}`;
+    return `ws://127.0.0.1:${boundPort}${suffix}`;
 }
 
 export function buildGuardedPageWsUrl(boundPort, profileId, targetId, isActiveSlot = false) {
@@ -587,7 +582,7 @@ export function buildGuardedPageWsUrl(boundPort, profileId, targetId, isActiveSl
 
 export function rewriteVersionMetadata(
     rawVersion,
-    { boundPort, profileId, isActiveSlot = false, leaseOwner = '' },
+    { boundPort, profileId, isActiveSlot = false },
 ) {
     const base =
         rawVersion && typeof rawVersion === 'object' ? { ...rawVersion } : {};
@@ -595,22 +590,17 @@ export function rewriteVersionMetadata(
         boundPort,
         profileId,
         isActiveSlot,
-        leaseOwner,
     );
     return base;
 }
 
 export function rewriteTargetList(
     rawList,
-    { boundPort, profileId, isActiveSlot = false, leaseOwner = '' },
+    { boundPort, profileId, isActiveSlot = false },
 ) {
     if (!Array.isArray(rawList)) {
         return [];
     }
-    const query =
-        typeof leaseOwner === 'string' && leaseOwner.trim()
-            ? `?leaseOwner=${encodeURIComponent(leaseOwner.trim())}`
-            : '';
     return rawList.map((entry) => {
         if (!entry || typeof entry !== 'object') {
             return entry;
@@ -626,7 +616,7 @@ export function rewriteTargetList(
                     ? `/devtools/page/active/${encodeURIComponent(profileId)}/${encodeURIComponent(targetId)}`
                     : `/devtools/page/${encodeURIComponent(profileId)}/${encodeURIComponent(targetId)}`
             }`;
-            next.webSocketDebuggerUrl = `ws://${wsHostPath}${query}`;
+            next.webSocketDebuggerUrl = `ws://${wsHostPath}`;
             if (typeof next.devtoolsFrontendUrl === 'string') {
                 next.devtoolsFrontendUrl = `/devtools/inspector.html?ws=${wsHostPath}`;
             }

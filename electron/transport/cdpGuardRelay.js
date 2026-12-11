@@ -503,19 +503,7 @@ export function createCdpGuard({
         }
     }
 
-    function extractRequesterLeaseOwner(req, urlObj = null) {
-        const fromQuery = urlObj?.searchParams?.get('leaseOwner');
-        if (typeof fromQuery === 'string' && fromQuery.trim()) {
-            return fromQuery.trim();
-        }
-        const fromHeader = req?.headers?.['x-multichrome-lease-owner'];
-        if (typeof fromHeader === 'string' && fromHeader.trim()) {
-            return fromHeader.trim();
-        }
-        return undefined;
-    }
-
-    async function handleHttpDiscovery(req, res, pathname, urlObj = null) {
+    async function handleHttpDiscovery(req, res, pathname) {
         const route = parseCdpHttpRoute(pathname);
         if (!route) {
             return false;
@@ -536,11 +524,7 @@ export function createCdpGuard({
         }
 
         const boundPort = getBoundPort();
-        const requesterLeaseOwner = extractRequesterLeaseOwner(req, urlObj);
-        const resolved = await backend.resolveGuardedCdpTarget(route.profileId, {
-            requesterLeaseOwner,
-            isActiveSlot: route.isActiveSlot,
-        });
+        const resolved = await backend.resolveGuardedCdpTarget(route.profileId);
 
         const discoveryPath = route.kind === 'version' ? '/json/version' : '/json/list';
         let rawPayload;
@@ -592,7 +576,6 @@ export function createCdpGuard({
                 boundPort,
                 profileId: resolved.profileId,
                 isActiveSlot: route.isActiveSlot,
-                leaseOwner: requesterLeaseOwner || '',
             });
             res.writeHead(200, {
                 'Cache-Control': 'no-store',
@@ -606,7 +589,6 @@ export function createCdpGuard({
             boundPort,
             profileId: resolved.profileId,
             isActiveSlot: route.isActiveSlot,
-            leaseOwner: requesterLeaseOwner || '',
         });
         res.writeHead(200, {
             'Cache-Control': 'no-store',
@@ -664,16 +646,8 @@ export function createCdpGuard({
 
         let resolved;
         try {
-            const requesterLeaseOwner = extractRequesterLeaseOwner(
-                req,
-                authCheck.urlObj,
-            );
             resolved = await backend.resolveGuardedCdpTarget(
                 wsRoute.isActiveSlot ? null : wsRoute.profileId,
-                {
-                    requesterLeaseOwner,
-                    isActiveSlot: wsRoute.isActiveSlot,
-                },
             );
             if (wsRoute.isActiveSlot && wsRoute.profileId && wsRoute.profileId !== resolved.profileId) {
                 writeUpgradeError(

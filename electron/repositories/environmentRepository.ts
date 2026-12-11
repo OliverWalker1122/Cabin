@@ -39,27 +39,6 @@ export interface FingerprintConfig {
     spoofing: FingerprintSpoofingOptions;
 }
 
-export type ProfileCheckpointKind =
-    | 'captcha'
-    | 'two_factor'
-    | 'auth_expired'
-    | 'rate_limited'
-    | 'attention';
-
-export interface ProfileLeaseInfo {
-    owner: string;
-    acquiredAt: string;
-    expiresAt: string;
-    remainingSeconds: number;
-}
-
-export interface ProfileCheckpointInfo {
-    kind: ProfileCheckpointKind;
-    message?: string;
-    flaggedAt: string;
-    flaggedBy?: string;
-}
-
 export interface ChromeEnvironment {
     id: string;
     name: string;
@@ -82,8 +61,6 @@ export interface ChromeEnvironment {
     isRunning: boolean;
     processId?: number;
     activeCdpSessions?: number;
-    lease?: ProfileLeaseInfo | null;
-    checkpoint?: ProfileCheckpointInfo | null;
 }
 
 export interface DBEnvironment {

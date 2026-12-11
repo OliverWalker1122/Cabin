@@ -290,14 +290,6 @@ export const environmentApi = {
         return fn(id, options);
     },
 
-    clearCheckpoint: async (
-        id: string,
-    ): Promise<{ profileId: string; cleared: boolean }> => {
-        const fn = getElectronApi()?.chromeEnvironments?.clearCheckpoint;
-        if (!fn) return { profileId: id, cleared: false };
-        return fn(id);
-    },
-
     onStatusChanged: (handler: () => void): (() => void) =>
         subscribeIpcEvent('chrome-status-changed', handler),
 };

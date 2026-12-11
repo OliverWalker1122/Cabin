@@ -924,24 +924,4 @@ export function registerEnvironmentIpc({
             }
         },
     );
-
-    ipcMain.handle(
-        'clear-environment-checkpoint',
-        async (_, id: unknown) => {
-            try {
-                const validId = validateId(id);
-                const res = chromeManager.clearEnvironmentCheckpoint(validId);
-                auditProfile(
-                    'info',
-                    'profile.clear_checkpoint',
-                    '手动清除环境人工接管检查点',
-                    { profileId: validId },
-                );
-                return res;
-            } catch (error) {
-                log.error('清除环境异常标记失败:', error);
-                throw error;
-            }
-        },
-    );
 }

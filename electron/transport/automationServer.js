@@ -720,10 +720,6 @@ export class AutomationServer {
             '/api/v1/profiles/clear-cache': 'clear_cache',
             '/api/v1/profiles/export-cookies': 'export_cookies',
             '/api/v1/profiles/import-cookies': 'import_cookies',
-            '/api/v1/profiles/acquire-lease': 'acquire_lease',
-            '/api/v1/profiles/release-lease': 'release_lease',
-            '/api/v1/profiles/flag-checkpoint': 'flag_checkpoint',
-            '/api/v1/profiles/clear-checkpoint': 'clear_checkpoint',
         };
         if (method === 'POST' && directManageMap[pathname]) {
             const body = await parseOptionalJsonBody(
@@ -741,7 +737,7 @@ export class AutomationServer {
         }
 
         const scopedInfraMatch = pathname.match(
-            /^\/api\/v1\/profiles\/([^/]+)\/(clone|rotate-ip|clear-cache|cookies|lease|checkpoint)$/,
+            /^\/api\/v1\/profiles\/([^/]+)\/(clone|rotate-ip|clear-cache|cookies)$/,
         );
         if (scopedInfraMatch) {
             const profileId = validateUuid(
@@ -779,40 +775,6 @@ export class AutomationServer {
                 sendJson(res, 200, { ok: true, data });
                 return;
             }
-            if ((sub === 'lease' || sub === 'checkpoint') && method === 'DELETE') {
-                const hasBody =
-                    Number(req.headers['content-length'] || 0) > 0 ||
-                    Boolean(req.headers['transfer-encoding']);
-                const body = hasBody
-                    ? await parseOptionalJsonBody(req, this.maxBodyBytes)
-                    : {};
-                if ('profileId' in body || 'name' in body) {
-                    throw new BadJsonError('Target is already specified in path');
-                }
-                const queryLeaseOwner = urlObj.searchParams.get('leaseOwner');
-                const queryForce = urlObj.searchParams.get('force');
-                const mergedArgs = {
-                    ...(queryLeaseOwner !== null
-                        ? { leaseOwner: queryLeaseOwner }
-                        : {}),
-                    ...(queryForce === 'true'
-                        ? { force: true }
-                        : queryForce === 'false'
-                          ? { force: false }
-                          : {}),
-                    ...body,
-                    action:
-                        sub === 'lease'
-                            ? 'release_lease'
-                            : 'clear_checkpoint',
-                    profileId,
-                };
-                const data = await this.backend.manageProfile(
-                    validateManageProfileArgs(mergedArgs),
-                );
-                sendJson(res, 200, { ok: true, data });
-                return;
-            }
             if (method === 'POST') {
                 const body = await parseOptionalJsonBody(req, this.maxBodyBytes);
                 if ('profileId' in body || 'name' in body) {
@@ -822,8 +784,6 @@ export class AutomationServer {
                     clone: 'clone',
                     'rotate-ip': 'rotate_ip',
                     'clear-cache': 'clear_cache',
-                    lease: 'acquire_lease',
-                    checkpoint: 'flag_checkpoint',
                 };
                 const data = await this.backend.manageProfile(
                     validateManageProfileArgs({

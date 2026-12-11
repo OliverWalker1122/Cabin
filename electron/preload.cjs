@@ -166,10 +166,6 @@ try {
                     id,
                     options,
                 ),
-
-            // 清除环境上的风控或待处理检查点标记
-            clearCheckpoint: (id) =>
-                ipcRenderer.invoke('clear-environment-checkpoint', id),
         },
 
         // 回收站管理API

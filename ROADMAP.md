@@ -27,13 +27,13 @@ See the [changelog](CHANGELOG.md) for shipped features and the [verification rec
 - [ ] Offer a read-only preview for Chromium profiles on the published compatibility list. Copy the selected data to a new isolated directory after confirmation. Detect an active source profile, incompatible browser versions and OS-bound credentials. Preview transferable items and accounts that may need a fresh sign-in. Allow retry after failure.
 - [ ] Use synthetic profiles to test bookmarks, cookies, site storage and sign-in state separately. Compare results before and after import and verify the source directory stays intact. Report skipped or unrecoverable items, their causes and the available next steps.
 - [ ] Provide minimal examples for external CDP and Playwright clients covering endpoint discovery, attaching and reuse of the existing context. Demonstrate both a script that already attaches to a browser and the changes needed for a script that launches its own browser or creates a new context.
-- [ ] Run a read-only task on two imported accounts and report results per account. Test competing tasks on one profile, a lost proxy and a challenge requiring a person. Pause and hand off when a human verification challenge appears.
+- [ ] Run a read-only task on two imported accounts and report results per account. Test concurrent tasks across idle profiles, a lost proxy, and autonomous error inspection via diagnostics.
 
 ### 3. Run the same task on Linux without a desktop
 
 - [ ] Provide noninteractive installation, initialization and service management. Support profile setup, service start, status and shutdown from a terminal. Keep automation opt-in and bound to loopback when enabled.
 - [ ] Install from scratch on a clean Linux host without a desktop. Record the browser build, architecture, system dependencies and display backend. Identify native headless runs and runs that require a virtual display separately.
-- [ ] Start a chosen profile locally over REST or MCP and complete the test-site task over CDP. Verify profile reuse after restarting, conflict reporting on concurrent access and session termination without a direct connection when the bound proxy fails. Record process cleanup after shutdown and the path for human handoff.
+- [ ] Start a chosen profile locally over REST or MCP and complete the test-site task over CDP. Verify profile reuse after restarting, automatic idle-pool separation under concurrent access, and session termination without a direct connection when the bound proxy fails. Record process cleanup after shutdown.
 
 ## Evidence for each platform
 
@@ -46,7 +46,7 @@ For each release, link the installers to the source revision, SHA-256 checksums,
 | Linux desktop | Record distribution, architecture and display session. Run the same desktop tasks from a packaged installation. |
 | Linux without a desktop | Exercise the third user journey on a separate clean server. Record restart, disconnection and process cleanup results. |
 
-Report passed, failed, untested and human handoff outcomes by platform, architecture, browser build and version, automation client and scenario. Track build and packaging results separately. Report both Chromium builds as tested only when both actually launched and completed the task.
+Report passed, failed and untested outcomes by platform, architecture, browser build and version, automation client and scenario. Track build and packaging results separately. Report both Chromium builds as tested only when both actually launched and completed the task.
 
 ## Later candidates
 

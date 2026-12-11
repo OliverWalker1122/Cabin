@@ -673,24 +673,6 @@ export function useEnvironmentsWorkspace({
         void environmentApi.focusWindow(id, { highlightOnly: false }).catch(() => {});
     };
 
-    const handleClearCheckpoint = async (id: string) => {
-        if (!environmentApi.isAvailable()) return;
-        try {
-            await environmentApi.clearCheckpoint(id);
-            showNotification(
-                'success',
-                t('已清除环境待处理标记', 'Cleared profile status flag'),
-            );
-        } catch (err) {
-            showNotification(
-                'error',
-                err instanceof Error
-                    ? err.message
-                    : t('清除标记失败', 'Failed to clear status flag'),
-            );
-        }
-    };
-
     return {
         search,
         setSearch,
@@ -747,7 +729,6 @@ export function useEnvironmentsWorkspace({
         refreshDisplays,
         handleTileWindows,
         handleFocusWindow,
-        handleClearCheckpoint,
         busyId,
         proxyMap,
         proxyUsageMap,

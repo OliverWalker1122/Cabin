@@ -43,7 +43,7 @@ The desktop application hosts an optional automation service. It is disabled by 
 | Profile management (control plane) | REST routes under `/api/v1/profiles` and the built-in MCP server (`POST /mcp` or stdio bridge) | Both use the same profile services. MCP exposes `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile` and `manage_profile`. The `multichrome://playbook` resource describes orchestration. |
 | Page operations (data plane) | Profile-scoped CDP discovery and WebSocket endpoints | Playwright and Puppeteer scripts connect directly. MCP clients can separately use the official Playwright MCP or Chrome DevTools MCP server to operate pages. Standard discovery includes `/json/version` and `/json/list`. |
 
-- **Leases and operator handoff.** Clients sharing a pool can pass `leaseOwner` at startup. Both profile operations and CDP access enforce an active lease. Conflicts return `409 PROFILE_LEASED`. Clients can list idle profiles and profiles requiring attention. On a CAPTCHA or two-factor challenge, pause the task, flag the checkpoint and hand the profile to the operator. Rotating a proxy leaves those checkpoints in place.
+- **Transparent concurrency isolation.** Cabin coordinates multi-agent concurrency automatically under the hood: per-profile lifecycle mutations are serialized via `ProxyCoordinator`, active CDP sessions and in-flight lifecycle operations automatically keep busy profiles out of `status=idle`, and launching a new profile preserves another agent's active default slot. Busy state clears immediately when CDP disconnects or a profile stops—without exposing manual lease management or forced human-takeover blockers to users.
 - **Session protection.** Reuse the profile's default context (`browser.contexts()[0]`). The gateway intercepts `Target.createBrowserContext` and external commands that override language, timezone, geolocation, viewport or user agent. When input shaping is enabled, it schedules keyboard, pointer and wheel events in order within each CDP session. A bound proxy disconnect closes the affected connection and aborts queued work. See the [CDP policy](../electron/domain/cdpGuardPolicy.js) and [relay](../electron/transport/cdpGuardRelay.js).
 - **Access boundary.** The browser uses a private randomized high debugging port. External clients select profiles through the gateway, which hides that port in its responses. HTTP requests and WebSocket upgrades enforce a loopback `Host` allowlist and reject requests carrying an `Origin` header. Profile summaries and errors redact secrets and paths. For tested client versions, platforms and scenarios, see [verification](verification.md).
 
@@ -86,7 +86,7 @@ cabin/
 │   │   ├── profileTemplatePolicy.js        #   Bookmark merge, extension template & startup URL precedence
 │   │   ├── processMetrics.js               #   Process scan parsing, memory aggregation & Memory Saver flags
 │   │   ├── automationPolicy.js             #   Loopback security validation & response redaction
-│   │   ├── aiRuntimeGovernancePolicy.js    #   Multi-agent concurrency leases, checkpoints & silent tray launch policy
+│   │   ├── aiRuntimeGovernancePolicy.js    #   Automatic idle-profile evaluation & silent tray launch policy
 │   │   ├── cdpGuardPolicy.js               #   CDP override shield & endpoint rewrite rules
 │   │   ├── kernelPolicy.js                 #   Mandatory SHA-256 verification & curated release policy
 │   │   ├── supportBundle.js                #   Sanitized JSON diagnostics report builder

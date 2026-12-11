@@ -333,47 +333,6 @@ environmentService.setActiveCdpSessionCountGetter(
         ).cdpGuard?.getProfileSessionCount?.(id) ?? 0,
 );
 
-const governanceBackend = automationBackend as unknown as {
-    setGovernanceListener?: (fn: () => void) => void;
-    getProfileRuntimeGovernance?: (id: string) => {
-        lease?: {
-            owner: string;
-            acquiredAt: string;
-            expiresAt: string;
-            remainingSeconds: number;
-        } | null;
-        checkpoint?: {
-            kind:
-                | 'captcha'
-                | 'two_factor'
-                | 'auth_expired'
-                | 'rate_limited'
-                | 'attention';
-            message?: string;
-            flaggedAt: string;
-            flaggedBy?: string;
-        } | null;
-    };
-    clearProfileCheckpoint?: (id: string) => {
-        profileId: string;
-        cleared: boolean;
-    };
-};
-
-governanceBackend.setGovernanceListener?.(() => {
-    windowManager.send('chrome-status-changed');
-});
-environmentService.setRuntimeGovernanceGetter((id: string) =>
-    governanceBackend.getProfileRuntimeGovernance?.(id) ?? {},
-);
-environmentService.setClearCheckpointHandler(
-    (id: string) =>
-        governanceBackend.clearProfileCheckpoint?.(id) ?? {
-            profileId: id,
-            cleared: false,
-        },
-);
-
 const automationService = new AutomationService({
     configManager: automationConfigRepository,
     server: automationServer,
