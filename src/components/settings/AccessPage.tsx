@@ -172,8 +172,8 @@ export default function AccessPage() {
                     <>
                         <p className={styles.muted}>
                             {t(
-                                '旧版客户端和脚本可手动配置连接。完整配置包含访问密钥，仅保存在受信任的本机客户端，切勿粘贴到对话中。',
-                                'Manual setup for existing clients and scripts. The full configuration includes a key. Keep it in a trusted local client and out of chat.',
+                                '供已有客户端和自定义脚本使用。使用 Cabin Skill 时可在「快速接入」中管理权限。',
+                                'For existing clients and custom scripts. Cabin Skill users can manage access in Get started.',
                             )}
                         </p>
                         <AutomationSettingsPanel />

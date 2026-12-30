@@ -40,7 +40,7 @@
 
 用户在 Pi、Codex 或 Claude Code 中给出目标。Agent 根据任务上下文决定下一步，Cabin 提供环境、页面操作和按需协助。桌面用户通过 **AI 接入 → 快速接入** 复制一条 `npx skills add` 命令即可安装本地 [Skill](../skills/cabin/SKILL.md) 和[配套脚本](../skills/cabin/scripts/cabin.mjs)。安装命令不含接入密钥。首次使用只需在桌面选择授权范围，日常使用无需另外配置 MCP、REST 或 Playwright。
 
-Skill 入口保留日常浏览和资料来源的选择。Agent 根据任务按需读取[保险库](../skills/cabin/references/vault.md)、[已有 MCP 或 REST 客户端](../skills/cabin/references/mcp.md)、[故障处理](../skills/cabin/references/troubleshooting.md)或[本机实验室](../skills/cabin/references/lab.md)的说明。项目安装、独立包构建和打包校验共用[文件清单](../electron/drivers/installSkill.js)。
+Agent 的操作偏好和任务流程只在 Skill 及其参考文档中维护。可见的链接和按钮优先点击，直接填写、键盘操作、批量处理和后台读取也可按任务选用。Agent 根据任务按需读取[保险库](../skills/cabin/references/vault.md)、[已有 MCP 或 REST 客户端](../skills/cabin/references/mcp.md)、[故障处理](../skills/cabin/references/troubleshooting.md)或[本机实验室](../skills/cabin/references/lab.md)的说明。项目安装、独立包构建和打包校验共用[文件清单](../electron/drivers/installSkill.js)。
 
 ```mermaid
 flowchart TD
@@ -69,7 +69,9 @@ flowchart TD
 | Guarded CDP 页面操作 | 桌面内置的 [Playwright 客户端](../electron/drivers/cliBrowser.js)，或外部 Playwright、Puppeteer、DevTools 客户端 | 通过环境专属 WebSocket 和[受管网关](../electron/transport/cdpGuardRelay.js)操作原浏览器上下文。Playwright 是浏览器操作库，CDP 是与 Chromium 通信的协议 |
 | 保险库填写 | 已获授权的普通资料请求，或本次经本人确认的填写申请 | 桌面在本机核对来源、字段和权限，使用私有连接写入网页。申请方得到状态、数量等回执，详见[第 9 节](#9-身份授权和工作区) |
 
-内置 MCP 提供 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile` 和 `manage_profile`。已有 MCP 客户端若需要点击、滚动和输入，可以另接 Playwright MCP 或 Chrome DevTools MCP，这些工具通过 Guarded CDP 操作网页。编排指引见 `multichrome://playbook`，诊断见 `multichrome://diagnostics`。CDP 发现地址包括 `/json/version` 和 `/json/list`。
+内置 MCP 提供 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile` 和 `manage_profile`。已有 MCP 客户端若需要点击、滚动和输入，可以另接 Playwright MCP 或 Chrome DevTools MCP，这些工具通过 Guarded CDP 操作网页。运行诊断见 `multichrome://diagnostics`。CDP 发现地址包括 `/json/version` 和 `/json/list`。
+
+MCP 初始化只返回协议版本、能力和服务信息。工具描述说明参数、结果和副作用。填写回执直接返回服务状态，例如 `pending` 可同时带有 `filled`，此时仍在等待交还。旧客户端直接读取已下架的 `multichrome://playbook` 只会得到迁移说明。高级设置复制的内容只有客户端 JSON 或 JavaScript 脚本。授权、暂停连接和写入检查由主进程执行，即使客户端未加载 Skill 也生效。
 
 ### 配对、授权和会话
 

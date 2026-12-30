@@ -7,6 +7,12 @@ description: Open and control local Cabin browser profiles and tabs. Use for Cab
 
 Use the requested profile, task context and authorized tools. Continue independently with supplied contact details, a saved payment method or a configured verification tool. Leave secrets with the tool that handles them. Ask the owner only for an approval, a step that requires them or a blocker you cannot resolve.
 
+## Page interactions
+
+Prefer clicking visible links, buttons and menus with `cabin click REF` or the connected browser client's click tool. Direct fills, keyboard shortcuts, batch actions and background reads are fine when they suit the task. Skip extra clicks just to display a cursor.
+
+Selecting a tab can leave it in the background. If the user wants to follow along, bring the relevant tab forward when the client supports it.
+
 ## Desktop session
 
 Run the bundled [Node script](scripts/cabin.mjs) from the user's project directory. Throughout this skill, `cabin` abbreviates the following command prefix. Replace the path with the absolute path inside this installed skill and choose your client (`pi`, `codex`, `claude` or `other`).

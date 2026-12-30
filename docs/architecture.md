@@ -40,7 +40,7 @@ Managed proxies are powered by on-demand `SagerNet/sing-box` binaries supporting
 
 The user sets the goal in Pi, Codex or Claude Code. The agent uses its task context to choose the next step. Cabin supplies the browser profile, page operations and optional assistance. Under **AI access → Get started**, one `npx skills add` command installs the local [Skill](../skills/cabin/SKILL.md) and [Node entry point](../skills/cabin/scripts/cabin.mjs). The command contains no access key. After desktop approval, the agent can work without separate MCP, REST or Playwright configuration.
 
-The Skill entry point covers everyday browsing and choosing a data source. Agents load the [Vault](../skills/cabin/references/vault.md), [existing MCP or REST client](../skills/cabin/references/mcp.md), [troubleshooting](../skills/cabin/references/troubleshooting.md) or [local Lab](../skills/cabin/references/lab.md) guide when the task calls for it. Project installation, standalone builds and package checks share a [file list](../electron/drivers/installSkill.js).
+The Skill and its references are the single source of agent workflows and interaction preferences. Prefer clicks on visible links and buttons when practical. Direct fills, keyboard actions, batch operations and background reads remain available. Agents load the [Vault](../skills/cabin/references/vault.md), [existing MCP or REST client](../skills/cabin/references/mcp.md), [troubleshooting](../skills/cabin/references/troubleshooting.md) or [local Lab](../skills/cabin/references/lab.md) guide when the task calls for it. Project installation, standalone builds and package checks share a [file list](../electron/drivers/installSkill.js).
 
 ```mermaid
 flowchart TD
@@ -69,7 +69,9 @@ Arrows show runtime calls. For example, to open a work profile and list its tabs
 | Guarded CDP for page operations | The [desktop Playwright client](../electron/drivers/cliBrowser.js) or an external Playwright, Puppeteer or DevTools client | A profile-specific WebSocket through the [gateway](../electron/transport/cdpGuardRelay.js) reaches the existing browser context. Playwright is a browser automation library. CDP is the protocol used to communicate with Chromium |
 | Vault fills | A scoped grant for ordinary fields or an owner-approved request | The desktop checks origins, fields and permissions, then writes over a private connection. The requester receives status and counts. See [section 9](#9-identity-permissions-and-workspace-tools) |
 
-The built-in MCP server provides `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile` and `manage_profile`. Existing MCP clients can add Playwright MCP or Chrome DevTools MCP to click, scroll and type through Guarded CDP. See `multichrome://playbook` for orchestration and `multichrome://diagnostics` for diagnostics. CDP discovery includes `/json/version` and `/json/list`.
+The built-in MCP server provides `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile` and `manage_profile`. Existing MCP clients can add Playwright MCP or Chrome DevTools MCP to click, scroll and type through Guarded CDP. Runtime diagnostics are available at `multichrome://diagnostics`. CDP discovery includes `/json/version` and `/json/list`.
+
+MCP initialization returns the protocol version, capabilities and server information. Tool descriptions cover parameters, results and side effects. Fill receipts expose the service state directly. For example, `pending` with a `filled` count still means control has yet to return. The retired `multichrome://playbook` URI returns only a migration notice to clients with a cached link. Advanced settings copy only client JSON or JavaScript. The main process enforces permissions, connection suspension and write checks even when a client has no Skill installed.
 
 ### Pairing, grants and sessions
 

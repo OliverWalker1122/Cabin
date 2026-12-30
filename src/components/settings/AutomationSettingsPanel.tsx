@@ -1,5 +1,5 @@
 import {
-    buildAutomationSetup,
+    buildAutomationSnippet,
     type SnippetTab,
 } from '../../utils/automationSnippets';
 import { moveTabFocus } from '../../utils/tabKeyboard';
@@ -627,11 +627,10 @@ const AutomationSettingsPanel: React.FC = () => {
             const authActive = status.authRequired !== false;
             const liveTok = authActive ? await ensureTokenLoaded() : '';
             if (authActive && !liveTok) throw new Error('Token unavailable');
-            const liveSnippet = buildAutomationSetup({
+            const liveSnippet = buildAutomationSnippet({
                 port: status.port || DEFAULT_PORT,
                 tokenSegment: liveTok,
                 tab: snippetTab,
-                locale,
             });
             copying = true;
             await navigator.clipboard.writeText(liveSnippet);
@@ -648,8 +647,8 @@ const AutomationSettingsPanel: React.FC = () => {
             showNotification(
                 'success',
                 authActive
-                    ? t('完整接入已复制，包含访问密钥和 AI 使用规则', 'Complete setup copied, including the access token and AI instructions')
-                    : t('完整接入已复制，包含配置和 AI 使用规则', 'Complete setup copied, including configuration and AI instructions'),
+                    ? t('已复制，内容包含访问密钥，请仅保存在本机。', 'Copied with the access token. Keep it local.')
+                    : t('已复制', 'Copied'),
             );
         } catch {
             if (copying) setManualTemplate(true);
@@ -674,13 +673,12 @@ const AutomationSettingsPanel: React.FC = () => {
 
     const snippetCode = useMemo(
         () =>
-            buildAutomationSetup({
+            buildAutomationSnippet({
                 port: status.port || DEFAULT_PORT,
                 tokenSegment: visibleTokenSegment,
                 tab: snippetTab,
-                locale,
             }),
-        [snippetTab, status.port, visibleTokenSegment, locale],
+        [snippetTab, status.port, visibleTokenSegment],
     );
 
     const isEnabled = Boolean(
@@ -1052,8 +1050,8 @@ const AutomationSettingsPanel: React.FC = () => {
                                 {t('访问密钥', 'Access Token')}
                                 <InfoTip
                                     content={t(
-                                        '本地 CDP 与 MCP 接口强制校验随机访问密钥（经系统密钥链加密保存、恒定时间比对），防止本机未授权进程接管浏览器会话；点击下方快速接入的复制按钮会自动填入真实密钥。',
-                                        'Local CDP and MCP endpoints require an encrypted random access token verified in constant time so unauthorized local processes cannot hijack browser sessions. Copying a snippet below fills in the active token automatically.',
+                                        '本机接口用访问密钥验证客户端，密钥由系统密钥库加密保存。复制客户端配置时会填入当前密钥。',
+                                        'Local APIs verify clients with a token protected by OS secure storage. Copying a client configuration includes the current token.',
                                     )}
                                 />
                             </span>
@@ -1146,7 +1144,7 @@ const AutomationSettingsPanel: React.FC = () => {
                 )}
             </div>
 
-            {/* 2. 快速接入（默认折叠） */}
+            {/* 2. 客户端配置（默认折叠） */}
             <div className={styles.card} data-testid="automation-snippets-card">
                 <div className={styles.cardHeader}>
                     <div className={styles.cardTitleGroup}>
@@ -1155,12 +1153,12 @@ const AutomationSettingsPanel: React.FC = () => {
                             style={getToneStyle('violet')}
                         />
                         <h2 className={styles.cardTitle}>
-                            {t('快速接入', 'Quick Connect')}
+                            {t('客户端配置', 'Client configuration')}
                         </h2>
                         <InfoTip
                             content={t(
-                                'DevTools MCP 与 Playwright MCP 均采用 HTTP 方式内置环境管理并合并页面控制，生成通用的 mcpServers JSON 配置；CDP 脚本直接通过接口启动并连接浏览器。',
-                                'DevTools MCP and Playwright MCP both include HTTP profile management plus page control as client-agnostic mcpServers JSON; CDP Script starts and attaches directly via code.',
+                                '供已有客户端手动接入。MCP 选项提供 JSON 配置，CDP 脚本提供 JavaScript 示例。使用 Cabin Skill 时无需配置。',
+                                'Manual setup for existing clients. The MCP tabs provide JSON and the CDP tab provides JavaScript. The Cabin Skill needs no client configuration.',
                             )}
                         />
                     </div>
@@ -1249,11 +1247,21 @@ const AutomationSettingsPanel: React.FC = () => {
                                 >
                                     {copiedKey === snippetTab
                                         ? t('已复制', 'Copied')
-                                        : t('复制完整接入', 'Copy Complete Setup')}
+                                        : snippetTab === 'cdpCode'
+                                          ? t('复制脚本', 'Copy script')
+                                          : t('复制配置', 'Copy configuration')}
                                 </Button>
                             </div>
                         </div>
 
+                        {authRequired && (
+                            <div className={styles.mutedMeta}>
+                                {t(
+                                    '复制内容含访问密钥，仅用于本机客户端，请勿粘贴到对话中。',
+                                    'The copy includes your access token. Keep it in your local client and out of chats.',
+                                )}
+                            </div>
+                        )}
                         <pre
                             className={styles.codeSurface}
                             id="automation-snippet-panel"

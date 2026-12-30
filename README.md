@@ -83,9 +83,9 @@ Enable **AI access → Get started**. Copy the local `npx skills add` command in
 <details>
 <summary>Expand for existing MCP clients or custom scripts. Desktop Skill users can skip this section.</summary>
 
-1. **Enable Local Service**: Go to **AI access → Advanced**, turn on **Enable Local CDP & MCP** (default address `127.0.0.1:18922`, token authentication enabled, **Humanize CDP Input** recommended), and click **Test connection**.
-2. **Copy Config (1 Click)**: Open **Quick Connect → Expand**, pick **Playwright MCP**, **DevTools MCP**, or **CDP Script**, and click **Copy Complete Setup** (copies Markdown with the config block + AI playbook and your live token; paste only the config block into your client's local config — JSON for Claude Code/Cursor/Windsurf/Cline, or TOML equivalents for Codex — keep private and rotate via **Reset token** anytime).
-3. **Paste Into Your AI Agent or Script**:
+1. Under **AI access → Advanced**, turn on **Enable Local CDP & MCP** and click **Test connection**. The default endpoint is `127.0.0.1:18922` with token authentication.
+2. Expand **Client configuration**. Choose **Copy configuration** under **Playwright MCP** or **DevTools MCP** for JSON, or **Copy script** under **CDP Script** for JavaScript. With authentication enabled, the copy includes your access token. Keep it in your trusted local client and out of chats.
+3. Save the configuration in your local client or adapt the script below.
 
    **MCP Agents** *(single-task default-slot setup for Claude Code, Cursor, Windsurf, Cline; use TOML in Codex)*:
    ```json
@@ -99,7 +99,7 @@ Enable **AI access → Get started**. Copy the local `npx skills add` command in
      }
    }
    ```
-   *(Switch to **DevTools MCP** in Quick Connect for `chrome-devtools-mcp@1.14.0` with `--no-usage-statistics --no-performance-crux`; stdio-only clients can run `node scripts/mcp-stdio.mjs` with `MULTICHROME_API_URL` and `MULTICHROME_API_TOKEN`.)*
+   **DevTools MCP** uses `chrome-devtools-mcp@1.14.0` with `--no-usage-statistics --no-performance-crux`. Stdio-only clients can run `node scripts/mcp-stdio.mjs` with `MULTICHROME_API_URL` and `MULTICHROME_API_TOKEN`.
 
    **Playwright / CDP Scripts** *(parallel multi-profile isolation; requires `npm i playwright`)*:
    ```javascript
@@ -117,7 +117,7 @@ Enable **AI access → Get started**. Copy the local `npx skills add` command in
    ```
    *(For parallel agents, always connect to each profile's returned `wsEndpoint` and reuse `browser.contexts()[0]` instead of `newContext()`. Disconnect CDP when done to return the profile to `idle`.)*
 
-4. **Built-in MCP tools.** Use `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile` and `manage_profile`. The last tool also handles identity grants, fill requests and handoff status. External browser clients operate the page. See `multichrome://playbook` and `multichrome://diagnostics` for orchestration and diagnostics.
+4. **Built-in MCP tools.** Use `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile` and `manage_profile`. The last tool also handles identity grants, fill requests and handoff status. External browser clients operate the page. The [Cabin Skill](skills/cabin/SKILL.md) maintains agent workflows. Runtime diagnostics are available at `multichrome://diagnostics`.
 
 </details>
 

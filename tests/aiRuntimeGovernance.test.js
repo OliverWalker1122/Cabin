@@ -93,7 +93,7 @@ test('L1 AutomationConfigRepository persists startOnLoginInTray and notifies OS 
     assert.equal(reloaded.getConfig().startOnLoginInTray, true);
 });
 
-test('End-to-end transparent concurrency coordination, zero manual-handoff blockers, and clean Playbook across MCP and REST', async (t) => {
+test('MCP and REST coordinate availability without embedding agent workflows', async (t) => {
     const profiles = new Map([
         [
             PROFILE_1,
@@ -339,19 +339,18 @@ test('End-to-end transparent concurrency coordination, zero manual-handoff block
     assert.equal(rotateRes.status, 200);
     assert.equal(rotateRes.json.data.action, 'rotate_ip');
 
-    // 5. MCP `multichrome://playbook` is neutral, documents 409 PROFILE_BUSY & disconnect cleanup, and has zero lease/checkpoint/CAPTCHA terms
-    const playbookRes = await mcp.handlePayload({
+    // Only runtime data is discoverable. Behavior is documented in the Skill.
+    const resources = await mcp.handlePayload({
         jsonrpc: '2.0',
         id: 3,
-        method: 'resources/read',
-        params: { uri: 'multichrome://playbook' },
+        method: 'resources/list',
     });
-    const playbookText = playbookRes.result.contents[0].text;
-    assert.equal(playbookRes.result.contents[0].mimeType, 'text/markdown');
-    assert.match(playbookText, /status: "idle"/);
-    assert.match(playbookText, /409 PROFILE_BUSY/);
-    assert.match(playbookText, /multichrome:\/\/diagnostics/);
-    assert.equal(/lease|checkpoint|captcha/i.test(playbookText), false);
+    assert.deepEqual(
+        resources.result.resources.map(({ uri }) => uri).sort(),
+        ['multichrome://diagnostics', 'multichrome://profiles', 'multichrome://status'],
+    );
+    const prompts = await mcp.handlePayload({ jsonrpc: '2.0', id: 4, method: 'prompts/list' });
+    assert.deepEqual(prompts.result.prompts, []);
 });
 
 async function createMockUpstreamChrome() {

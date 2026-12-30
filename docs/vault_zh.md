@@ -39,7 +39,7 @@
 
 ## 何时使用保险库
 
-从 **AI 接入 → 快速接入** 安装 [Cabin Skill](quickstart_zh.md)。已有 MCP 客户端可读取 `multichrome://playbook`。浏览器接入授权与保险库解锁分开管理。
+从 **AI 接入 → 快速接入** 安装 [Cabin Skill](quickstart_zh.md)。已有 MCP 或 REST 客户端参见 [Skill 中的填写与交接流程](../skills/cabin/references/vault.md)。浏览器接入授权与保险库解锁分开管理。
 
 - **已有来源**。Agent 优先使用任务提供的资料和已授权的工具。已有付款方式或验证码处理流程可以直接沿用。
 - **需要保险库**。你可以指定 Cabin 填写。若缺少必要的联系资料或卡片，且没有已知来源，Agent 也可以尝试向 Cabin 申请。已适配网站可以使用[预授权的普通字段](#让-agent-使用预先授权的身份字段)。卡片不走身份授权。

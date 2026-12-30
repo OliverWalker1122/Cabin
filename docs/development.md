@@ -27,7 +27,8 @@ Start with the [product principles](product.md#ai-first-product-principles) and 
 
 | Change | Check together |
 | --- | --- |
-| Agent instructions and examples | Review the [Skill](../skills/cabin/SKILL.md), [bilingual connection instructions](../src/utils/automationSnippets.ts) and [MCP initialization, tool descriptions and playbook](../electron/transport/mcpServer.js). Cover the same form with existing details, a missing source and a need for personal action |
+| Agent instructions and examples | Maintain workflows only in the [Skill and its references](../skills/cabin/SKILL.md). Cover the same form with existing details, a missing source and a need for personal action |
+| Interfaces and client setup | [MCP](../electron/transport/mcpServer.js) describes tool contracts and returns service state. [Advanced settings](../src/utils/automationSnippets.ts) generates valid JSON or JavaScript. Keep agent workflows out of both |
 | Desktop commands | Distinguish the Skill script from the standalone API client. Reuse the control services for profile operations and profile-specific Guarded CDP for page actions. Check binding, access scope and revocation |
 | Fills and handoff | Check browser access, identity grants, one-time review, return of control and authorization to submit separately. Include a `pending` response with a `filled` count |
 

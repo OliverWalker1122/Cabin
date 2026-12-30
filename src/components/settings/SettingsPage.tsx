@@ -262,7 +262,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         },
         {
             id: 'automation',
-            label: t('自动化与 MCP', 'Automation & MCP'),
+            label: t('高级自动化', 'Advanced automation'),
             icon: <PlugConnectedRegular />,
         },
         {

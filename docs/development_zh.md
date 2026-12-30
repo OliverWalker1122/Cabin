@@ -27,7 +27,8 @@ npm run dev
 
 | 改动 | 一起检查 |
 | --- | --- |
-| Agent 的说明和示例 | [Skill](../skills/cabin/SKILL.md)、[中英文接入说明](../src/utils/automationSnippets.ts)、[MCP 初始化、工具描述和 playbook](../electron/transport/mcpServer.js)。同一表单分别覆盖已有资料、缺少来源和需要本人三种情形 |
+| Agent 的说明和示例 | 只在 [Skill 及其参考文档](../skills/cabin/SKILL.md) 维护。用同一表单分别验证资料已提供、来源未知和需要本人介入三种情形 |
+| 接口和客户端配置 | [MCP](../electron/transport/mcpServer.js) 描述工具契约并返回服务状态。[高级设置](../src/utils/automationSnippets.ts) 生成可直接使用的 JSON 或 JavaScript。两处均不附带 Agent 操作流程 |
 | 新增桌面命令 | 区分 Skill 脚本和独立 API 客户端。环境操作复用控制服务，网页操作沿用指定环境的 Guarded CDP。检查项目绑定、授权范围和撤销 |
 | 填写与交接 | 分别验证浏览器授权、普通字段授权、单次审核、交还控制和提交权限。保留 `pending` 且已有 `filled` 的场景，避免误判完成 |
 

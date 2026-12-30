@@ -276,6 +276,8 @@ test('project-local skill installers support all three layouts and never overwri
         const skill = await fs.readFile(file, 'utf8');
         assert.match(skill, /name: cabin/);
         assert.match(skill, /task context and authorized tools/i);
+        assert.match(skill, /Prefer clicking visible.*cabin click REF/i);
+        assert.match(skill, /direct fills.*keyboard shortcuts.*batch actions.*background reads/i);
         assert.match(skill, /no authorized source.*can try a Cabin fill/i);
         assert.match(skill, /verification code/i);
         assert.doesNotMatch(skill, /When payment appears/i);
@@ -291,6 +293,9 @@ test('project-local skill installers support all three layouts and never overwri
         const vault = await fs.readFile(path.join(cwd, folder, 'references/vault.md'), 'utf8');
         assert.match(vault, /cabin fill --kind identity/);
         assert.match(vault, /cabin card-mode/);
+        const mcp = await fs.readFile(path.join(cwd, folder, 'references/mcp.md'), 'utf8');
+        assert.match(mcp, /isActiveTarget.*switch_active_profile.*activeProfileId/);
+        assert.match(mcp, /setActive: false.*wsEndpoint/);
         await fs.writeFile(file, 'Local edit');
         await assert.rejects(execute(args, { cwd }), { code: 'SKILL_EXISTS' });
         assert.equal(await fs.readFile(file, 'utf8'), 'Local edit');

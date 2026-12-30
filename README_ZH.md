@@ -80,9 +80,9 @@ Pi / Codex / Claude Code
 <details>
 <summary>已有 MCP 客户端或自写脚本时展开。使用桌面 Skill 可跳过。</summary>
 
-1. **开启本地服务**：进入**AI 接入 → 高级设置**，打开**启用本地 CDP 与 MCP**（仅监听本机，默认地址为 `127.0.0.1:18922`，校验访问密钥，建议保持开启**CDP 自动拟人化输入**），点击**测试连接**确认就绪。
-2. **一键复制配置**：展开**快速接入**，选择 **Playwright MCP**、**DevTools MCP** 或 **CDP 脚本**，点击**复制完整接入**（复制含配置块与 AI 编排规则的 Markdown 并自动填入本地密钥；请仅将配置块写入本地客户端配置——Claude Code/Cursor/Windsurf/Cline 用 JSON，Codex 用对应 TOML——切勿泄露，随时可点**重置密钥**吊销旧连接）。
-3. **粘贴到 AI 客户端或脚本**：
+1. 在 **AI 接入 → 高级设置** 打开 **启用本地 CDP 与 MCP**，点击 **测试连接**。服务默认在 `127.0.0.1:18922` 校验访问密钥。
+2. 展开 **客户端配置**。在 **Playwright MCP** 或 **DevTools MCP** 下点击 **复制配置** 可获得 JSON。在 **CDP 脚本** 下点击 **复制脚本** 可获得 JavaScript。启用鉴权时复制内容包含密钥，请仅在受信任的本机客户端使用，勿粘贴到对话中。
+3. 将配置写入本机客户端，或按下例调整脚本。
 
    **MCP 客户端**（默认槽单任务配置，适用 Claude Code、Cursor、Windsurf、Cline；Codex 请改写为 TOML）：
    ```json
@@ -96,7 +96,7 @@ Pi / Codex / Claude Code
      }
    }
    ```
-   （偏好 `chrome-devtools-mcp@1.14.0` 可在快速接入切到 **DevTools MCP** 标签，已默认禁用 `--no-usage-statistics --no-performance-crux`；仅支持 stdio 的客户端可运行 `node scripts/mcp-stdio.mjs` 并传入 `MULTICHROME_API_URL` 与 `MULTICHROME_API_TOKEN`。）
+   **DevTools MCP** 使用 `chrome-devtools-mcp@1.14.0`，附带 `--no-usage-statistics --no-performance-crux`。仅支持 stdio 的客户端可运行 `node scripts/mcp-stdio.mjs` 并传入 `MULTICHROME_API_URL` 与 `MULTICHROME_API_TOKEN`。
 
    **Playwright / CDP 脚本**（多环境并发推荐，需先安装 `npm i playwright`）：
    ```javascript
@@ -114,7 +114,7 @@ Pi / Codex / Claude Code
    ```
    （并发场景务必连接各环境专属 `wsEndpoint` 并复用 `browser.contexts()[0]`，不要调用 `newContext()`；任务结束断开 CDP 即可让环境立即回归空闲。）
 
-4. **内置 MCP 工具**。环境管理使用 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile` 和 `manage_profile`。最后一项也处理普通资料授权、填写申请与交接状态。页面操作由外部浏览器客户端承担。编排说明和诊断见 `multichrome://playbook`、`multichrome://diagnostics`。
+4. **内置 MCP 工具**。环境管理使用 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile` 和 `manage_profile`。最后一项也处理普通资料授权、填写申请与交接状态。页面操作由外部浏览器客户端承担。Agent 操作流程由 [Cabin Skill](skills/cabin/SKILL.md) 统一维护，运行诊断见 `multichrome://diagnostics`。
 
 </details>
 

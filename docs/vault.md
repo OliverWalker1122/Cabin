@@ -35,7 +35,7 @@ On the destination device, create or unlock a local vault and choose **Restore**
 
 ## When to use the Vault
 
-Install the [Cabin Skill](quickstart.md) from **AI access → Get started**. Existing MCP clients can read `multichrome://playbook`. Browser access and Vault unlocking are separate.
+Install the [Cabin Skill](quickstart.md) from **AI access → Get started**. Existing MCP and REST clients share the [fill and handback guide in the Skill](../skills/cabin/references/vault.md). Browser access and Vault unlocking are separate.
 
 - **An existing source is available.** The agent uses the task context and authorized tools first. A saved payment method or configured verification flow can cover its own step.
 - **The Vault can help.** Ask for a Cabin fill explicitly, or let the agent consider it when required contact or card details have no known source. Participating sites can use [preauthorized contact fields](#preauthorize-identity-fields-for-participating-sites). Identity grants exclude cards.

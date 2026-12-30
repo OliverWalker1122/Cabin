@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import requireAuditedBuild from './require-browser-supervisor.cjs';
 import { verifyMcpClients } from './verify-mcp-clients.mjs';
-import { verifyAccessUi } from './verify-access-ui.mjs';
+import { verifyAccessUi, verifyClientConfiguration, verifySkillEntry } from './verify-access-ui.mjs';
 import { verifyWorkspaceUi } from './verify-workspace-ui.mjs';
 import { verifyAssistanceUi, verifyVaultUi, verifyLabUi } from './verify-vault-ui.mjs';
 import os from 'node:os';
@@ -47,6 +47,7 @@ function record(id, title, passed, detail = '') {
 }
 
 const desktopChecks = [
+    'ACCESS-02',
     'WORKSPACE-01',
     'VAULT-01',
     'UX-01', 'UX-02', 'UX-03', 'UX-04', 'UX-05', 'UX-06', 'UX-07', 'UX-08', 'UX-09', 'UX-10',
@@ -1231,6 +1232,8 @@ async function main() {
         })()`);
 
         // ---------------------------------------------------------------
+        await verifySkillEntry(desktopPage);
+        record('ACCESS-02', '快速接入仅展示 Skill，高级设置提供脱敏的 JSON 和脚本', true);
         await verifyPageControls(cdp, desktopPage);
         // E2E-01: Verify zero crypto/wallet copy across main UI & Create modal
         // ---------------------------------------------------------------
@@ -2014,7 +2017,7 @@ async function main() {
         );
 
         // ---------------------------------------------------------------
-        // E2E-11 & E2E-12: Streamlined CDP Guard + 4-Tool MCP + Real-Browser Anti-Clobber Verification
+        // E2E-11 & E2E-12: CDP Guard, five MCP tools and real-browser isolation.
         // ---------------------------------------------------------------
         const isPort18922Free = await new Promise((resolve) => {
             const s = net.createServer();
@@ -2099,75 +2102,7 @@ async function main() {
             5000,
         );
 
-        // Expand Quick Connect snippets and verify 3 side-by-side tabs (CDP Script / DevTools MCP / Playwright MCP) with HTTP profile management + screenshot-safe token masking
-        await cdp.eval(`document.querySelector('[data-testid="automation-snippets-toggle"]')?.click()`);
-        const cdpScriptTabOk = Boolean(
-            await waitUntil(
-                () =>
-                    cdp.eval(`(() => {
-                        const code = document.querySelector('[data-testid="automation-snippet-code"]')?.textContent || '';
-                        const tokDisp = (document.querySelector('[data-testid="automation-token-display"]')?.textContent || '').trim();
-                        const tabs = document.querySelectorAll('[data-testid="automation-snippets-card"] [role="tab"]');
-                        const addonRow = document.querySelector('[data-testid="automation-page-addon-row"]');
-                        const traySwitch = document.querySelector('[data-testid="automation-login-tray-switch"]');
-                        const copyButtons = document.querySelectorAll('[data-testid="automation-snippets-card"] button[data-testid^="automation-copy-"]');
-                        return (
-                            tabs.length === 3 &&
-                            addonRow === null &&
-                            Boolean(traySwitch) &&
-                            copyButtons.length === 1 &&
-                            code.includes('Cabin AI-First') &&
-                            tokDisp === '••••••••••••' &&
-                            !code.includes('mc_live_') &&
-                            code.includes('chromium.connectOverCDP') &&
-                            code.includes("const token = '••••••••••••';")
-                        );
-                    })()`),
-                3000,
-            ),
-        );
-        await cdp.eval(`document.querySelector('[data-testid="automation-snippet-tab-devtools-mcp"]')?.click()`);
-        const devtoolsTabOk = Boolean(
-            await waitUntil(
-                () =>
-                    cdp.eval(`(() => {
-                        const code = document.querySelector('[data-testid="automation-snippet-code"]')?.textContent || '';
-                        const fence = String.fromCharCode(96).repeat(3);
-                        const parsed = JSON.parse(code.split(fence + 'json')[1].split(fence)[0]);
-                        const dtArgs = parsed.mcpServers?.['chrome-devtools']?.args || [];
-                        return (
-                            !code.includes('mc_live_') &&
-                            !code.includes('claude mcp add') &&
-                            String(parsed.mcpServers?.cabin?.url || '').includes('••••••••••••/mcp') &&
-                            dtArgs.includes('chrome-devtools-mcp@1.14.0') &&
-                            dtArgs.some((a) => String(a).includes('--wsEndpoint=ws://127.0.0.1:') && String(a).includes('••••••••••••/devtools/browser'))
-                        );
-                    })()`),
-                3000,
-            ),
-        );
-        await cdp.eval(`document.querySelector('[data-testid="automation-snippet-tab-playwright-mcp"]')?.click()`);
-        const playwrightTabOk = Boolean(
-            await waitUntil(
-                () =>
-                    cdp.eval(`(() => {
-                        const code = document.querySelector('[data-testid="automation-snippet-code"]')?.textContent || '';
-                        const fence = String.fromCharCode(96).repeat(3);
-                        const parsed = JSON.parse(code.split(fence + 'json')[1].split(fence)[0]);
-                        const pwArgs = parsed.mcpServers?.playwright?.args || [];
-                        return (
-                            !code.includes('mc_live_') &&
-                            !code.includes('claude mcp add') &&
-                            String(parsed.mcpServers?.cabin?.url || '').includes('••••••••••••/mcp') &&
-                            pwArgs.includes('@playwright/mcp@0.0.86') &&
-                            pwArgs.some((a) => String(a).includes('••••••••••••/devtools/browser'))
-                        );
-                    })()`),
-                3000,
-            ),
-        );
-        const standardSnippetsOk =
-            cdpScriptTabOk && devtoolsTabOk && playwrightTabOk;
+        await verifyClientConfiguration(desktopPage);
 
         let restStatusOk = false;
         let mcpInitOk = false;
@@ -2340,7 +2275,8 @@ async function main() {
                 });
                 mcpInitOk =
                     initRes.status === 200 &&
-                    initRes.json?.result?.serverInfo?.name === 'cabin-mcp';
+                    initRes.json?.result?.serverInfo?.name === 'cabin-mcp' &&
+                    !Object.hasOwn(initRes.json.result, 'instructions');
 
                 const toolsRes = await httpRequest({
                     port: automationPort,
@@ -4734,7 +4670,6 @@ async function main() {
                     portApplied &&
                     serverReady &&
                     tokenAuthGuardOk &&
-                    standardSnippetsOk &&
                     restStatusOk &&
                     mcpInitOk &&
                     mcpToolsOk &&
@@ -4742,7 +4677,7 @@ async function main() {
                     portConflictUiOk &&
                     disabledCleanlyOk,
             ),
-            `defaultPort=${defaultPortBootOk}, ui=${Boolean(autoTabReady && autoPanelReady)}, tokenAuth=${tokenAuthGuardOk}, snippets=${standardSnippetsOk}, rest=${restStatusOk}, mcpInit=${mcpInitOk}, mcpTools5=${mcpToolsOk}, 403=${origin403Ok}, portConflictUi=${portConflictUiOk}, stopped=${disabledCleanlyOk}${e2e11Error ? `, err=${e2e11Error}` : ''}`,
+            `defaultPort=${defaultPortBootOk}, ui=${Boolean(autoTabReady && autoPanelReady)}, tokenAuth=${tokenAuthGuardOk}, rest=${restStatusOk}, mcpInit=${mcpInitOk}, mcpTools5=${mcpToolsOk}, 403=${origin403Ok}, portConflictUi=${portConflictUiOk}, stopped=${disabledCleanlyOk}${e2e11Error ? `, err=${e2e11Error}` : ''}`,
         );
 
         record(

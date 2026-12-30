@@ -840,7 +840,8 @@ try {
     const wait = await status();
     assert.equal(wait.status, 'pending');
     assert.equal(wait.filled, 3);
-    assert.match(wait.nextStep, /assistance_status.*user_done/);
+    assert.equal(wait.requestId, requestId);
+    assert.equal(Object.hasOwn(wait, 'nextStep'), false);
     // The Playwright owner is the independent lab supervisor, not the blocked
     // agent. Verify only a boolean against the in-memory fixture.
     assert.ok(
@@ -1016,7 +1017,8 @@ try {
     });
     assert.equal(released.status, 'user_done');
     assert.equal(released.resumedAfterFill, true);
-    assert.match(released.nextStep, /Reconnect to the original profile/);
+    assert.equal(released.requestId, auto.requestId);
+    assert.equal(Object.hasOwn(released, 'nextStep'), false);
     assert.ok(events.some((e) => e.action === 'assistance.resumed_after_fill'));
     const returned = await guarded('/devtools/browser/' + profileId);
     assert.ok(returned instanceof WebSocket);
@@ -1092,7 +1094,8 @@ try {
         assert.equal(receipt.status, 'user_done');
         assert.equal(receipt.filled, 1);
         assert.equal(receipt.remaining.includes(cvcLabel), code);
-        assert.match(receipt.nextStep, /fill_field/);
+        assert.equal(receipt.fillMode, 'focused');
+        assert.equal(Object.hasOwn(receipt, 'nextStep'), false);
         assert.ok(assistance.pending()[0].focusActive);
         const agent = await guarded('/devtools/browser/' + profileId);
         assert.ok(agent instanceof WebSocket);

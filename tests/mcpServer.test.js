@@ -254,8 +254,8 @@ test('MCP handler exposes strictly the 5 profile infrastructure tools and suppor
     });
     assert.equal(initRes.result.protocolVersion, DEFAULT_MCP_PROTOCOL_VERSION);
     assert.equal(initRes.result.serverInfo.name, 'cabin-mcp');
-    assert.match(initRes.result.instructions, /never mutate inputs/i);
-    assert.match(initRes.result.instructions, /evaluate_script/i);
+    assert.equal(Object.hasOwn(initRes.result, 'instructions'), false);
+    assert.deepEqual(Object.keys(initRes.result.capabilities).sort(), ['resources', 'tools']);
 
     const toolsRes = await handler.handlePayload({
         jsonrpc: '2.0',
@@ -264,11 +264,16 @@ test('MCP handler exposes strictly the 5 profile infrastructure tools and suppor
     });
     assert.equal(toolsRes.result.tools.length, 5);
     const manage = toolsRes.result.tools.find((tool) => tool.name === 'manage_profile');
-    for (const guidance of [initRes.result.instructions, manage.description]) {
-        assert.match(guidance, /task context and authorized tools first/);
-        assert.match(guidance, /Cabin fills are optional/);
-        assert.match(guidance, /card_mode/);
-    }
+    const { properties } = manage.inputSchema;
+    assert.ok(properties.action.enum.includes('card_mode'));
+    assert.deepEqual(properties.fillMode.enum, ['form', 'focused']);
+    assert.ok(properties.placeholder.enum.includes('{{CABIN:CARD_NUM}}'));
+    assert.match(manage.description, /local approval/);
+    assert.match(properties.requestId.description, /pending/);
+    assert.doesNotMatch(
+        JSON.stringify(toolsRes.result.tools),
+        /FILL_GUIDANCE|task context|keep this turn|every 15|evaluate_script|chrome-devtools-mcp|playbook/i,
+    );
 
     // Start profile by name ("work-us") without needing UUID lookup first; defaults background=true
     const startPrimary = await handler.handlePayload({
@@ -781,16 +786,15 @@ test('list_profiles supports exact name filter, unknown args return actionable d
     assert.equal(restProfiles.data.count, 1);
     assert.equal(restProfiles.data.profiles[0].id, PROFILE_1);
 
-    // 7. Playbook stays neutral (no CAPTCHA workflow prescription) and points agents to diagnostics
+    // Cached legacy URIs resolve to a migration notice only.
     const playbookRes = await handler.handlePayload({
         jsonrpc: '2.0',
         id: 106,
         method: 'resources/read',
         params: { uri: 'multichrome://playbook' },
     });
-    const playbookText = playbookRes.result.contents[0].text;
-    assert.match(playbookText, /multichrome:\/\/diagnostics/);
-    assert.match(playbookText, /Cabin fills are optional/);
-    assert.match(playbookText, /reason: "blocked"/);
-    assert.doesNotMatch(playbookText, /captcha|verificationState|retryAfterMs/i);
+    const [notice] = playbookRes.result.contents;
+    assert.equal(notice.mimeType, 'text/markdown');
+    assert.match(notice.text, /skills\/cabin\/SKILL\.md/);
+    assert.doesNotMatch(notice.text, /\n|list_profiles|assistance_status|request_fill|click|poll/i);
 });

@@ -4,6 +4,11 @@ This file records Cabin releases and earlier MultiChrome history.
 
 ## [Unreleased]
 
+### Changed
+
+- The [Cabin Skill](skills/cabin/SKILL.md) now carries the agent workflow. Advanced client setup copies plain JSON or JavaScript. MCP initialization omits `instructions` and the old playbook URI returns a migration notice.
+- MCP fill receipts now match REST. Clients that used the former `nextStep` text can follow the [handoff states](skills/cabin/references/vault.md#wait-for-the-handback) using `status`, `remaining` and `resumedAfterFill`. A `filled` count alone does not return control.
+
 ## [0.23.0] - 2026-12-12
 
 This local release candidate combines the v0.20 through v0.23 milestones. It has not been published.

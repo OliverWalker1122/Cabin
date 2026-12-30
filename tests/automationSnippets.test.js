@@ -18,21 +18,24 @@ vm.runInNewContext(
     }).outputText,
     { exports },
 );
-const {
-    buildAgentPlaybook,
-    buildAutomationSnippet,
-    buildAutomationSetup,
-    CHROME_DEVTOOLS_MCP_PACKAGE,
-    PLAYWRIGHT_MCP_PACKAGE,
-} = exports;
+const { buildAutomationSnippet, CHROME_DEVTOOLS_MCP_PACKAGE, PLAYWRIGHT_MCP_PACKAGE } = exports;
 
-test('complete setup combines the selected client configuration and AI instructions in one copy', () => {
-    for (const tab of ['cdpCode', 'devtoolsMcp', 'playwrightMcp']) {
-        const text = buildAutomationSetup({ port: 18922, tokenSegment: 'synthetic-test-token', tab, locale: 'zh-CN' });
-        assert.ok(text.includes('## 接入配置'));
-        assert.ok(text.includes('synthetic-test-token'));
-        assert.ok(text.includes('Cabin AI-First'));
-        assert.ok(text.includes(tab === 'cdpCode' ? '```javascript' : '```json'));
+test('manual client snippets are raw JSON or JavaScript without agent instructions', () => {
+    for (const tokenSegment of ['', 'synthetic-token']) {
+        for (const tab of ['cdpCode', 'devtoolsMcp', 'playwrightMcp']) {
+            const source = buildAutomationSnippet({ port: 18922, tokenSegment, tab });
+            assert.doesNotMatch(
+                source,
+                /```|Cabin AI-First|playbook|request_fill|assistance_status/i,
+            );
+            if (tab === 'cdpCode') {
+                const parsed = ts.createSourceFile('example.mjs', source, ts.ScriptTarget.Latest);
+                assert.deepEqual(parsed.parseDiagnostics, []);
+                assert.equal(parsed.statements[0].kind, ts.SyntaxKind.ImportDeclaration);
+            } else {
+                assert.deepEqual(Object.keys(JSON.parse(source)), ['mcpServers']);
+            }
+        }
     }
 });
 
@@ -127,12 +130,7 @@ test('Playwright MCP outputs client-agnostic mcpServers JSON combining HTTP prof
             },
             playwright: {
                 command: 'npx',
-                args: [
-                    '-y',
-                    PLAYWRIGHT_MCP_PACKAGE,
-                    '--cdp-endpoint',
-                    'http://127.0.0.1:18922',
-                ],
+                args: ['-y', PLAYWRIGHT_MCP_PACKAGE, '--cdp-endpoint', 'http://127.0.0.1:18922'],
             },
         },
     });
@@ -156,50 +154,5 @@ test('CDP script generates Playwright connectOverCDP code with and without auth 
         tab: 'cdpCode',
     });
     assert.equal(unauthed.includes('Authorization'), false);
-    assert.match(
-        unauthed,
-        /chromium\.connectOverCDP\(data\.wsEndpoint\);/,
-    );
-});
-
-test('buildAgentPlaybook generates token-free neutral orchestration rules without lease or manual-handoff jargon', () => {
-    for (const tab of ['cdpCode', 'devtoolsMcp', 'playwrightMcp']) {
-        for (const locale of ['en-US', 'zh-CN']) {
-            const playbook = buildAgentPlaybook({
-                port: 18922,
-                tab,
-                locale,
-            });
-            assert.equal(playbook.includes('mc_live_'), false);
-            assert.match(playbook, /idle/);
-            assert.match(playbook, /409 PROFILE_BUSY/);
-            assert.match(playbook, /diagnostics/);
-            assert.match(playbook, /任务上下文和已授权的工具|task context and authorized tools/);
-            assert.match(playbook, /可以尝试 Cabin 填写|Cabin fills are optional/);
-            assert.match(playbook, /验证码处理流程|verification flow/);
-            assert.match(playbook, /reason=identity/);
-            assert.match(playbook, /identity_catalog/);
-            assert.match(playbook, /use_identity/);
-            assert.match(playbook, /grantId/);
-            assert.match(playbook, /request_fill/);
-            assert.match(playbook, /fill_check/);
-            assert.match(playbook, /ASSISTANCE_PENDING/);
-            assert.match(playbook, /顶层 origin|top-level address bar origin/);
-            assert.match(playbook, /clientId=pi|clientId is pi/);
-            assert.match(playbook, /reason=card/);
-            assert.match(playbook, /request_assistance/);
-            assert.match(playbook, /error\.details\.issue/);
-            assert.match(playbook, /不传 origin 或 clientId|Omit origin and clientId/);
-            assert.match(playbook, /assistance_status/);
-            assert.match(playbook, /reason=blocked/);
-            assert.doesNotMatch(playbook, /verificationState|retryAfterMs/);
-            assert.match(playbook, /user_done/);
-            assert.match(playbook, /已处理，继续|Done, resume/);
-            assert.match(playbook, /15 秒|15 seconds/);
-            assert.match(playbook, /resumedAfterFill=true/);
-            for (const word of ['action=card_mode','fillMode=form','fillMode=focused','{{CABIN:CARD_NUM}}','fill_field','remaining','cancel_fill'])
-                assert.ok(playbook.includes(word));
-            assert.equal(/leaseOwner|release_lease|租约|checkpoint|captcha/i.test(playbook), false);
-        }
-    }
+    assert.match(unauthed, /chromium\.connectOverCDP\(data\.wsEndpoint\);/);
 });

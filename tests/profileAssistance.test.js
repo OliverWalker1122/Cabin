@@ -306,7 +306,7 @@ test('assistance input is limited to fixed states and identifiers', async () => 
 });
 
 test('ordinary checkout requests accept only profile, exact site and category, with one approval', async () => {
-    const { call, service, profileId, other, changes, audit } = setup();
+    const { call, service, profileId, other, changes, audit, backend } = setup();
     const origin = 'https://store.example.invalid';
     const itemId = randomUUID();
     const ask = { action: 'request_fill', profileId, origin, reason: 'card' };
@@ -345,18 +345,20 @@ test('ordinary checkout requests accept only profile, exact site and category, w
     assert.ok(service.markFilled(profileId, requestId, 4));
     assert.ok(!service.markFilled(profileId, requestId, 4));
     assert.ok(!service.matchesFill(profileId, requestId, origin, 'card', itemId));
-    const poll = async () =>
-        (await call({ action: 'assistance_status', requestId })).structuredContent;
+    const poll = async () => {
+        const query = { action: 'assistance_status', profileId, requestId };
+        const result = await call(query);
+        assert.deepEqual(result.structuredContent, await backend.manageProfile(query));
+        assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+        return result.structuredContent;
+    };
     const status = await poll();
     assert.equal(status.status, 'pending');
     assert.equal(status.filled, 4);
-    assert.match(status.nextStep, /已处理，继续/);
-    assert.match(status.nextStep, /assistance_status.*user_done/);
     assert.deepEqual(Object.keys(status).sort(), [
         'action',
         'expiresAt',
         'filled',
-        'nextStep',
         'profileId',
         'requestId',
         'status',
