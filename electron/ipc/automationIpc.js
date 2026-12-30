@@ -7,6 +7,10 @@ export function registerAutomationIpc({ ipcMain, integration }) {
     }
     ipcMain.handle('automation:test-connection', () => integration.testConnection());
     ipcMain.handle('automation:get-status', () => integration.getStatus());
+    ipcMain.handle('automation:list-sessions', () => integration.listSessions());
+    ipcMain.handle('automation:disconnect-session', (_, profileId, sessionId) =>
+        integration.disconnectSession(profileId, sessionId),
+    );
     ipcMain.handle('automation:update-config', (_, patch) =>
         integration.updateConfig(patch),
     );

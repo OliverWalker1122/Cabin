@@ -114,6 +114,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const [extensionTemplates, setExtensionTemplates] = useDraftField<
         ExtensionTemplate[]
     >(currentSettings.extensionTemplates || []);
+    const [inlineVaultFill, setInlineVaultFill] = useDraftField(Boolean(currentSettings.inlineVaultFill));
     const [
         allowExtensionsOnFingerprintKernel,
         setAllowExtensionsOnFingerprintKernel,
@@ -136,6 +137,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         startupUrl.trim() !== (currentSettings.startupUrl || '') ||
         theme !== (currentSettings.theme || 'system') ||
         memorySaverMode !== Boolean(currentSettings.memorySaverMode) ||
+        inlineVaultFill !== Boolean(currentSettings.inlineVaultFill) ||
         allowExtensionsOnFingerprintKernel !==
             Boolean(currentSettings.allowExtensionsOnFingerprintKernel) ||
         requireHealthCheckOnLaunch !==
@@ -166,6 +168,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         setMemorySaverMode(Boolean(currentSettings.memorySaverMode));
         setBookmarkTemplates(currentSettings.bookmarkTemplates || []);
         setExtensionTemplates(currentSettings.extensionTemplates || []);
+        setInlineVaultFill(Boolean(currentSettings.inlineVaultFill));
         setAllowExtensionsOnFingerprintKernel(
             Boolean(currentSettings.allowExtensionsOnFingerprintKernel),
         );
@@ -211,6 +214,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                 memorySaverMode,
                 bookmarkTemplates,
                 extensionTemplates,
+                inlineVaultFill,
                 allowExtensionsOnFingerprintKernel,
                 requireHealthCheckOnLaunch,
                 groupStartupUrls,
@@ -392,6 +396,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             onBookmarkTemplatesChange={setBookmarkTemplates}
                             extensionTemplates={extensionTemplates}
                             onExtensionTemplatesChange={setExtensionTemplates}
+                            inlineVaultFill={inlineVaultFill}
+                            onInlineVaultFillChange={setInlineVaultFill}
                             allowExtensionsOnFingerprintKernel={
                                 allowExtensionsOnFingerprintKernel
                             }

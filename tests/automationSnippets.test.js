@@ -174,6 +174,31 @@ test('buildAgentPlaybook generates token-free neutral orchestration rules withou
             assert.match(playbook, /idle/);
             assert.match(playbook, /409 PROFILE_BUSY/);
             assert.match(playbook, /diagnostics/);
+            assert.match(playbook, /任务上下文和已授权的工具|task context and authorized tools/);
+            assert.match(playbook, /可以尝试 Cabin 填写|Cabin fills are optional/);
+            assert.match(playbook, /验证码处理流程|verification flow/);
+            assert.match(playbook, /reason=identity/);
+            assert.match(playbook, /identity_catalog/);
+            assert.match(playbook, /use_identity/);
+            assert.match(playbook, /grantId/);
+            assert.match(playbook, /request_fill/);
+            assert.match(playbook, /fill_check/);
+            assert.match(playbook, /ASSISTANCE_PENDING/);
+            assert.match(playbook, /顶层 origin|top-level address bar origin/);
+            assert.match(playbook, /clientId=pi|clientId is pi/);
+            assert.match(playbook, /reason=card/);
+            assert.match(playbook, /request_assistance/);
+            assert.match(playbook, /error\.details\.issue/);
+            assert.match(playbook, /不传 origin 或 clientId|Omit origin and clientId/);
+            assert.match(playbook, /assistance_status/);
+            assert.match(playbook, /reason=blocked/);
+            assert.doesNotMatch(playbook, /verificationState|retryAfterMs/);
+            assert.match(playbook, /user_done/);
+            assert.match(playbook, /已处理，继续|Done, resume/);
+            assert.match(playbook, /15 秒|15 seconds/);
+            assert.match(playbook, /resumedAfterFill=true/);
+            for (const word of ['action=card_mode','fillMode=form','fillMode=focused','{{CABIN:CARD_NUM}}','fill_field','remaining','cancel_fill'])
+                assert.ok(playbook.includes(word));
             assert.equal(/leaseOwner|release_lease|租约|checkpoint|captcha/i.test(playbook), false);
         }
     }

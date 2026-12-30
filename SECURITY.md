@@ -24,7 +24,9 @@ Cabin does **not** bundle third-party binaries (`sing-box` or `fingerprint-chrom
 
 ## Local Automation & MCP Control-Plane Boundary
 
-- The local guarded CDP endpoint and minimal profile-management MCP server are **disabled by default**.
+- Local automation is **disabled by default**. The [desktop Skill](skills/cabin/SKILL.md) uses a local pipe and a desktop approval scoped to the resolved project directory, client label and requested profile or listing. An all-profiles grant includes future profiles. The OS account is the trust boundary. A client label is self-reported, so another process under the same account may reuse a matching grant.
+- Project binding selects a profile. It grants no permissions. Remembered desktop approvals, separately configured API keys and Vault grants have distinct scopes. Disconnecting a session leaves the profile open. Revoke the relevant grant to remove future access.
+- [Vault requests](docs/vault.md) use local checks and approval. During real card review, Cabin suspends Guarded CDP for that profile. A verified fill can return control automatically with explicit permission for that request. The receiving site and clients regaining page access may see filled values. A fill receipt conveys no authority to submit or pay. See [access architecture](docs/architecture.md#5-local-automation-and-guarded-cdp).
 - When enabled by the user, the server binds strictly to loopback (`127.0.0.1`), validates `Host` against an explicit loopback allowlist, rejects all requests carrying a browser `Origin` header (`403`) to prevent cross-site requests and DNS rebinding, hides internal Chrome debug ports, blocks incognito context creation, and drops active CDP connections immediately if a bound proxy stops.
 
 ## Reporting a Vulnerability

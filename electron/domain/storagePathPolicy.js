@@ -3,6 +3,7 @@ import path from 'node:path';
 const LOCATION_FILE = 'settings-location.json';
 const CABIN_MARKER_FILES = new Set([
     'app-settings.json',
+    'identity-vault.json',
     'chrome-environments.db',
 ]);
 const EPHEMERAL_CHROMIUM_LOCK_NAMES = new Set([

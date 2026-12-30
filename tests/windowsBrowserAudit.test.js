@@ -13,7 +13,7 @@ import {
     buildWindowsPasswordLocalState,
     ensureFreshWindowsLocalState,
 } from '../electron/drivers/nativePreferences.js';
-import { supervise } from '../scripts/run-browser-suite.mjs';
+import { requireCleanAccount, supervise } from '../scripts/run-browser-suite.mjs';
 
 test('Windows test launches merge disabled features without changing the caller or other arguments', () => {
     const original = ['--disable-features=X', '--example', '--disable-features=Y,X', 'about:blank'];
@@ -25,17 +25,50 @@ test('Windows test launches merge disabled features without changing the caller 
 });
 
 function simulate(engines, launched) {
-    return directory => ({
-        child: {},
-        done: Promise.all(engines.map(async engine => {
-            const permit = await reserveWindowsTestLaunch(directory, engine);
-            permit.spawn([], () => {
+    return directory => {
+        fs.writeFileSync(path.join(directory, 'test-local-state.json'), buildWindowsPasswordLocalState());
+        const done = Promise.all(engines.map(async engine => {
+            const profile = fs.mkdtempSync(path.join(directory, 'fixture-'));
+            const permit = await reserveWindowsTestLaunch(directory, engine, directory);
+            const args = [`--user-data-dir=${profile}`];
+            permit.spawn(args, () => {
                 launched.push(engine);
                 return { pid: 100 + launched.length };
             });
-        })).then(() => 0),
-    });
+            assert.throws(() => permit.spawn(args, assert.fail), /already consumed/);
+        })).then(() => 0);
+        return { child: {}, done };
+    };
 }
+
+test('local fallback requires a readable unlocked account with a clean counter', () => {
+    requireCleanAccount({ locked: false, badPasswordAttempts: 0 });
+    for (const status of [
+        undefined, {}, { locked: true, badPasswordAttempts: 0 },
+        { locked: false, badPasswordAttempts: 1 }, { locked: false, badPasswordAttempts: 7 },
+        { locked: false, badPasswordAttempts: null }, { locked: false, badPasswordAttempts: -1 },
+    ]) assert.throws(() => requireCleanAccount(status), /blocked/);
+});
+
+test('a single Windows permit never spawns an implicit, duplicate, outside or stale profile', async () => {
+    await assert.rejects(supervise(directory => {
+        const done = (async () => {
+            const root = fs.mkdirSync(path.join(directory, 'fixtures'), { recursive: true });
+            const profile = fs.mkdirSync(path.join(root, 'probe'), { recursive: true });
+            const arg = `--user-data-dir=${profile}`;
+            fs.writeFileSync(path.join(directory, 'test-local-state.json'), buildWindowsPasswordLocalState());
+            fs.writeFileSync(path.join(profile, 'Local State'), buildWindowsPasswordLocalState(Date.UTC(2001, 0)));
+            const permit = await reserveWindowsTestLaunch(directory, 'system-chrome', root);
+            for (const args of [[], [arg, arg], [arg, '/user-data-dir=other'], ['--user-data-dir=' + directory], [arg]]) {
+                assert.throws(() => permit.spawn(args, assert.fail), /exactly one|outside|Stale/);
+            }
+            permit.cancel();
+            assert.throws(() => permit.spawn([arg], assert.fail), /consumed/);
+            return 1;
+        })();
+        return { child: {}, done };
+    }, () => {}, 1), /No browser starts observed/);
+});
 
 test('only a fresh profile inside the suite receives the synthetic non-blank account fixture', t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-test-local-state-'));

@@ -2,7 +2,7 @@
 
 // Also guard direct invocations of the JS and Electron test entry points.
 if (process.platform === 'win32' && !process.env.MULTICHROME_TEST_AUDIT_DIR) {
-    throw new Error('Windows browser tests require the supervised npm command on an isolated test account.');
+    throw new Error('Windows browser tests require a supervised npm command such as npm run test:probe.');
 }
 
 module.exports = function requireAuditedBuild() {

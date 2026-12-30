@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { resolve } from 'path';
 import { devNull } from 'node:os';
+import { rendererNotices } from './scripts/renderer-notices.mjs';
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -9,7 +10,7 @@ export default defineConfig({
     // device cannot contain env files, on either Windows or Unix.
     envDir: devNull,
     envPrefix: [],
-    plugins: [react()],
+    plugins: [react(), rendererNotices()],
     resolve: {
         alias: {
             '@': resolve(__dirname, './src'),

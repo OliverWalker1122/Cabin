@@ -3,17 +3,20 @@ import {
     BrowserWindow,
     dialog,
     ipcMain,
+    Notification,
     powerMonitor,
+    shell,
     safeStorage,
 } from 'electron';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import log from 'electron-log';
 import Store from 'electron-store';
 import { createApplicationLogBuffer } from './app/applicationLogs.js';
 import { TrayManager } from './app/trayManager.js';
 import { WindowHighlightOverlay } from './app/windowHighlightOverlay.js';
 import { MainWindowManager } from './app/windowManager.js';
+import { WINDOWS_DEV_APP_ID } from './app/windowsTaskbar.js';
 import { registerAllIpcHandlers } from './ipc/index.js';
 import { AuditLogRepository } from './repositories/auditLogRepository.js';
 import { AutomationConfigRepository } from './repositories/automationConfigRepository.js';
@@ -30,11 +33,26 @@ import { KernelService } from './services/kernelService.js';
 import { BackupService } from './services/backupService.js';
 import { ProxyCoordinator } from './services/proxyCoordinator.js';
 import { ProxyService } from './services/proxyService.js';
+import { ProxySubscriptions } from './services/proxySubscriptions.js';
 import { AutomationServer } from './transport/automationServer.js';
 import { isSilentTrayLaunchRequested } from './domain/aiRuntimeGovernancePolicy.js';
 import { inferProfileContextFromLogMessage } from './domain/auditLogPolicy.js';
 import { createConfigurationDirectoryManager } from './drivers/configurationDirectory.js';
 import { registerConfigurationDirectoryIpc } from './ipc/configurationDirectoryIpc.js';
+import { registerVaultIpc } from './ipc/vaultIpc.js';
+import { VaultRepository, createDeviceKeyStore } from './repositories/vaultRepository.js';
+import { LocalVaultProvider, createVaultRegistry } from './services/vaultService.js';
+import { ProfileAssistance } from './services/profileAssistance.js';
+import { createInlineSuggestions } from './services/inlineSuggestions.js';
+import { DesktopFill } from './services/desktopFill.js';
+import { createArchiveFiles } from './drivers/vaultArchiveFiles.js';
+import { createIdentityBroker } from './services/identityBroker.js';
+import { deliverForm } from './drivers/consentedForm.js';
+import { registerProjectIpc, registerCliIpc } from './ipc/projectIpc.js';
+import { listenCli } from './transport/cliPipe.js';
+import { createDesktopCli } from './services/desktopCli.js';
+import { registerSubscriptionIpc } from './ipc/proxyIpc.js';
+import { createShortcutQueue, registerWorkspaceIpc } from './ipc/workspaceIpc.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -57,7 +75,7 @@ app.setPath('sessionData', userDirectory);
 
 if (process.platform === 'win32') {
     app.setAppUserModelId(
-        app.isPackaged ? 'com.multichrome.app' : 'com.multichrome.app.dev',
+        app.isPackaged ? 'com.multichrome.app' : WINDOWS_DEV_APP_ID,
     );
 }
 
@@ -221,6 +239,7 @@ const proxyCoordinator = new ProxyCoordinator({
     chromeManager: environmentService,
 });
 
+const subscriptions = new ProxySubscriptions({ coordinator: proxyCoordinator });
 const backupService = new BackupService({
     environmentService,
     proxyService,
@@ -258,7 +277,77 @@ const windowManager = new MainWindowManager({
     isAutomationRunning: () => Boolean(automationServer?.isRunning?.()),
 });
 
+const vaultRegistry = createVaultRegistry({
+    local: new LocalVaultProvider({
+        repository: new VaultRepository(userDirectory),
+        keyStore: createDeviceKeyStore(safeStorage),
+        onLock: () => {
+            desktopFill.cancel(undefined);
+            desktopFill.focusedFill?.revokeAll();
+            inlineSuggestions.clear();
+            windowManager.send('vault-locked');
+        },
+    }),
+});
+
+app.on('browser-window-created', (_, win) => {
+    const lockMainWindow = () => {
+        if (win === windowManager.getWindow()) vaultRegistry.lockAll();
+    };
+    win.on('hide', lockMainWindow);
+    win.on('closed', () => {
+        if (win === windowManager.getWindow()) {
+            lockMainWindow();
+            windowHighlightOverlay.destroy();
+        }
+    });
+    win.webContents.on('render-process-gone', lockMainWindow);
+    win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+        if (mainFrame && !inPlace) lockMainWindow();
+    });
+});
+
+const profileAssistance = new ProfileAssistance({
+    modeStore: new Store({ name: 'fill-preferences' }),
+    onAudit: (event: Record<string, unknown>) => auditLogService.record(event),
+    onChange: (notify: boolean) => {
+        windowManager.send('profile-assistance-changed');
+        if (!notify || windowManager.getWindow()?.isFocused()) return;
+        if (Notification.isSupported()) {
+            const notice = new Notification({
+                title: 'Cabin',
+                body: isEnglishLocale()
+                    ? 'A browser profile needs your attention. Open Cabin to review.'
+                    : '一个浏览器环境需要你处理，请打开 Cabin 查看。',
+            });
+            notice.on('click', () => windowManager.showOrRestore());
+            notice.on('failed', () => windowManager.showOrRestore());
+            notice.show();
+        } else {
+            windowManager.showOrRestore();
+        }
+    },
+});
+
+const desktopFill = new DesktopFill({
+    getConnection: (id: string) => environmentService.getAutomationConnectionInfo(id),
+    assistance: profileAssistance,
+});
+
+const inlineSuggestions = createInlineSuggestions({
+    local: vaultRegistry.get('local'),
+    assistance: profileAssistance,
+    enabled: () => settingsRepository.inlineFillEnabled(),
+    focus: () => windowManager.showOrRestore(),
+});
+environmentService.launchService.inlineVault = {
+    path: app.isPackaged ? path.join(process.resourcesPath, 'cabin-fill')
+        : path.join(app.getAppPath(), 'extensions', 'cabin-fill'),
+    dispatch: inlineSuggestions.handle,
+};
+
 const unsubscribeEnvStatus = environmentService.subscribeStatusChange(() => {
+    profileAssistance.prune(() => environmentService.getRunningEnvironmentSummary().ids);
     windowManager.send('chrome-status-changed');
 });
 
@@ -290,6 +379,10 @@ const unsubscribeProxyChanges = proxyService.subscribe(
 const automationAppVersion = app.getVersion();
 const buildAutomationBackend = createAutomationBackend as unknown as (options: {
     chromeManager: EnvironmentService;
+    profileAssistance: ProfileAssistance;
+    focusedFill: typeof desktopFill.focusedFill;
+    identityBroker: ReturnType<typeof createIdentityBroker>;
+    runtimeInfo: () => Record<string, unknown>;
     proxyManager: ProxyService;
     proxyIntegration: ProxyCoordinator;
     kernelManager: KernelService;
@@ -299,6 +392,26 @@ const buildAutomationBackend = createAutomationBackend as unknown as (options: {
 
 const automationBackend = buildAutomationBackend({
     chromeManager: environmentService,
+    runtimeInfo: () => {
+        const processes = app.getAppMetrics();
+        return {
+            mode: 'desktop',
+            windows: BrowserWindow.getAllWindows().length,
+            renderers: processes.filter((metric) => metric.type === 'Tab').length,
+            mainRssBytes: process.memoryUsage().rss,
+            workingSetBytes: processes.reduce(
+                (sum, metric) => sum + (metric.memory?.workingSetSize ?? 0) * 1024,
+                0,
+            ),
+        };
+    },
+    profileAssistance,
+    focusedFill: desktopFill.focusedFill,
+    identityBroker: createIdentityBroker({
+        local: vaultRegistry.get('local'),
+        getConnection: (id: string) => environmentService.getAutomationConnectionInfo(id),
+        changed: () => windowManager.send('vault-changed'),
+    }),
     proxyManager: proxyService,
     proxyIntegration: proxyCoordinator,
     kernelManager: kernelService,
@@ -333,6 +446,19 @@ environmentService.setActiveCdpSessionCountGetter(
         ).cdpGuard?.getProfileSessionCount?.(id) ?? 0,
 );
 
+const desktopCli = createDesktopCli({
+    app,
+    listenCli,
+    resources: process.resourcesPath,
+    transport: automationServer,
+    home: process.env.MULTICHROME_TEST_AUDIT_DIR ? userDirectory : undefined,
+    store: new Store({ name: 'cli-grants' }),
+    safeStorage,
+    windows: windowManager,
+    assistance: profileAssistance,
+    getToken: () => automationConfigRepository.getToken(),
+});
+
 const automationService = new AutomationService({
     configManager: automationConfigRepository,
     server: automationServer,
@@ -342,6 +468,7 @@ const automationService = new AutomationService({
             : app.getAppPath(),
     ),
     onStateChange: (status: unknown) => {
+        void desktopCli.access.sync().catch(() => log.warn('[Automation] Local CLI unavailable'));
         windowManager.send('automation-state-changed', status);
     },
     logger: log,
@@ -350,8 +477,10 @@ const automationService = new AutomationService({
 // ---------------------------------------------------------------------------
 // Layer 4: Application Lifecycle & Graceful Shutdown
 // ---------------------------------------------------------------------------
-app.on('second-instance', () => {
+const shortcuts = createShortcutQueue(process.argv, () => windowManager.send('workspace-launch'));
+app.on('second-instance', (_, args) => {
     windowManager.showOrRestore();
+    shortcuts.receive(args);
 });
 
 app.whenReady().then(() => {
@@ -364,13 +493,10 @@ app.whenReady().then(() => {
     );
     if (startHiddenInTray) {
         trayManager.ensure();
+        windowManager.hide();
+    } else {
+        windowManager.create();
     }
-    const initialWin = windowManager.create({
-        startHidden: startHiddenInTray,
-    });
-    initialWin.on('closed', () => {
-        windowHighlightOverlay.destroy();
-    });
 
     registerAllIpcHandlers({
         ipcMain,
@@ -390,6 +516,54 @@ app.whenReady().then(() => {
         flashWindowHighlight: (bounds, label) =>
             windowHighlightOverlay.flash(bounds, label),
     });
+
+    registerSubscriptionIpc({
+        ipcMain,
+        getMainWindow: () => windowManager.getWindow(),
+        subscriptions,
+    });
+    subscriptions.start();
+    registerWorkspaceIpc({
+        ipcMain,
+        app,
+        shell,
+        dialog,
+        getMainWindow: () => windowManager.getWindow(),
+        environmentService,
+        shortcuts,
+    });
+    const rendererUrl = isDev
+        ? 'http://localhost:5173/'
+        : pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
+    registerCliIpc({ ipcMain, windows: windowManager, rendererUrl, ...desktopCli });
+    registerProjectIpc({
+        ipcMain,
+        dialog,
+        getMainWindow: () => windowManager.getWindow(),
+        getProfiles: () => environmentService.getAllEnvironments(),
+        skillsRoot: path.join(app.getAppPath(), 'skills'),
+    });
+    registerVaultIpc({
+        ipcMain,
+        getMainWindow: () => windowManager.getWindow(),
+        rendererUrl,
+        registry: vaultRegistry,
+        desktopFill,
+        profileAssistance,
+        archiveFiles: createArchiveFiles(dialog),
+        deliverSandbox: async (
+            scope: { profileId: string; origin: string },
+            obtain: () => object,
+        ) =>
+            deliverForm(
+                await environmentService.getAutomationConnectionInfo(scope.profileId),
+                scope.origin,
+                obtain,
+                { sandbox: true },
+            ),
+    });
+    powerMonitor.on('lock-screen', vaultRegistry.lockAll);
+    powerMonitor.on('suspend', vaultRegistry.lockAll);
 
     registerConfigurationDirectoryIpc({
         ipcMain,
@@ -438,14 +612,18 @@ app.whenReady().then(() => {
         proxyService.markAllStale('system-resume');
     });
 
-    app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) {
-            windowManager.create();
-        }
-    });
+    app.on('activate', () => windowManager.showOrRestore());
 });
 
 app.on('window-all-closed', () => {
+    if (!quitReady && windowManager.isBackground()) return;
+    // Closing WebContents (including via accessibility or CDP) can bypass the
+    // native window close handler. Keep the local service reachable in that case.
+    if (!quitReady && !checkingQuit && automationServer.isRunning()) {
+        trayManager.ensure();
+        windowManager.hide();
+        return;
+    }
     if (process.platform !== 'darwin') {
         app.quit();
     }
@@ -528,7 +706,9 @@ async function performGracefulQuit(
                 sourceDataDirectory: nextDirectoryRequest.sourceDataDirectory,
             });
         }
+        desktopCli.access.stop();
         await automationService.shutdown();
+        subscriptions.close();
         await proxyCoordinator.shutdown();
         unsubscribeEnvStatus();
         unsubscribeProxyChanges();
@@ -563,6 +743,7 @@ async function performGracefulQuit(
 }
 
 app.on('before-quit', (event) => {
+    vaultRegistry.lockAll();
     if (quitReady) return;
     event.preventDefault();
     void performGracefulQuit(false);

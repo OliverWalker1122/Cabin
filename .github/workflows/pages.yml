@@ -27,6 +27,7 @@ jobs:
         run: |
           mkdir -p _site/images
           cp site/index.html _site/index.html
+          cp site/cabin-lab.mp4 site/cabin-lab.png site/cabin-lab.en.vtt _site/
           cp assets/icon.svg _site/icon.svg
           if compgen -G "docs/images/*.png" > /dev/null; then
             cp docs/images/*.png _site/images/

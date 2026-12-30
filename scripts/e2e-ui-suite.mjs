@@ -12,6 +12,9 @@
 import fs from 'node:fs';
 import requireAuditedBuild from './require-browser-supervisor.cjs';
 import { verifyMcpClients } from './verify-mcp-clients.mjs';
+import { verifyAccessUi } from './verify-access-ui.mjs';
+import { verifyWorkspaceUi } from './verify-workspace-ui.mjs';
+import { verifyAssistanceUi, verifyVaultUi, verifyLabUi } from './verify-vault-ui.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -44,13 +47,30 @@ function record(id, title, passed, detail = '') {
 }
 
 const desktopChecks = [
+    'WORKSPACE-01',
+    'VAULT-01',
     'UX-01', 'UX-02', 'UX-03', 'UX-04', 'UX-05', 'UX-06', 'UX-07', 'UX-08', 'UX-09', 'UX-10',
     'E2E-00', 'E2E-01', 'E2E-02', 'E2E-03', 'E2E-04', 'E2E-05', 'E2E-06', 'E2E-07', 'E2E-08',
     'E2E-10', 'E2E-02a', 'E2E-02b', 'E2E-02c', 'E2E-02d', 'E2E-04a', 'E2E-06a', 'E2E-06b',
 ];
 const fullChecks = [
-    ...desktopChecks, 'UX-11', 'E2E-09', 'E2E-11', 'E2E-12', 'E2E-13', 'E2E-14', 'E2E-15',
-    'E2E-16', 'E2E-17', 'E2E-18', 'E2E-19', 'E2E-20', 'E2E-21',
+    'ACCESS-01',
+    ...(process.platform !== 'linux' || process.argv.includes('--require-lab') ? ['LAB-01'] : []),
+    'VAULT-02',
+    ...desktopChecks,
+    'UX-11',
+    'E2E-09',
+    'E2E-11',
+    'E2E-12',
+    'E2E-13',
+    'E2E-14',
+    'E2E-15',
+    'E2E-16',
+    'E2E-17',
+    'E2E-18',
+    'E2E-19',
+    'E2E-20',
+    'E2E-21',
 ];
 
 function recordRendererErrors() {
@@ -429,21 +449,24 @@ async function verifyNavigationHistory(cdp) {
     const forward = 'header button[aria-label="前进"]';
     const at = text => waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === ${JSON.stringify(text)}`));
     const fresh = await cdp.eval(`document.querySelector('${back}').disabled && document.querySelector('${forward}').disabled`);
-    const environments = 'aside button[aria-label="环境"]';
-    await cdp.eval(`document.querySelector('${environments}').focus()`);
+    const disclosure = 'aside button[aria-label="环境分组"]';
+    const initiallyClosed = await cdp.eval(`document.querySelector('${disclosure}')?.getAttribute('aria-expanded') === 'false'`);
+    await cdp.eval(`document.querySelector('${disclosure}').focus()`);
     await pressKey(cdp, ' ', 'Space', 32, ' ');
+    const opened = await waitUntil(() => cdp.eval(`document.querySelector('${disclosure}').getAttribute('aria-expanded') === 'true'`));
+    await pressKey(cdp, 'Enter', 'Enter', 13, '\r');
     const folded = await waitUntil(() => cdp.eval(`(() => {
-        const button = document.querySelector('${environments}');
+        const button = document.querySelector('${disclosure}');
         return document.activeElement === button && button.getAttribute('aria-expanded') === 'false'
-            && button.getAttribute('aria-current') === 'page'
-            && document.getElementById(button.getAttribute('aria-controls'))?.hidden;
+            && document.getElementById(button.getAttribute('aria-controls'))?.hidden
+            && document.querySelector('aside button[aria-label="环境"]').getAttribute('aria-current') === 'page';
     })()`));
     await pressKey(cdp, 'Enter', 'Enter', 13, '\r');
     const reopened = await waitUntil(() => cdp.eval(`(() => {
-        const button = document.querySelector('${environments}');
+        const button = document.querySelector('${disclosure}');
         const list = document.getElementById(button.getAttribute('aria-controls'));
         return button.getAttribute('aria-expanded') === 'true' && list && !list.hidden
-            && list.querySelector('button[aria-current="page"]')?.title === '全部环境'
+            && list.querySelector('button[title="测试组A"]')
             && document.querySelector('${back}').disabled && document.querySelector('${forward}').disabled;
     })()`));
     await click('aside button[title="测试组A"]');
@@ -479,9 +502,9 @@ async function verifyNavigationHistory(cdp) {
     await click(back);
     await waitUntil(() => cdp.eval(`window.__e2e.clickExact('放弃修改', '[role="alertdialog"] button')`));
     const left = await at('全部环境');
-    const checks = { fresh, folded, reopened, returned, replayed, branched, initial, guarded, kept, left };
+    const checks = { fresh, initiallyClosed, opened, folded, reopened, returned, replayed, branched, initial, guarded, kept, left };
     const failed = Object.keys(checks).filter(step => !checks[step]);
-    record('UX-10', '环境整行键盘展开收起、前进后退、分支和未保存设置保护', !failed.length, failed.join(', '));
+    record('UX-10', '分组默认收起、键盘展开收起、前进后退、分支和未保存设置保护', !failed.length, failed.join(', '));
 }
 
 function measureWorkspacePalette() {
@@ -498,7 +521,7 @@ function measureWorkspacePalette() {
         throw new Error('Missing painted background');
     }
     return {
-        titleBar: surface(brand), sidebar: surface(navigation), workspace: surface(document.querySelector('main')),
+        titleBar: surface(brand), sidebar: surface(navigation.closest('aside')), workspace: surface(document.querySelector('main')),
         primary: surface(primary), selection: surface(selected), star: getComputedStyle(star.querySelector('path') || star).fill,
         indicator: getComputedStyle(selected, '::before').backgroundColor,
         brandText: getComputedStyle(brand).color, navText: getComputedStyle(navigation).color,
@@ -548,6 +571,8 @@ async function verifyWorkspacePreferences(cdp, reloadUI) {
         const originalMode = await cdp.eval('window.electronAPI.settings.getSettings().then(settings => settings.theme)');
         await click(star);
         await check(hasCards, '星标卡片');
+        await check("document.querySelector('aside button[aria-label=\"常用环境快捷方式\"]')?.getAttribute('aria-expanded') === 'false'", '常用快捷方式默认收起');
+        await click('aside button[aria-label="常用环境快捷方式"]');
         await click('aside button[title="测试环境Alpha"]');
         await check("Boolean(document.querySelector('[data-details-panel]')) && document.querySelector('main h1').textContent === '常用环境'", '跨分组星标入口');
         await click('[data-details-panel] button[aria-label="关闭详情面板"]');
@@ -558,6 +583,7 @@ async function verifyWorkspacePreferences(cdp, reloadUI) {
         await cdp.eval(`window.__e2e.clickExact('视图', 'main button')`);
         await check(`window.__e2e.clickExact('卡片和列表', '[role="menuitemradio"]')`, '切换卡片');
         await check(hasCards, '重显卡片');
+        await check("Boolean(document.querySelector('aside button[title=\"测试环境Alpha\"]'))", '重载保留快捷方式展开状态');
         const secondStar = 'table button[aria-label="星标环境 测试环境Beta"]';
         await click(secondStar);
         await check(`document.querySelectorAll('${cards} article').length === 2`, '两张常用卡片');
@@ -1033,6 +1059,11 @@ function startLocalTestServer() {
 
 async function main() {
     requireAuditedBuild();
+    if (process.argv.includes('--tray-only')) {
+        await verifyTray();
+        reportResults(['E2E-21'], 'Tray lifecycle', '');
+        return;
+    }
     const desktopOnly = process.argv.includes('--desktop-only');
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-ui-e2e-'));
     const tempUserData = path.join(tempRoot, 'userData');
@@ -1185,6 +1216,9 @@ async function main() {
             );
             await injectHelpers();
         };
+        const vaultReport = await verifyVaultUi(desktopPage, (name) => captureUiFixture(cdp, name));
+        record('VAULT-01', '本地保险库桌面操作与锁定', true, vaultReport);
+        await desktopPage.getByRole('button', { name: '新建环境', exact: true }).first().waitFor();
         await injectHelpers();
 
         // Capture Zero-State Onboarding Card verification right at clean 0-env start before E2E-01/02 creates any environment
@@ -1240,23 +1274,50 @@ async function main() {
             const aligned = Math.abs(all.lastElementChild.getBoundingClientRect().right
                 - group.lastElementChild.getBoundingClientRect().right) < 1;
             return header.textContent.trim() === '环境' && aligned
-                && all.getAttribute('aria-current') === 'page'
+                && header.getAttribute('aria-current') === 'page' && !header.hasAttribute('aria-expanded')
+                && all.getAttribute('aria-pressed') === 'true'
                 && nav.querySelectorAll('[aria-current="page"]').length === 1;
         })()`);
+        // Stress the scroll region with inert rows in the synthetic renderer only.
+        const fixedNavigation = await cdp.eval(`(() => {
+            const nav = document.querySelector('aside[aria-label="主导航"]');
+            const filters = nav.querySelector('[aria-label="筛选环境"]');
+            const group = filters?.querySelector('button[title="测试组A"]')?.parentElement;
+            const entries = [...nav.querySelectorAll('nav button')];
+            if (!group || entries.length !== 6) return false;
+            const before = entries.map(button => button.getBoundingClientRect().top);
+            const extra = document.createElement('div');
+            for (let i = 0; i < 40; i++) extra.append(group.cloneNode(true));
+            const top = filters.scrollTop;
+            try {
+                group.parentElement.append(extra);
+                filters.scrollTop = filters.scrollHeight;
+                return filters.scrollTop > 0 && entries.every((button, index) => {
+                    const rect = button.getBoundingClientRect();
+                    return rect.height > 0 && rect.top === before[index] && rect.top >= 0 && rect.bottom <= innerHeight;
+                });
+            } finally {
+                extra.remove();
+                filters.scrollTop = top;
+            }
+        })()`);
+        await captureUiFixture(cdp, 'sidebar-groups');
         await cdp.eval(`document.querySelector('aside button[title="测试组A"]')?.click()`);
         const selectionMoved = await waitUntil(() => cdp.eval(`Boolean(
-            document.querySelector('aside button[title="测试组A"][aria-current="page"]')
+            document.querySelector('aside button[title="测试组A"][aria-pressed="true"]')
             && document.querySelectorAll('aside [aria-current="page"]').length === 1)`));
         const environments = 'aside button[aria-label="环境"]';
         const clickNav = selector => cdp.eval(`document.querySelector(${JSON.stringify(selector)})?.click()`);
-        await clickNav(environments);
+        const toggleGroups = 'aside button[aria-label="环境分组"]';
+        await clickNav(toggleGroups);
         await clickNav('aside button[aria-label="代理"]');
         await waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === '代理'`));
         await clickNav(environments);
         const returnedToGroup = await waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === '测试组A'
-            && document.querySelector('${environments}').getAttribute('aria-expanded') === 'true'
-            && Boolean(document.querySelector('aside button[title="测试组A"][aria-current="page"]'))`));
+            && document.querySelector('${toggleGroups}').getAttribute('aria-expanded') === 'false'
+            && Boolean(document.querySelector('aside button[title="测试组A"][aria-pressed="true"]'))`));
 
+        await captureUiFixture(cdp, 'sidebar-collapsed');
         await clickNav('header button[aria-label="收起导航栏"]');
         const rail = await waitUntil(() => cdp.eval(`document.querySelector('${environments}')?.getAttribute('aria-haspopup') === 'dialog'`));
         await cdp.eval(`document.querySelector('${environments}').focus()`);
@@ -1276,9 +1337,10 @@ async function main() {
             && document.activeElement === document.querySelector('${environments}')`));
         await clickNav('header button[aria-label="展开导航栏"]');
         await clickNav('aside button[title="全部环境"]');
-        const navChecks = { sidebarLayoutOk, selectionMoved, returnedToGroup, rail, flyout, selectedFromRail, dismissed };
+        await clickNav(toggleGroups);
+        const navChecks = { sidebarLayoutOk, fixedNavigation, selectionMoved, returnedToGroup, rail, flyout, selectedFromRail, dismissed };
         const navFailures = Object.keys(navChecks).filter(step => !navChecks[step]);
-        record('E2E-02a', '侧栏计数对齐、当前分组唯一、代理页返回环境展开、折叠栏键盘选组',
+        record('E2E-02a', '侧栏计数对齐、当前分组唯一、从代理返回保留收起状态、折叠栏键盘选组',
             !navFailures.length, navFailures.join(', '));
 
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
@@ -1493,6 +1555,8 @@ async function main() {
         );
 
         // ---------------------------------------------------------------
+        await verifyWorkspaceUi(desktopPage, (name) => captureUiFixture(cdp, name));
+        record('WORKSPACE-01', '快捷搜索、迁移预览入口、磁盘概览和订阅校验', true);
         // E2E-05: Batch Proxy Import + Duplicate Proxy Reminder across UI
         // ---------------------------------------------------------------
         await cdp.eval(`window.__e2e.clickByText('代理', 'nav button, aside button, button')`);
@@ -2319,10 +2383,93 @@ async function main() {
                         })`,
                     );
 
+                    // Only the synthetic lab opts its temporary standard profile in.
+                    if (process.argv.includes('--require-lab')) {
+                        await cdp.eval(`window.electronAPI.settings.getSettings().then(s => window.electronAPI.settings.saveSettings({ ...s, inlineVaultFill: true }))`);
+                        if (!await cdp.eval(`window.electronAPI.settings.getSettings().then(s => s.inlineVaultFill)`))
+                            throw new Error('Inline suggestions setting did not persist');
+                    }
                     // 1) Start profile by NAME via simplified 4-tool MCP
                     const startedA = await callMcpTool('start_profile', {
                         name: '测试环境Alpha',
                     });
+                    const focusDesktop = async () => {
+                        await desktopPage.bringToFront();
+                        const focused = () => desktopPage.evaluate(() => document.hasFocus());
+                        // Renderer focus can be emulated on X11. Wake the native
+                        // window via Cabin's ordinary second-instance path instead.
+                        if (process.platform !== 'linux' && (await waitUntil(focused, 1000, 100))) {
+                            return;
+                        }
+                        const wake = spawn(electronBinary, [projectRoot], {
+                            cwd: projectRoot,
+                            env: childEnv,
+                            stdio: 'ignore',
+                        });
+                        const exited = () => wake.exitCode !== null || wake.signalCode;
+                        if (!(await waitUntil(exited, 10000, 100))) {
+                            await stopTestElectron(wake);
+                            throw new Error('Desktop activation timed out');
+                        }
+                        if (wake.exitCode !== 0 || !(await waitUntil(focused, 5000, 100))) {
+                            throw new Error('Desktop did not receive native focus');
+                        }
+                    };
+                    await verifyAssistanceUi(
+                        desktopPage,
+                        callMcpTool,
+                        envA.id,
+                        focusDesktop,
+                        async (requestId) => {
+                            const response = await httpRequest({
+                                port: automationPort,
+                                method: 'POST',
+                                path: '/api/v1/profiles/manage',
+                                headers: reqHeaders,
+                                body: JSON.stringify({
+                                    action: 'assistance_status',
+                                    profileId: envA.id,
+                                    requestId,
+                                }),
+                            });
+                            return response.json?.data?.status;
+                        },
+                    );
+                    record('VAULT-02', '真实 MCP 主动请求接手、拒绝与空闲列表恢复', true);
+                    const labReport = await verifyLabUi({
+                        checkInline: process.argv.includes('--require-lab'),
+                        capture: (name) => captureUiFixture(cdp, name),
+                        cwd: tempRoot,
+                        page: desktopPage,
+                        callMcpTool,
+                        profileId: envA.id,
+                        port: automationPort,
+                        token: activeToken,
+                        focusDesktop,
+                    });
+                    if (process.argv.includes('--require-lab'))
+                        await cdp.eval(`window.electronAPI.settings.getSettings().then(s => window.electronAPI.settings.saveSettings({ ...s, inlineVaultFill: false }))`);
+                    if (labReport.includes('skipped')) {
+                        if (process.argv.includes('--require-lab'))
+                            throw new Error('L5 requires a working OS keyring');
+                        console.log('[E2E-UI] ' + labReport);
+                    } else {
+                        record(
+                            'LAB-01',
+                            'L5 合成注册、授权、测试卡、一次提交和结果恢复',
+                            true,
+                            labReport,
+                        );
+                    }
+                    await verifyAccessUi({
+                        page: desktopPage,
+                        port: automationPort,
+                        token: activeToken,
+                        profileId: envA.id,
+                        cwd: tempRoot,
+                        capture: (name) => captureUiFixture(cdp, name),
+                    });
+                    record('ACCESS-01', 'CLI 诊断、绑定、会话识别、单独断开且浏览器仍运行', true);
                     await verifyMcpClients({ port: automationPort, token: activeToken, profileId: envA.id,
                         projectRoot, tempRoot, bridgePath: path.join(projectRoot, 'dist/electron/transport/mcpStdioBridge.js') });
                     const internalPortA = await cdp.eval(`(async () => {
@@ -2822,6 +2969,10 @@ async function main() {
                     await cdp.eval(`window.electronAPI.chromeEnvironments.delete(${JSON.stringify(mcpEnvC.id)})`).catch(() => {});
                     await cdp.eval(`window.electronAPI.chromeEnvironments.permanentlyDelete(${JSON.stringify(mcpEnvC.id)})`).catch(() => {});
                 } catch (err12) {
+                    const frame = String(err12?.stack || '').match(
+                        /verify-[\w-]+\.mjs:\d+:\d+/,
+                    )?.[0];
+                    if (frame) console.log('[E2E-UI] Assertion location ' + frame);
                     e2e12Error = err12 instanceof Error ? err12.message : String(err12);
                 } finally {
                     for (const s of openGuardSockets) {
@@ -3726,7 +3877,7 @@ async function main() {
                     const group = bar.querySelector('[role="group"][aria-label="导航控件"]');
                     const controls = Array.from(group?.querySelectorAll('button') || []);
                     if (!(icon instanceof HTMLImageElement) || !icon.complete || !icon.naturalWidth ||
-                        controls.map(el => el.getAttribute('aria-label')).join(',') !== '收起导航栏,后退,前进') return false;
+                        controls.map(el => el.getAttribute('aria-label')).join(',') !== '收起导航栏,后退,前进,搜索与命令') return false;
                     const rects = [icon, brand, ...controls].map(el => el.getBoundingClientRect());
                     if (${process.platform !== 'darwin'}) {
                         const navIcon = document.querySelector('#main-navigation button[aria-label="环境"] > span[aria-hidden="true"] > svg');
@@ -4648,6 +4799,11 @@ async function main() {
     }
 
     // -----------------------------------------------------------
+    await verifyTray();
+    reportResults(fullChecks, 'E2E UI Suite', electronStderr);
+}
+
+async function verifyTray() {
     // E2E-21: Real Independent Electron `--tray` Silent Daemon Process Verification
     // -----------------------------------------------------------
     const trayRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-tray-e2e-'));
@@ -4670,65 +4826,145 @@ async function main() {
         };
         delete trayEnv.ELECTRON_RUN_AS_NODE;
 
-        trayProc = spawn(
-            electronBinary,
-            [projectRoot, '--tray', `--remote-debugging-port=${trayDebugPort}`],
-            {
+        // Provision a fresh, protected token using the real desktop API first.
+        // A silent start must not require a renderer to configure the service.
+        const startTray = (silent) =>
+            spawn(
+                electronBinary,
+                [
+                    projectRoot,
+                    ...(silent ? ['--tray'] : []),
+                    `--remote-debugging-port=${trayDebugPort}`,
+                ],
+                { cwd: projectRoot, env: trayEnv, stdio: 'ignore' },
+            );
+        const connectToDesktop = async () => {
+            const target = await waitForRendererTarget(trayDebugPort, 20000);
+            trayCdp = new SimpleCDP(target.webSocketDebuggerUrl);
+            await trayCdp.connect();
+            await trayCdp.send('Runtime.enable');
+            return waitUntil(
+                () => trayCdp.eval('Boolean(window.electronAPI && document.body)'),
+                10000,
+            );
+        };
+        const quitDesktop = async () => {
+            // Allow Chromium to persist the OS-wrapped key during normal shutdown.
+            void trayCdp.send('Browser.close').catch(() => {});
+            const stopped = await waitUntil(
+                () => trayProc.exitCode !== null || trayProc.signalCode,
+                5000,
+                100,
+            );
+            trayCdp.close();
+            trayCdp = null;
+            if (!stopped) throw new Error('Tray instance did not stop');
+        };
+        const wakeDesktop = async () => {
+            const wake = spawn(electronBinary, [projectRoot], {
                 cwd: projectRoot,
                 env: trayEnv,
-                stdio: ['ignore', 'pipe', 'pipe'],
-            },
-        );
-        const trayTarget = await waitForRendererTarget(trayDebugPort, 20000);
-        trayCdp = new SimpleCDP(trayTarget.webSocketDebuggerUrl);
-        await trayCdp.connect();
-        await trayCdp.send('Runtime.enable');
-        await waitUntil(
-            () => trayCdp.eval('Boolean(window.electronAPI && document.body)'),
-            10000,
-        );
-        await sleep(300);
-        trayHiddenBootOk = Boolean(
-            await trayCdp.eval('window.electronAPI.app.getInfo().then(i => i.windowVisible === false)'),
-        );
+                stdio: 'ignore',
+            });
+            if (!(await waitUntil(() => wake.exitCode !== null || wake.signalCode, 10000, 100))) {
+                await stopTestElectron(wake);
+                throw new Error('Tray wake timed out');
+            }
+            if (!(await connectToDesktop())) return false;
+            return Boolean(
+                await waitUntil(
+                    () =>
+                        trayCdp.eval(
+                            'window.electronAPI.app.getInfo().then(i => i.windowVisible === true)',
+                        ),
+                    5000,
+                ),
+            );
+        };
 
+        trayProc = startTray(false);
+        await connectToDesktop();
         await trayCdp.eval(
             `window.electronAPI.automation.updateConfig({ enabled: true, port: ${trayAutoPort} })`,
         );
         const trayTok = await trayCdp.eval('window.electronAPI.automation.getToken()');
-        const trayMcpRes = await httpRequest({
-            port: trayAutoPort,
-            method: 'POST',
-            path: '/mcp',
-            headers: {
-                Host: `127.0.0.1:${trayAutoPort}`,
-                Authorization: `Bearer ${trayTok}`,
-                'Content-Type': 'application/json',
-                Accept: 'application/json, text/event-stream',
-            },
-            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-        });
-        trayControlPlaneReadyOk =
-            trayMcpRes.status === 200 &&
-            trayMcpRes.json?.result?.tools?.length === 5 &&
-            Boolean(
-                await trayCdp.eval('window.electronAPI.app.getInfo().then(i => i.windowVisible === false)'),
-            );
+        const headers = { Host: '127.0.0.1:' + trayAutoPort, Authorization: 'Bearer ' + trayTok };
+        let lastStatus = 0;
+        const metrics = async () => {
+            try {
+                const result = await httpRequest({
+                    port: trayAutoPort,
+                    method: 'GET',
+                    path: '/api/v1/status',
+                    headers,
+                });
+                lastStatus = result.status;
+                return result.json?.data?.runtime || null;
+            } catch {
+                return null;
+            }
+        };
+        const checkTools = async () => {
+            const result = await httpRequest({
+                port: trayAutoPort,
+                method: 'POST',
+                path: '/mcp',
+                headers: {
+                    ...headers,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json, text/event-stream',
+                },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+            });
+            return result.status === 200 && result.json?.result?.tools?.length === 5;
+        };
+        if (!(await metrics())) throw new Error('Tray provisioning failed');
+        await quitDesktop();
+        const bootAt = Date.now();
+        trayProc = startTray(true);
+        const boot = await waitUntil(metrics, 9000, 150);
+        if (!boot) throw new Error('Tray listener failed');
+        const readyMs = Date.now() - bootAt;
+        trayHiddenBootOk = boot.mode === 'desktop' && boot.windows === 0 && boot.renderers === 0;
+        trayControlPlaneReadyOk = (await checkTools()) && (await metrics())?.windows === 0;
 
-        const wakeProc = spawn(electronBinary, [projectRoot], {
-            cwd: projectRoot,
-            env: trayEnv,
-            stdio: 'ignore',
-        });
-        await new Promise((resolve) => wakeProc.once('exit', resolve));
-        traySecondInstanceWakeOk = Boolean(
-            await waitUntil(
-                () => trayCdp.eval('window.electronAPI.app.getInfo().then(i => i.windowVisible === true)'),
-                5000,
-            ),
+        const visible = await wakeDesktop();
+        const shown = await metrics();
+        await trayCdp.send('Page.close').catch(() => {});
+        trayCdp.close();
+        trayCdp = null;
+        const released = await waitUntil(
+            async () => {
+                const current = await metrics();
+                return current?.windows === 0 && current?.renderers === 0 ? current : null;
+            },
+            10000,
+            250,
         );
-    } catch (err21) {
-        e2e21Error = err21 instanceof Error ? err21.message : String(err21);
+        const stillServing = !!released && (await checkTools());
+        const reopened = stillServing && (await wakeDesktop()) && (await metrics());
+        traySecondInstanceWakeOk =
+            visible &&
+            shown?.windows === 1 &&
+            shown?.renderers > 0 &&
+            reopened?.windows === 1 &&
+            reopened?.renderers > 0;
+        console.log(
+            '[E2E-UI] Tray benchmark ' +
+                JSON.stringify({
+                    readyMs,
+                    boot,
+                    shown,
+                    released,
+                    stillServing,
+                    reopened,
+                    lastStatus,
+                }),
+        );
+        if (trayCdp) await quitDesktop();
+    } catch (error) {
+        traySecondInstanceWakeOk = false;
+        e2e21Error = /^Tray [a-z ]+$/.test(error?.message) ? error.message : 'Tray test failed';
     } finally {
         trayCdp?.close();
         await stopTestElectron(trayProc);
@@ -4738,12 +4974,10 @@ async function main() {
     }
     record(
         'E2E-21',
-        '真实独立进程 --tray 静默守护启动（无窗就绪 5 工具控制面 + 二次启动唤醒窗口）',
+        '真实独立进程 --tray 静默守护启动（静默启动、唤醒、释放渲染器、MCP 续用、再次唤醒）',
         Boolean(trayHiddenBootOk && trayControlPlaneReadyOk && traySecondInstanceWakeOk),
         `hiddenBoot=${trayHiddenBootOk}, bgMcp5=${trayControlPlaneReadyOk}, wakeOnSecondInstance=${traySecondInstanceWakeOk}${e2e21Error ? `, err=${e2e21Error}` : ''}`,
     );
-
-    reportResults(fullChecks, 'E2E UI Suite', electronStderr);
 }
 
 main().catch((err) => {

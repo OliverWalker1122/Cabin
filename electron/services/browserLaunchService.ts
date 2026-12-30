@@ -122,6 +122,10 @@ interface ManagedProxySummary {
  * Zero SQLite SQL, zero `BrowserWindow`, zero `ipcMain` dependencies.
  */
 export class BrowserLaunchService {
+    public inlineVault?: {
+        path: string;
+        dispatch: (profileId: string, data: unknown) => unknown;
+    };
     public readonly runningProcesses: Map<string, RunningEnvironmentRecord> =
         new Map();
     private readonly launchingEnvironments: Map<string, Promise<boolean>> =
@@ -900,6 +904,13 @@ export class BrowserLaunchService {
                 }
             }
 
+            // This bundled helper is opt-in on the standard engine only.
+            // A fresh pipe handshake binds its service worker to this profile.
+            const inline = settings.inlineVaultFill && !isFingerprintChromium
+                ? this.inlineVault : undefined;
+            if (inline && !extensionsToLoad.includes(inline.path)) {
+                extensionsToLoad.push(inline.path);
+            }
             const needPipe = extensionsToLoad.length > 0;
             if (needPipe) {
                 args.push('--remote-debugging-pipe');
@@ -982,6 +993,11 @@ export class BrowserLaunchService {
                     extensionsToLoad,
                     env.name,
                     installedTrackerPath,
+                    inline && {
+                        path: inline.path,
+                        dispatch: (message) => this.runningProcesses.get(id)?.debugPort === debugPort
+                            ? inline.dispatch(id, message) : null,
+                    },
                 );
             }
 
@@ -1112,6 +1128,7 @@ export class BrowserLaunchService {
 
             if (startupGate && needStartupHold) {
                 let gateHandshakeOk = false;
+                let stage: 'connect' | 'overrides' | 'release' = 'connect';
                 try {
                     const isLaunchAborted = () =>
                         chromeProcess.exitCode !== null ||
@@ -1146,6 +1163,7 @@ export class BrowserLaunchService {
                             this.runningProcesses.get(id) === launchRecord
                         ) {
                             log.info(`✅ [${env.name}] CDP连接成功 - ID:${envIdShort}`);
+                            stage = 'overrides';
                             const overridesReady =
                                 await this.cdpManager.applyOverrides(id, {
                                     parkPreGateHttpTabs: true,
@@ -1155,6 +1173,7 @@ export class BrowserLaunchService {
                                 !startupGate.isAborted() &&
                                 this.runningProcesses.get(id) === launchRecord
                             ) {
+                                stage = 'release';
                                 await this.cdpManager.flushStartupGate(
                                     id,
                                     startupGate,
@@ -1176,8 +1195,15 @@ export class BrowserLaunchService {
                 }
 
                 if (!gateHandshakeOk) {
+                    const reason = {
+                        connect: isEnLocale ? 'Chrome debugging connection unavailable' : '无法连接 Chrome 调试端口',
+                        overrides: isEnLocale ? 'Page timezone or locale could not be confirmed' : '未能确认页面时区或语言区域设置',
+                        release: isEnLocale ? 'Startup gate could not be released' : '启动闸门未能安全放行',
+                    }[stage];
                     log.error(
-                        `❌ [${env.name}] 启动安全防护超时未就绪，已 Fail-Closed 阻断并终止本次启动`,
+                        isEnLocale
+                            ? `❌ [${env.name}] ${reason}. Fail-Closed blocked launch.`
+                            : `❌ [${env.name}] ${reason}，已 Fail-Closed 阻断并终止本次启动`,
                     );
                     await startupGate.abortFailClosed();
                     if (launchRecord) {
@@ -1195,8 +1221,8 @@ export class BrowserLaunchService {
                     startupGate = undefined;
                     throw new Error(
                         isEnLocale
-                            ? `Security protection for "${env.name}" timed out before launch completed. Launch was blocked to prevent timezone leak — please try launching again.`
-                            : `「${env.name}」安全防护初始化超时，已拦截本次启动以防止时区泄露，请重试启动。`,
+                            ? `${reason}. Launch of "${env.name}" was blocked to protect your privacy.`
+                            : `「${env.name}」${reason}，为防止隐私泄露，已拦截本次启动。`,
                     );
                 }
 

@@ -387,6 +387,24 @@ export async function verifyPackagedBridge(resources) {
         }), async client => {
             if ((await client.listTools()).tools.length !== 5) throw new Error('Packaged tool discovery failed');
         });
+        const cli = path.join(resources, 'standalone', 'cli', 'cabin.mjs');
+        await verify(
+            'Packaged standalone CLI',
+            new StdioClientTransport({
+                command: process.execPath,
+                args: [cli, 'mcp'],
+                cwd: resources,
+                stderr: 'ignore',
+                env: {
+                    MULTICHROME_API_URL: 'http://127.0.0.1:' + server.address().port,
+                    MULTICHROME_API_TOKEN: '',
+                },
+            }),
+            async (client) => {
+                if ((await client.listTools()).tools.length !== 5)
+                    throw new Error('Standalone tool discovery failed');
+            },
+        );
     } finally {
         server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));

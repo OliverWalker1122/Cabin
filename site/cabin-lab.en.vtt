@@ -1,0 +1,22 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:08.000
+Ask your agent to summarize three reports and flag any retries.
+
+00:00:08.000 --> 00:00:17.000
+Each profile has its own signed-in session on the same local test site.
+
+00:00:17.000 --> 00:00:26.000
+The CLI restarts three profiles. A local MCP client lists them and Playwright opens their reports.
+
+00:00:26.000 --> 00:00:36.000
+The same address returns different results. North and East are ready. West returns HTTP 503.
+
+00:00:36.000 --> 00:00:44.000
+Reload the read-only report in West once. Its profile stays the same.
+
+00:00:44.000 --> 00:00:53.000
+North has 12 items, West has 7 and East has 5. Together they have 24 items to review.
+
+00:00:53.000 --> 00:01:00.000
+Run npm run demo:lab in the Cabin source checkout to try the synthetic workspaces.

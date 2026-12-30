@@ -9,7 +9,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const exec = promisify(execFile);
 const scripts = path.dirname(fileURLToPath(import.meta.url));
-const entries = new Map([['e2e', 'e2e-verify.mjs'], ['ui', 'e2e-ui-suite.mjs'], ['live', 'audit-live-sites.mjs']]);
+const entries = new Map([
+    ['e2e', 'e2e-verify.mjs'], ['ui', 'e2e-ui-suite.mjs'], ['live', 'audit-live-sites.mjs'],
+    ['probe', 'browser-probe.mjs'], ['frames', 'verify-checkout-frames.mjs'],
+]);
 function run(directory) {
     const entry = entries.get(process.argv[2]);
     if (!entry) throw new Error('Unknown browser test suite');
@@ -35,7 +38,23 @@ async function audit(...args) {
     }
 }
 
+export function requireCleanAccount(status) {
+    if (typeof status?.locked !== 'boolean' ||
+        !Number.isSafeInteger(status.badPasswordAttempts) || status.badPasswordAttempts < 0) {
+        throw new Error('Windows account status unavailable. Browser starts blocked.');
+    }
+    if (status.locked || status.badPasswordAttempts !== 0) {
+        throw new Error(`Windows account locked=${status.locked}, bad password attempts=${status.badPasswordAttempts}. Browser starts blocked.`);
+    }
+}
+
+async function checkAccount() {
+    const status = JSON.parse(await audit('-Mode', 'Account'));
+    requireCleanAccount(status);
+}
+
 async function runWindows() {
+    const desktopOnly = process.argv[2] === 'ui' && process.argv.includes('--desktop-only');
     const hostedRunner = process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted';
     const baseline = await audit('-Mode', 'Start');
     const hasSecurityAudit = /^\d+$/.test(baseline);
@@ -48,21 +67,27 @@ async function runWindows() {
         lock.listen('\\\\.\\pipe\\MultiChrome-WindowsBrowserTests', resolve);
     }).catch(() => { throw new Error('Another Windows browser test suite is running or the test lock is unavailable'); });
     try {
+        // Without Security log access, sample the account before starting the
+        // suite, on both sides of every launch and once more before reporting.
         const check = hasSecurityAudit
             ? directory => audit('-Mode', 'Check', '-Baseline', baseline, '-Directory', directory)
-            : () => Promise.resolve();
+            : desktopOnly ? () => Promise.resolve() : checkAccount;
         const start = async directory => {
+            if (!desktopOnly && !hostedRunner) await checkAccount();
             await audit('-Mode', 'PrepareProfile', '-Directory', directory);
+            if (process.argv[2] === 'live' && process.argv.slice(3).some(arg => /^--env=.+/.test(arg))) {
+                fs.writeFileSync(path.join(directory, 'named-environment'), '', { flag: 'wx' });
+            }
             return run(directory);
         };
-        const observationMs = hasSecurityAudit ? 2000 : 150;
+        const observationMs = hasSecurityAudit ? 2000 : 400;
         const code = await supervise(start, check, observationMs, (engine, count) => {
             if (hasSecurityAudit) {
                 console.log(`[Windows audit] ${engine}: ${count} starts, 0 matched 4625, 0 test-account 4740`);
             } else {
-                console.log(`[Windows guard] ${engine}: ${count} starts protected by pre-seeded Local State and Autofill flags`);
+                console.log(`[Windows guard] ${engine}: ${count} protected starts, account checks passed (no Security log audit)`);
             }
-        }, process.argv[2] === 'ui' && process.argv.includes('--desktop-only'));
+        }, desktopOnly);
         if (!hostedRunner) {
             return code;
         }

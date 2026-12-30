@@ -16,7 +16,7 @@ import { createEmptyProxyEditor } from '../utils/proxyEditor';
 import { useSavedTableValue, useTableSelection } from './useTableWorkspace';
 import { useVirtualRows } from './useVirtualRows';
 
-export type ProxySortKey = 'original' | 'name' | 'status';
+export type ProxySortKey = 'original' | 'name' | 'status' | 'latency' | 'protocol';
 
 function errorMessage(error: unknown): string {
     return error instanceof Error
@@ -50,6 +50,7 @@ export function useProxiesController({
     const { showNotification } = useNotification();
 
     const [search, setSearch] = useState('');
+    const [source, setSource] = useState('');
     const [statusFilter, setStatusFilter] = useState<RunStatus>('all');
     const [contextMenu, setContextMenu] = useState<{
         proxy: ManagedProxy;
@@ -62,7 +63,7 @@ export function useProxiesController({
         'multichrome.proxy.sortBy',
         'original',
         (value): value is ProxySortKey =>
-            ['original', 'name', 'status'].includes(value as string),
+            ['original', 'name', 'status', 'latency', 'protocol'].includes(value as string),
     );
     const [nameWidth, setNameWidth] = useSavedTableValue(
         'multichrome.proxy.nameWidth',
@@ -142,7 +143,7 @@ export function useProxiesController({
                 : statusFilter === 'stopped'
                   ? proxies.filter((proxy) => proxy.status !== 'running')
                   : proxies;
-        const matched = !keyword
+        const found = !keyword
             ? byStatus
             : byStatus.filter((proxy) =>
                   [
@@ -162,10 +163,18 @@ export function useProxiesController({
                       .filter(Boolean)
                       .some((field) => field!.toLowerCase().includes(keyword)),
               );
+        const matched = source ? found.filter((p) => p.subscriptionId === source) : found;
         if (sortBy === 'original') return matched;
         return [...matched].sort((a, b) => {
             if (Boolean(a.isBuiltin) !== Boolean(b.isBuiltin)) {
                 return a.isBuiltin ? -1 : 1;
+            }
+            if (sortBy === 'protocol' && a.protocol !== b.protocol)
+                return a.protocol.localeCompare(b.protocol);
+            if (sortBy === 'latency') {
+                const ms = (p: ManagedProxy) =>
+                    p.exitInfo?.status === 'ready' ? (p.exitInfo.latencyMs ?? Infinity) : Infinity;
+                if (ms(a) !== ms(b)) return ms(a) - ms(b);
             }
             if (sortBy === 'status') {
                 const order = { running: 0, error: 1, stopped: 2 };
@@ -174,7 +183,7 @@ export function useProxiesController({
             }
             return a.name.localeCompare(b.name, 'zh-CN');
         });
-    }, [proxies, search, statusFilter, sortBy]);
+    }, [proxies, search, statusFilter, sortBy, source]);
 
     const {
         containerRef: tableWrapRef,
@@ -727,6 +736,8 @@ export function useProxiesController({
     };
 
     return {
+        source,
+        setSource,
         search,
         setSearch,
         statusFilter,

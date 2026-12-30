@@ -1,0 +1,23 @@
+{
+    "manifest_version": 3,
+    "name": "Cabin · Fill",
+    "version": "0.23.0",
+    "minimum_chrome_version": "109",
+    "description": "Choose a local identity or card suggestion, then confirm the site and fields in the Cabin desktop app.",
+    "background": {
+        "service_worker": "worker.js"
+    },
+    "content_scripts": [
+        {
+            "matches": [
+                "https://*/*",
+                "http://127.0.0.1/*"
+            ],
+            "all_frames": false,
+            "js": [
+                "content.js"
+            ],
+            "run_at": "document_idle"
+        }
+    ]
+}

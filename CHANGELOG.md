@@ -2,6 +2,29 @@
 
 This file records Cabin releases and earlier MultiChrome history.
 
+## [Unreleased]
+
+## [0.23.0] - 2026-12-12
+
+This local release candidate combines the v0.20 through v0.23 milestones. It has not been published.
+
+### Added
+
+- Store identities, logins and credit cards in the local vault. A passphrase and the system keychain protect the data. Individual fields hide on blur. Card security codes are opt-in and require a fresh password check to reveal. Portable backups omit grants and codes. Bitwarden and 1Password have reserved provider slots.
+- Request an identity or card fill with `manage_profile` and `request_fill`, or `cabin fill`. Review the site and fields in Cabin. Use saved or one-time codes only with explicit approval. Support combined, split and month-input expiration dates. Website submission stays separate.
+- Offer optional inline suggestions in standard Chrome. They reuse the same desktop confirmation. Ordinary identity grants remain available on participating sites.
+- Keep normal site checks in the existing agent session. Request a `blocked` handoff when stuck. Automatic checks no longer turn into a prompt after a timer.
+- Connect the Cabin CLI, Codex or Claude Code project skill, pin a project to a profile, and disconnect individual clients from AI Access without stopping the browser.
+- Manage encrypted proxy subscriptions, schedule refreshes, flag missing nodes, sort by protocol or latency, find profiles, launch groups and review local resource use.
+- Preview selected bookmarks and display preferences from Chrome before importing to a new profile. Create shortcuts for individual profiles.
+- Run an independent Node.js service on headless Linux for system Chrome profiles without a managed proxy. The [standalone package](docs/standalone.md) includes a local lab and both client skills.
+- Reproduce the [three-profile report](docs/quickstart.md) with a recoverable read error or run the multi-step lab with synthetic identity and payment data. See the [one-minute demo](site/cabin-lab.mp4).
+
+### Changed
+
+- Silent startup defers the main window. Closing to the tray releases its renderer and keeps the enabled local service running.
+- Ship renderer dependencies in Vite output with license notices. This removes duplicate UI libraries from the desktop application archive.
+
 ## [0.19.3] - 2026-12-11
 
 ### Changed

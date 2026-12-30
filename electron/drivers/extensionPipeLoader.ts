@@ -2,6 +2,7 @@ import fs from 'fs';
 import type { ChildProcess } from 'child_process';
 import type { Readable, Writable } from 'stream';
 import log from 'electron-log';
+import { connectSuggestionWorker } from './suggestionWorker.js';
 
 /**
  * Load unpacked extensions over Chromium's `--remote-debugging-pipe` (fd3/fd4).
@@ -13,6 +14,7 @@ export function loadExtensionsViaCdpPipe(
     extensionPaths: string[],
     envName: string,
     installedTrackerPath?: string,
+    inline?: { path: string; dispatch: (data: unknown) => unknown },
 ): void {
     const pipeWrite = chromeProcess.stdio[3] as Writable | undefined;
     const pipeRead = chromeProcess.stdio[4] as Readable | undefined;
@@ -25,6 +27,12 @@ export function loadExtensionsViaCdpPipe(
     let msgId = 0;
     let buffer = '';
     const pendingByMsgId = new Map<number, string>();
+    let receive: ((message: unknown) => void) | undefined;
+    const send = (method: string, params: object, sessionId?: string) => {
+        const id = ++msgId;
+        pipeWrite.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
+        return id;
+    };
 
     const recordInstalledExtension = (extPath: string) => {
         if (!installedTrackerPath) return;
@@ -67,11 +75,17 @@ export function loadExtensionsViaCdpPipe(
                 if (typeof msg.id === 'number') {
                     pendingByMsgId.delete(msg.id);
                 }
+                if (!targetExtPath) {
+                    receive?.(msg);
+                    continue;
+                }
                 if (msg.result?.id) {
                     log.info(
                         `[${envName}] 扩展已通过 CDP pipe 加载，ID: ${msg.result.id}`,
                     );
-                    if (targetExtPath) {
+                    if (inline && targetExtPath === inline.path) {
+                        receive = connectSuggestionWorker(msg.result.id, send, inline.dispatch);
+                    } else {
                         recordInstalledExtension(targetExtPath);
                     }
                 } else if (msg.error) {

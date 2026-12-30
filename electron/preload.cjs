@@ -1,16 +1,51 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const VALID_EVENT_CHANNELS = [
+    'workspace-launch',
     'chrome-status-changed',
     'kernel-download-progress',
     'proxy-state-changed',
     'automation-state-changed',
+    'cli-access-changed',
+    'cli-approval-changed',
+    'vault-locked',
+    'vault-changed',
+    'profile-assistance-changed',
 ];
 
 try {
     // 暴露给渲染进程的安全API
     contextBridge.exposeInMainWorld('electronAPI', {
+        workspace: (action, input) => ipcRenderer.invoke('workspace:command', action, input),
+        profileAssistance: {
+            pending: () => ipcRenderer.invoke('profile-assistance:pending'),
+            resolve: (profileId, requestId, decision) =>
+                ipcRenderer.invoke('profile-assistance:resolve', profileId, requestId, decision),
+        },
+        vault: {
+            cardMode: () => ipcRenderer.invoke('vault:command', 'cardMode'),
+            setCardMode: (mode) => ipcRenderer.invoke('vault:command', 'setCardMode', mode),
+            fillSites: (data) => ipcRenderer.invoke('vault:command', 'fillSites', data),
+            pickPosition: (data) => ipcRenderer.invoke('vault:command', 'pickPosition', data),
+            previewFill: (data) => ipcRenderer.invoke('vault:command', 'previewFill', data),
+            confirmFill: (data) => ipcRenderer.invoke('vault:command', 'confirmFill', data),
+            cancelFill: (ticket) => ipcRenderer.invoke('vault:command', 'cancelFill', ticket),
+            fillTestCard: (data) => ipcRenderer.invoke('vault:command', 'fillTestCard', data),
+            archive: (password) => ipcRenderer.invoke('vault:command', 'archive', password),
+            restore: (password) => ipcRenderer.invoke('vault:command', 'restore', password),
+            authorize: (data) => ipcRenderer.invoke('vault:command', 'authorize', data),
+            revoke: (id) => ipcRenderer.invoke('vault:command', 'revoke', id),
+            status: () => ipcRenderer.invoke('vault:command', 'status'),
+            create: (passphrase) => ipcRenderer.invoke('vault:command', 'create', passphrase),
+            unlock: (passphrase) => ipcRenderer.invoke('vault:command', 'unlock', passphrase),
+            lock: () => ipcRenderer.invoke('vault:command', 'lock'),
+            save: (item) => ipcRenderer.invoke('vault:command', 'save', item),
+            remove: (id) => ipcRenderer.invoke('vault:command', 'remove', id),
+            reveal: (id, field) => ipcRenderer.invoke('vault:command', 'reveal', { id, field }),
+        revealCode: (id, passphrase) => ipcRenderer.invoke('vault:command', 'revealCode', { id, passphrase }),
+        },
         proxies: {
+            subscription: (op, input) => ipcRenderer.invoke('proxies:subscription', op, input),
             list: () => ipcRenderer.invoke('proxies:list'),
             getCoreInfo: () => ipcRenderer.invoke('proxies:core-info'),
             listNetworkInterfaces: () =>
@@ -249,6 +284,15 @@ try {
 
         // 本地 CDP 透传守卫与 MCP 服务
         automation: {
+            cliApproval: () => ipcRenderer.invoke('automation:cli-approval'),
+            decideCli: (id, scope, remember) => ipcRenderer.invoke('automation:decide-cli', id, scope, remember),
+            cliAccess: () => ipcRenderer.invoke('automation:cli-access'),
+            revokeCli: id => ipcRenderer.invoke('automation:revoke-cli',id),
+            listSessions: () => ipcRenderer.invoke('automation:list-sessions'),
+            disconnectSession: (id, sessionId) =>
+                ipcRenderer.invoke('automation:disconnect-session', id, sessionId),
+            configureProject: (operation, value) =>
+                ipcRenderer.invoke('automation:configure-project', operation, value),
             testConnection: () => ipcRenderer.invoke('automation:test-connection'),
             getStatus: () => ipcRenderer.invoke('automation:get-status'),
             updateConfig: (patch) =>

@@ -50,6 +50,14 @@ test('unified migration copies config, SQLite, profiles, kernels, and logs while
         JSON.stringify({ testOnly: 'synthetic-encrypted-payload' }),
     );
     fs.writeFileSync(
+        path.join(source, 'fill-preferences.json'),
+        JSON.stringify({ agentCardMode: 'focused' }),
+    );
+    fs.writeFileSync(
+        path.join(source, 'identity-vault.json'),
+        JSON.stringify({ testOnly: 'synthetic-vault-ciphertext' }),
+    );
+    fs.writeFileSync(
         path.join(source, 'Local State'),
         'synthetic-encryption-context',
     );
@@ -116,6 +124,8 @@ test('unified migration copies config, SQLite, profiles, kernels, and logs while
     );
     for (const name of [
         'managed-proxies.json',
+        'fill-preferences.json',
+        'identity-vault.json',
         'Local State',
         'chrome-environments.db',
         'config.json',

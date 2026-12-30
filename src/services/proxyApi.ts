@@ -14,6 +14,8 @@ import type {
 import { getElectronApi, subscribeIpcEvent } from './ipcGateway';
 
 export const proxyApi = {
+    subscription: async (op: string, input?: Record<string, unknown>) =>
+        getElectronApi()?.proxies?.subscription?.(op, input),
     isAvailable: (): boolean => Boolean(getElectronApi()?.proxies),
 
     list: async (): Promise<ManagedProxy[]> => {
@@ -28,9 +30,7 @@ export const proxyApi = {
         return api.save(input);
     },
 
-    batchImport: async (
-        input: BatchImportProxiesInput,
-    ): Promise<BatchImportProxiesResult> => {
+    batchImport: async (input: BatchImportProxiesInput): Promise<BatchImportProxiesResult> => {
         const api = getElectronApi()?.proxies;
         if (!api) throw new Error('Proxy API unavailable');
         return api.batchImport(input);
@@ -110,7 +110,12 @@ export const proxyApi = {
 
     batchRemove: async (
         ids: string[],
-    ): Promise<{ removedCount: number; skippedInUseCount: number; failedCount?: number; remainingIds?: string[] }> => {
+    ): Promise<{
+        removedCount: number;
+        skippedInUseCount: number;
+        failedCount?: number;
+        remainingIds?: string[];
+    }> => {
         const fn = getElectronApi()?.proxies?.batchRemove;
         if (!fn) throw new Error('Proxy API unavailable');
         return fn(ids);

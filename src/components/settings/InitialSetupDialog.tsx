@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
     Badge,
     Button,
+    Checkbox,
     Dialog,
     DialogActions,
     DialogBody,
@@ -39,7 +40,8 @@ interface InitialSetupDialogProps {
     status: KernelStatus;
     singboxReady: boolean;
     onStatusChange: (status: KernelStatus) => void;
-    onComplete: () => Promise<void>;
+    onComplete: (createFirst: boolean) => Promise<void>;
+    empty?: boolean;
 }
 
 const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
@@ -48,10 +50,12 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
     singboxReady,
     onStatusChange,
     onComplete,
+    empty,
 }) => {
     const { isEn, locale, t } = useI18n();
     const styles = useSettingsStyles();
     const [busy, setBusy] = useState(false);
+    const [createFirst, setCreateFirst] = useState(true);
     const [dirBusy, setDirBusy] = useState(false);
     const [error, setError] = useState('');
     const [progress, setProgress] = useState<KernelDownloadProgress | null>(
@@ -138,11 +142,11 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
         }
     };
 
-    const finish = async () => {
+    const finish = async (skip = false) => {
         setBusy(true);
         setError('');
         try {
-            await onComplete();
+            await onComplete(Boolean(empty && createFirst && !skip));
         } catch (err) {
             setError(cleanIpcError(err, locale));
         } finally {
@@ -400,6 +404,16 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                                     />
                                 </>
                             )}
+                            {empty && (
+                                <Checkbox
+                                    checked={createFirst}
+                                    onChange={(_, data) => setCreateFirst(data.checked === true)}
+                                    label={t(
+                                        '组件就绪后，继续创建第一个环境',
+                                        'Continue to create my first profile when components are ready',
+                                    )}
+                                />
+                            )}
                             {error && (
                                 <MessageBar intent="error" layout="multiline">
                                     <MessageBarBody>{error}</MessageBarBody>
@@ -422,7 +436,7 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                             <Button
                                 disabled={actionsDisabled}
                                 data-testid="initial-setup-skip"
-                                onClick={() => void finish()}
+                                onClick={() => void finish(true)}
                             >
                                 {t('稍后安装', 'Install Later')}
                             </Button>

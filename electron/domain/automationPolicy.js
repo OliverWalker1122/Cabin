@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import { isIP } from 'node:net';
+import { normalizeOrigin } from './identityGrants.js';
+import { normalizeCardHints } from './cardHints.js';
+import { placeholderRole } from './cardPlaceholders.js';
 
 export const DEFAULT_AUTOMATION_PORT = 18922;
 export const MIN_AUTOMATION_PORT = 1024;
@@ -677,6 +680,25 @@ const VALID_MANAGE_PROFILE_ACTIONS = new Set([
     'clear_cache',
     'export_cookies',
     'import_cookies',
+    'request_assistance',
+    'card_mode',
+    'request_fill',
+    'fill_field',
+    'cancel_fill',
+    'fill_check',
+    'assistance_status',
+    'identity_catalog',
+    'use_identity',
+]);
+
+export const ASSISTANCE_REASONS = Object.freeze(['blocked', 'identity', 'login', 'card']);
+// Accept previously installed v0.23 skills without advertising verification as a workflow.
+const LEGACY_VERIFICATION_STATES = Object.freeze([
+    'checking',
+    'passed',
+    'challenge',
+    'rejected',
+    'unknown',
 ]);
 
 export function validateManageProfileArgs(raw = {}) {
@@ -686,6 +708,119 @@ export function validateManageProfileArgs(raw = {}) {
             'INVALID_INPUT',
             400,
         );
+    }
+    const action = typeof raw.action === 'string' ? raw.action.trim() : '';
+    if (action === 'card_mode') {
+        if (Object.keys(raw).some((key) => key !== 'action' && key !== 'profileId'))
+            throw createValidationError('Card mode is read-only. Pass just the profileId.', 'INVALID_INPUT');
+        return { action, profileId: validateUuid(raw.profileId, 'profileId') };
+    }
+    if (action === 'fill_field' || action === 'cancel_fill') {
+        const profileId = validateUuid(raw.profileId, 'profileId');
+        const requestId = validateUuid(raw.requestId, 'requestId');
+        const keys = ['action', 'profileId', 'requestId'];
+        if (action === 'fill_field') {
+            keys.push('placeholder');
+            const role = placeholderRole(raw.placeholder);
+            if (!role || role === 'cardNumber') {
+                throw createValidationError('Expected an approved follow-up placeholder', 'INVALID_INPUT');
+            }
+        }
+        if (Object.keys(raw).some((key) => !keys.includes(key)))
+            throw createValidationError('Unexpected field argument', 'INVALID_INPUT');
+        return { action, profileId, requestId, ...(action === 'fill_field' ? {placeholder:raw.placeholder} : {}) };
+    }
+    if (action === 'request_fill' || action === 'fill_check') {
+        const profileId = validateUuid(raw.profileId, 'profileId');
+        const { reason, clientId } = raw;
+        const keys = ['action', 'profileId', 'reason', 'origin'];
+        if (action === 'request_fill') keys.push('clientId');
+        const mode = raw.fillMode === undefined ? 'form' : raw.fillMode;
+        if (reason === 'card') {
+            keys.push('fillMode');
+            if (mode === 'form') keys.push('cardHints');
+            else if (mode === 'focused') keys.push('placeholder');
+        }
+        if (!['form','focused'].includes(mode) ||
+            (mode === 'focused' && (placeholderRole(raw.placeholder) !== 'cardNumber' ||
+                typeof raw.origin !== 'string' || !raw.origin.startsWith('https://'))))
+            throw createValidationError('Focused mode starts at the card number on an HTTPS merchant.', 'INVALID_INPUT');
+        if (
+            !['card', 'identity'].includes(reason) ||
+            (clientId !== undefined && !['pi', 'codex', 'claude', 'other'].includes(clientId)) ||
+            Object.keys(raw).some((key) => !keys.includes(key))
+        ) {
+            throw createValidationError('Expected profileId, reason and top-level origin. Only card requests accept positional cardHints. Only request_fill accepts a client label.', 'INVALID_INPUT');
+        }
+        let cardHints;
+        if (raw.cardHints !== undefined) {
+            try {
+                cardHints = normalizeCardHints(raw.cardHints);
+            } catch {
+                throw createValidationError('Expected unique card field positions with a number and complete expiry.', 'INVALID_INPUT');
+            }
+        }
+        try {
+            return { action, profileId, reason, origin: normalizeOrigin(raw.origin),
+                ...(mode === 'focused' ? {fillMode: mode, placeholder:raw.placeholder} : {}),
+                ...(clientId ? { clientId } : {}), ...(cardHints ? { cardHints } : {}) };
+        } catch {
+            throw createValidationError('An exact site origin is required', 'INVALID_INPUT');
+        }
+    }
+    if (action === 'identity_catalog' || action === 'use_identity') {
+        const profileId = validateUuid(raw.profileId, 'profileId');
+        const allowed = ['action', 'profileId', 'origin', 'clientId'];
+        if (action === 'use_identity') allowed.push('fields', 'grantId');
+        if (
+            !/^[a-zA-Z0-9_.-]{1,48}$/.test(raw.clientId || '') ||
+            typeof raw.clientId !== 'string' ||
+            typeof raw.origin !== 'string' ||
+            raw.origin.length > 512 ||
+            Object.keys(raw).some((key) => !allowed.includes(key))
+        ) {
+            throw createValidationError(
+                'Expected only a profile, site and client label',
+                'INVALID_INPUT',
+            );
+        }
+        const result = { action, profileId, clientId: raw.clientId, origin: raw.origin };
+        if (action === 'use_identity') {
+            if (
+                !Array.isArray(raw.fields) ||
+                !raw.fields.length ||
+                raw.fields.length > 24 ||
+                raw.fields.some((key) => typeof key !== 'string' || key.length > 64)
+            ) {
+                throw createValidationError(
+                    'Expected authorized field names only',
+                    'INVALID_INPUT',
+                );
+            }
+            return { ...result, grantId: validateUuid(raw.grantId, 'grantId'), fields: raw.fields };
+        }
+        return result;
+    }
+    if (action === 'request_assistance' || action === 'assistance_status') {
+        const profileId = validateUuid(raw.profileId, 'profileId');
+        const allowed =
+            action === 'assistance_status'
+                ? ['action', 'profileId', 'requestId']
+                : ['action', 'profileId', 'reason', 'verificationState'];
+        if (Object.keys(raw).some((key) => !allowed.includes(key))) {
+            throw createValidationError('Unexpected assistance argument', 'INVALID_INPUT');
+        }
+        if (action === 'assistance_status') {
+            return { action, profileId, requestId: validateUuid(raw.requestId, 'requestId') };
+        }
+        const { reason, verificationState } = raw;
+        if (reason === 'verification' && LEGACY_VERIFICATION_STATES.includes(verificationState)) {
+            return { action, profileId, reason, verificationState };
+        }
+        if (!ASSISTANCE_REASONS.includes(reason) || verificationState !== undefined) {
+            throw createValidationError('Invalid assistance reason', 'INVALID_INPUT');
+        }
+        return { action, profileId, reason };
     }
     checkKeys(raw, [
         'action',
@@ -703,10 +838,9 @@ export function validateManageProfileArgs(raw = {}) {
         'cookies',
     ]);
 
-    const action = typeof raw.action === 'string' ? raw.action.trim() : '';
     if (!VALID_MANAGE_PROFILE_ACTIONS.has(action)) {
         throw createValidationError(
-            'action must be one of: create, clone, rotate_ip, clear_cache, export_cookies, import_cookies',
+            'action must be one of: ' + [...VALID_MANAGE_PROFILE_ACTIONS].join(', '),
             'INVALID_INPUT',
             400,
         );

@@ -176,6 +176,8 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
                         }
                     >
                         <span>{displayName}</span>
+                        {proxy.subscriptionState==='missing'&&<Badge color="warning" size="small">{t('订阅已移除','Missing')}</Badge>}
+                        {proxy.subscriptionState==='pending'&&<Badge color="informative" size="small">{t('待更新','Pending')}</Badge>}
                         {isBuiltin && (
                             <Badge
                                 size="small"

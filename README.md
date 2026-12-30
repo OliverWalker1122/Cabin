@@ -4,7 +4,7 @@
 
 # Cabin
 
-**Open-Source, Local-First Fingerprint Browser for AI Agents**
+**Local browser profiles for you and your AI agents**
 
 [![CI](https://github.com/OliverWalker1122/Cabin/actions/workflows/ci.yml/badge.svg)](https://github.com/OliverWalker1122/Cabin/actions/workflows/ci.yml)
 [![Release](https://github.com/OliverWalker1122/Cabin/actions/workflows/release.yml/badge.svg)](https://github.com/OliverWalker1122/Cabin/actions/workflows/release.yml)
@@ -22,7 +22,11 @@ English · [简体中文](README_ZH.md)
 
 ---
 
-**Cabin** is an open-source, local-first **fingerprint (anti-detect) browser** built for multi-account isolation and **AI Agent** automation. Each account gets an isolated profile, persistent C++ hardware fingerprint (or official Google Chrome), and fail-closed proxy tunnel on your machine — use it manually or connect your AI Agent over **MCP + Guarded CDP** to share the exact same logged-in session.
+**Cabin** is an open-source, local-first browser profile manager. Give each account a separate, persistent Chrome profile. Work in it yourself or connect Pi, Codex, Claude Code or another trusted local client. Switch agents while keeping your profiles and approvals on your machine.
+
+**v0.23 candidate** · [Quickstart](docs/quickstart.md) · [Local vault](docs/vault.md) · [Headless Linux](docs/headless.md) · [Verification](docs/verification.md)
+
+[Watch the 60-second demo](site/cabin-lab.mp4). Three synthetic accounts open the same report URL. One fails temporarily. Keep the other results, retry the read-only report once and total 24 items for review. Run `npm run demo:lab` in the checkout to try it locally.
 
 <p align="center">
   <picture>
@@ -33,21 +37,23 @@ English · [简体中文](README_ZH.md)
 
 ## Features
 
-- **Dual-Engine Native Stealth**: Per-profile **`fingerprint-chromium` (Privacy Browser)** with deterministic 32-bit C++ fingerprint isolation (**zero JS hooks, zero extensions**) or **Official Google Chrome (Standard Chrome)**.
-- **Fail-Closed Zero-Leak Proxies**: Built-in `sing-box` supporting HTTP/HTTPS/SOCKS5/VLESS/VMess/Trojan/SS/Hysteria2/TUIC and Clash YAML/JSON import. Blocks QUIC/UDP, WebRTC, and local DNS leaks; never falls back to direct and cuts CDP if the proxy drops.
-- **Open Control Plane + Guarded CDP**: Built-in **MCP** (HTTP/stdio) and **REST** manage profiles, IP rotation, and cookies; standard **Guarded CDP** lets `@playwright/mcp`, `chrome-devtools-mcp`, Playwright, and Puppeteer drive pages safely.
-- **Anti-Detection & Multi-Agent Isolation**: Blocks external fingerprint/locale overrides and incognito contexts, shapes clicks/scrolls/typing into humanized Bezier curves and keystrokes, and enforces atomic single-owner CDP isolation (`409 PROFILE_BUSY` in both API/CDP responses and App Logs).
-- **100% Local-First**: Zero cloud sync or Cabin telemetry. OS-keychain (`safeStorage`) credential encryption, `.mcbackup` (`scrypt + AES-256-GCM`) offline backups, loopback-only opt-in automation (`127.0.0.1`), and SHA-256 verified components.
+- **Everyday controls.** Press Ctrl+K or ⌘K to search profiles, tags and commands. Launch groups, check profile health, create shortcuts, preview eligible Chrome bookmarks and display preferences, and inspect memory and disk usage.
+- **Local identities.** An OS keychain and passphrase protect contacts, logins and cards. Review fills on standard web forms. Device-only card code storage is opt-in. Portable backups omit codes and grants.
+- **Agent access.** Start with the desktop Skill and local approval. Existing clients can keep using MCP, REST and Guarded CDP. Pin a specific profile or choose an idle pool for interchangeable work. Keep the requested profile on `409 PROFILE_BUSY`.
+- **Networking and browsers.** Choose system Chrome or `fingerprint-chromium` per profile. The desktop supports managed sing-box proxies, encrypted HTTPS subscriptions, batch checks and stale-node warnings. Bound profiles block direct fallback on proxy failure.
+- **Run locally.** Automation is off by default and listens on loopback only. Silent startup defers window creation. A separate Node.js service manages dedicated direct profiles on headless Linux.
+
+**The agent uses the task context and authorized tools first.** For example, it can use the project address and an existing verification tool without prompting. If required contact or card details have no known source, it can try Cabin. The owner steps in for approvals, personal action or a genuine blocker.
 
 ```text
-AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
-  ├── Control Plane ──► Cabin MCP (/mcp, stdio) · REST (/api/v1/*)
-  └── Data Plane    ──► @playwright/mcp · chrome-devtools-mcp · connectOverCDP
-                             ▼
-             Cabin Guarded CDP (127.0.0.1:18922 · Token Auth · Humanized Input)
-                             ▼
-      Isolated Profiles (fingerprint-chromium / Chrome) ──► Fail-Closed sing-box Tunnel
+Pi / Codex / Claude Code
+  └─ Cabin Skill → local CLI → Cabin desktop authorization
+      ├─ Profiles and assistance → local REST → profile services
+      ├─ Page actions → built-in Playwright → Guarded CDP → original profile
+      └─ Optional Vault fill → permission and origin checks → local write
 ```
+
+[AI-first product principles](docs/product.md#ai-first-product-principles) · [Architecture and protocol roles](docs/architecture.md#5-local-automation-and-guarded-cdp)
 
 ## Install
 
@@ -68,7 +74,16 @@ AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
 
 ## AI Agent Setup
 
-1. **Enable Local Service**: Go to **Settings → Automation & MCP**, turn on **Enable Local CDP & MCP** (`127.0.0.1:18922`, token-authenticated; keep **Humanize CDP Input** on), and click **Test connection**.
+Enable **AI access → Get started**. Copy the local `npx skills add` command into your terminal (PowerShell on Windows) and select Pi, Codex or Claude Code. Reload skills, then ask “Use Cabin to open my Work profile.” Review the project and access scope on the desktop. No key copying is needed. Revoke access at any time. See the [quickstart](docs/quickstart.md).
+
+**Use the [Vault](docs/vault.md) when needed.** To request it explicitly, try “Use the Cabin Vault to fill this checkout and wait for me to review it.” Choose whole-form or focused filling. Each real card fill needs desktop review of the merchant, recipient and fields. By default, leave the card page before resuming. You can also allow automatic handback for this verified fill. Clients regaining access may see card details on the page. A fill does not authorize submission or payment.
+
+### Advanced setup and existing clients
+
+<details>
+<summary>Expand for existing MCP clients or custom scripts. Desktop Skill users can skip this section.</summary>
+
+1. **Enable Local Service**: Go to **AI access → Advanced**, turn on **Enable Local CDP & MCP** (default address `127.0.0.1:18922`, token authentication enabled, **Humanize CDP Input** recommended), and click **Test connection**.
 2. **Copy Config (1 Click)**: Open **Quick Connect → Expand**, pick **Playwright MCP**, **DevTools MCP**, or **CDP Script**, and click **Copy Complete Setup** (copies Markdown with the config block + AI playbook and your live token; paste only the config block into your client's local config — JSON for Claude Code/Cursor/Windsurf/Cline, or TOML equivalents for Codex — keep private and rotate via **Reset token** anytime).
 3. **Paste Into Your AI Agent or Script**:
 
@@ -102,7 +117,9 @@ AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
    ```
    *(For parallel agents, always connect to each profile's returned `wsEndpoint` and reuse `browser.contexts()[0]` instead of `newContext()`. Disconnect CDP when done to return the profile to `idle`.)*
 
-4. **Built-in MCP Tools**: Use `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile`, and `manage_profile` (`create`, `clone`, `rotate_ip`, `clear_cache`, `import_cookies`, `export_cookies`), plus `multichrome://playbook` and `multichrome://diagnostics` for autonomous inspection and recovery.
+4. **Built-in MCP tools.** Use `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile` and `manage_profile`. The last tool also handles identity grants, fill requests and handoff status. External browser clients operate the page. See `multichrome://playbook` and `multichrome://diagnostics` for orchestration and diagnostics.
+
+</details>
 
 ## Verification
 
@@ -112,8 +129,9 @@ AI Agent (Claude Code / Cursor / Codex / Windsurf / Cline / Playwright)
 | **L2 Security E2E** | `npm run test:e2e` | Offline dual-engine proxy isolation, fail-closed zero leak, WebRTC lock, `lies=0` anti-hook |
 | **L3 Desktop & MCP** | `npm run test:ui` · `npm run test:ui -- --desktop-only` | Full desktop GUI + live Playwright/DevTools MCP & CDP clients (`--desktop-only` runs the desktop GUI subset) |
 | **L4 Live Audit** | `npm run audit:live -- --proxy="<Name>"` | Optional on-demand dual-engine audit on CreepJS, BrowserScan, BrowserLeaks & PixelScan |
+| **L5 Local workflows** | `npm run test:lab` · `npm run test:service` | Desktop grants, handoff, sandbox card and lost receipt recovery. Linux service reports across three profiles and restart persistence. |
 
-Run `npm run ci` locally for lint, type checks, tests, and build. Recorded desktop verification (`0.18.2`): Windows x64 (`39/39`), Linux x64 WSL2 (`26/26`), macOS Apple Silicon (build/ARM64/signature check only); latest `main` checks run in GitHub Actions. See [Verification](docs/verification.md).
+Use `npm run ci` for lint, type checks, tests and builds. Run desktop and headless checks separately. See [Verification](docs/verification.md) for platform results and limitations.
 
 ## Docs, Community & License
 

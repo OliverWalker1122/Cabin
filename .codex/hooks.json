@@ -1,0 +1,17 @@
+{
+    "hooks": {
+        "PreToolUse": [
+            {
+                "matcher": "^(Bash|mcp__node_repl__js)$",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "node \"$(git rev-parse --show-toplevel)/scripts/guard-browser-command.mjs\"",
+                        "timeout": 5,
+                        "statusMessage": "检查 Windows 浏览器测试启动方式"
+                    }
+                ]
+            }
+        ]
+    }
+}

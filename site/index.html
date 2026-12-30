@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Cabin — AI-First, Local-First Browser</title>
+    <title>Cabin — Local browser profiles for you and your AI agents</title>
     <meta
       name="description"
-      content="Open-source, AI-first, local-first desktop browser for isolated Chrome & C++ privacy profiles, fail-closed sing-box proxy routing, E2EE offline backups, and guarded CDP automation."
+      content="Keep separate Chrome profiles, connect your preferred AI client and run repeatable browser tasks. Try a local three-account demo with synthetic data."
     />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <style>
@@ -17,11 +17,11 @@
         --border: #dde3ee;
         --text: #0f172a;
         --text-muted: #475569;
-        --brand: #1877f2;
-        --brand-hover: #1464cc;
+        --brand: #155961;
+        --brand-hover: #083d43;
         --brand-ink: #ffffff;
-        --pill-bg: #e7f0fd;
-        --pill-text: #1256b5;
+        --pill-bg: #d9f2e6;
+        --pill-text: #175646;
       }
 
       @media (prefers-color-scheme: dark) {
@@ -32,8 +32,8 @@
           --border: #283246;
           --text: #f1f5f9;
           --text-muted: #94a3b8;
-          --brand: #3b8ef5;
-          --brand-hover: #2579e8;
+          --brand: #177069;
+          --brand-hover: #1c756a;
           --brand-ink: #ffffff;
           --pill-bg: #1a2c48;
           --pill-text: #8ec0ff;
@@ -172,6 +172,7 @@
         margin: 0 auto 56px;
       }
 
+      .shot-frame video,
       .shot-frame img {
         width: 100%;
         height: auto;
@@ -179,9 +180,38 @@
         border-radius: 10px;
       }
 
+      .demo {
+        display: grid;
+        gap: 30px;
+        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+        align-items: center;
+        margin: 0 0 52px;
+      }
+
+      .demo video {
+        width: 100%;
+        aspect-ratio: 16/9;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--surface-muted);
+      }
+
+      .demo h2 { margin: 0; font-size: 27px; line-height: 1.2; letter-spacing: -.02em; }
+      .demo p { font-size: 16px; color: var(--text-muted); }
+      .demo a { color: var(--text); font-size: 15px; font-weight: 600; }
+      .demo .links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+      .demo a:hover { color: var(--pill-text); }
+      .demo code { font-family: ui-monospace, monospace; }
+      @media (max-width: 760px) {
+        .demo { grid-template-columns: 1fr; gap: 18px; }
+        .nav { flex-wrap: wrap; margin-bottom: 36px; }
+        .nav-links { gap: 7px 14px; }
+        .wrap { padding: 24px 16px 48px; }
+      }
+
       .grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
         gap: 16px;
         margin-bottom: 56px;
       }
@@ -266,24 +296,41 @@
       </header>
 
       <section class="hero">
-        <span class="pill">Open Source · AI-First · Local-First · AGPL-3.0</span>
-        <h1>Separate browser profiles for each account</h1>
+        <span class="pill">Open source · Local first · AGPL-3.0</span>
+        <h1>Keep your browser profiles when you switch AI agents</h1>
         <p class="subtitle">
-          Keep AI accounts, social accounts and shops in separate profiles. Open a profile yourself or connect your AI client to the same session.
+          Give each account its own browser history, sign-in and network settings. Open it yourself or let a trusted local client reuse the session through MCP and CDP.
         </p>
         <div class="actions">
           <a
             class="btn btn-primary"
             href="https://github.com/OliverWalker1122/Cabin/blob/main/docs/development.md"
           >
-            Build from Source
+            Build from source
           </a>
           <a
             class="btn btn-secondary"
             href="https://github.com/OliverWalker1122/Cabin"
           >
-            View Source on GitHub
+            View on GitHub
           </a>
+        </div>
+      </section>
+
+      <section class="demo" aria-labelledby="demo-title">
+        <video controls playsinline preload="none" poster="./cabin-lab.png" aria-label="Three synthetic workspaces in Cabin Lab">
+          <source src="./cabin-lab.mp4" type="video/mp4" />
+          <track kind="captions" src="./cabin-lab.en.vtt" srclang="en" label="English" />
+          <a href="./cabin-lab.mp4">Watch the 60-second demo</a>
+        </video>
+        <div>
+          <h2 id="demo-title">Three accounts, one report</h2>
+          <p>Watch a 60-second CLI and MCP replay. Three synthetic accounts open the same URL. One returns a temporary error. Keep the other results and reload only that report.</p>
+          <pre><code>npm run demo:lab</code></pre>
+          <p class="links">
+            <a href="https://github.com/OliverWalker1122/Cabin/blob/main/docs/quickstart.md">Try the demo</a>
+            <a href="https://github.com/OliverWalker1122/Cabin/blob/main/docs/headless.md">Run on Linux</a>
+          </p>
         </div>
       </section>
 
@@ -297,48 +344,30 @@
         </picture>
       </div>
 
-      <section class="grid">
+      <section class="grid" aria-label="Cabin features">
         <article class="card">
-          <h3>System Chrome or Fingerprint Chromium</h3>
-          <p>
-            Choose official Google Chrome or the on-demand C++ <code>fingerprint-chromium</code>
-            privacy kernel per profile — zero JS prototype hooks or forced extensions.
-          </p>
+          <h3>One profile per account</h3>
+          <p>Choose system Chrome or an optional Chromium build. Keep each profile’s data in a separate local directory and reopen it tomorrow.</p>
         </article>
         <article class="card">
-          <h3>Fail-Closed Proxy Isolation</h3>
-          <p>
-            Managed <code>sing-box</code> routing blocks direct fallback, QUIC bypass, and DNS or
-            WebRTC leaks across HTTP, SOCKS5, VLESS, VMess, Trojan, SS, Hysteria2, and TUIC.
-          </p>
+          <h3>Bring your own agent</h3>
+          <p>Install a project skill for Codex or Claude Code. Pin one profile to a project, inspect active CDP connections and disconnect a client without closing the browser.</p>
         </article>
         <article class="card">
-          <h3>Encrypted Settings &amp; Profile Metadata</h3>
-          <p>
-            Export and restore portable settings, re-encrypted proxy configs, and profile
-            fingerprint seeds locally via <code>scrypt + AES-256-GCM</code> (<code>.mcbackup</code>).
-          </p>
+          <h3>Approve specific fields</h3>
+          <p>Save identities, logins and cards in the desktop vault. Let a participating site receive selected contact fields. Handle passwords and live payments yourself.</p>
         </article>
         <article class="card">
-          <h3>Batch &amp; Window Tiling</h3>
-          <p>
-            Bulk-create numbered profiles with sequential proxy assignment, act on multi-selected
-            profiles, and tile running windows cleanly across the display.
-          </p>
+          <h3>Manage proxy changes</h3>
+          <p>Refresh encrypted subscriptions, test node latency and review missing endpoints. A bound profile stops using the network if the managed proxy fails.</p>
         </article>
         <article class="card">
-          <h3>Native CDP Cookie Transfer</h3>
-          <p>
-            Import and export standard JSON or Netscape HTTP cookies directly over private CDP
-            without installing extra extensions.
-          </p>
+          <h3>Daily browser controls</h3>
+          <p>Search profiles with Ctrl K or ⌘ K. Import eligible Chrome bookmarks, launch a group, check health and see which profiles use the most disk space.</p>
         </article>
         <article class="card">
-          <h3>Guarded CDP &amp; Local MCP</h3>
-          <p>
-            Opt-in loopback <code>127.0.0.1</code> CDP guard (default port <code>18922</code>)
-            with DNS-rebinding defense and Streamable HTTP / stdio MCP for external agents.
-          </p>
+          <h3>Run without a desktop</h3>
+          <p>Use a dedicated Linux service with Node.js and headless Chrome. This mode supports independent direct profiles. Managed proxies and the vault remain desktop features.</p>
         </article>
       </section>
 

@@ -2,19 +2,20 @@
 
 English · [简体中文](ROADMAP_ZH.md)
 
-Cabin serves people who keep several AI service accounts separate and operators who manage TikTok accounts or online stores. Each account gets a persistent browser profile. Users can work in it manually or choose which profile an AI uses for a task.
+Cabin keeps persistent browser profiles available to their owner and trusted local AI clients. Each identity has a separate session, network selection and approvals. Users can take over at any point.
 
-## Where the three user journeys stand
+## v0.20 through v0.23 candidate
 
-| User journey | Available today | Work ahead |
+[Quickstart](docs/quickstart.md) · [Demo](site/cabin-lab.mp4) · [Verification](docs/verification.md)
+
+| Milestone | Available in this checkout | Limits and next evidence |
 | --- | --- | --- |
-| Start using a profile manually | The desktop app offers first-profile onboarding, proxy import and exit checks, profile creation, regional settings and pre-launch checks. Each profile can use system Chrome or the customized fingerprint-chromium build. Both are based on Chromium. | Connect proxy setup to the first browser launch in one flow. Show page-observed values, conflicts and how to fix them together. |
-| Bring an existing profile and script | Running profiles accept JSON or Netscape cookies. Encrypted backups cover settings, proxies, profile metadata and seeds. Existing CDP clients can attach to a profile-specific endpoint. Playwright can reuse the existing browser context. | Add an import path for browser data from external Chromium profiles. Publish compatibility by data type, browser version and how the script starts its browser. |
-| Run on a server | Linux desktop packages, local REST/MCP, Guarded CDP and desktop tray mode are available. | Demonstrate installation, initial configuration, task execution, restart recovery and uninstall on a Linux host without a desktop. Publish reproducible results. |
+| v0.20 Vault | [Local vault](docs/vault.md), optional security code storage, scoped contact grants, whole-form and focused fills | Eligible nested payment frames and split fields are supported. Tests use synthetic cards. Live-site compatibility needs separate evidence. Bitwarden and 1Password have reserved interfaces. |
+| v0.21 Agent access | [Skill](skills/cabin/SKILL.md), desktop pairing, local CLI, page actions, project binding, idle pools and session controls with [context-first assistance](docs/product.md#ai-first-product-principles) | Measure the three-minute onboarding goal with new users. The OS account is the trust boundary. Clients declare their own labels. |
+| v0.22 Everyday profiles | First profile setup, command search, health, shortcuts, group launch, disk summary, proxy subscriptions and batch checks | Chrome import copies eligible bookmarks and selected display preferences. Sign in again. More browser builds need testing. |
+| v0.23 Background service | Silent startup, renderer disposal, a [standalone Linux service](docs/headless.md) and a three-profile benchmark | The service has a dedicated registry with direct system Chrome profiles. Clean servers, managed routing and release artifacts need independent verification. |
 
-See the [changelog](CHANGELOG.md) for shipped features and the [verification records](docs/verification.md) for existing scenarios, versions and external observations.
-
-## Delivery order and acceptance criteria
+## Next acceptance goals
 
 ### 1. Help a first-time user open a profile manually with their own proxy
 
@@ -31,9 +32,10 @@ See the [changelog](CHANGELOG.md) for shipped features and the [verification rec
 
 ### 3. Run the same task on Linux without a desktop
 
-- [ ] Provide noninteractive installation, initialization and service management. Support profile setup, service start, status and shutdown from a terminal. Keep automation opt-in and bound to loopback when enabled.
+- [x] Start an authenticated loopback service, create standalone profiles and check status and shutdown from the terminal.
 - [ ] Install from scratch on a clean Linux host without a desktop. Record the browser build, architecture, system dependencies and display backend. Identify native headless runs and runs that require a virtual display separately.
-- [ ] Start a chosen profile locally over REST or MCP and complete the test-site task over CDP. Verify profile reuse after restarting, automatic idle-pool separation under concurrent access, and session termination without a direct connection when the bound proxy fails. Record process cleanup after shutdown.
+- [x] Use CLI, MCP and CDP with three distinct synthetic sessions at one report URL. Verify restart persistence and one read-only recovery.
+- [ ] Exercise concurrent client contention, unexpected host shutdown and loss of a managed route on a dedicated Linux host.
 
 ## Evidence for each platform
 

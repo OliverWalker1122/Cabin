@@ -40,3 +40,38 @@ export function reserveProfileDirectory(root, isOwned, importedId, generate = ra
     }
     throw new Error('Unable to reserve a unique profile directory');
 }
+
+/** Publish a newly initialized directory only after its contents are ready. */
+export async function initializeReservedProfile(root, profile, initialize, repository) {
+    const { id, dataDir } = profile;
+    const target = path.resolve(dataDir);
+    if (
+        !isProfileId(id) ||
+        target !== path.resolve(root, id.slice(0, 8).toLowerCase()) ||
+        repository.hasDataDir(target)
+    )
+        throw new Error('Invalid profile reservation');
+    const before = fs.lstatSync(target);
+    if (!before.isDirectory() || fs.readdirSync(target).length)
+        throw new Error('Expected an empty profile reservation');
+    try {
+        await initialize(target);
+        repository.insert(profile);
+    } catch (error) {
+        try {
+            // Do not remove an existing, replaced, or already committed profile.
+            const current = fs.lstatSync(target);
+            if (
+                current.isDirectory() &&
+                current.dev === before.dev &&
+                current.ino === before.ino &&
+                !repository.hasDataDir(target)
+            ) {
+                fs.rmSync(target, { recursive: true, force: true });
+            }
+        } catch {
+            // Preserve the original failure if ownership cannot be confirmed.
+        }
+        throw error;
+    }
+}

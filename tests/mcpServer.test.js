@@ -263,6 +263,12 @@ test('MCP handler exposes strictly the 5 profile infrastructure tools and suppor
         method: 'tools/list',
     });
     assert.equal(toolsRes.result.tools.length, 5);
+    const manage = toolsRes.result.tools.find((tool) => tool.name === 'manage_profile');
+    for (const guidance of [initRes.result.instructions, manage.description]) {
+        assert.match(guidance, /task context and authorized tools first/);
+        assert.match(guidance, /Cabin fills are optional/);
+        assert.match(guidance, /card_mode/);
+    }
 
     // Start profile by name ("work-us") without needing UUID lookup first; defaults background=true
     const startPrimary = await handler.handlePayload({
@@ -562,6 +568,7 @@ test('mcpStdioBridge handles URL validation, malformed JSON, 202 accepted, SSE p
     assert.throws(() => resolveMcpEndpointUrl('not-a-url'), /Invalid MULTICHROME_API_URL/);
     assert.throws(() => resolveMcpEndpointUrl('ftp://127.0.0.1:18922'), /http or https/);
     assert.throws(() => resolveMcpEndpointUrl('http://example.com:18922'), /loopback/);
+    assert.throws(() => resolveMcpEndpointUrl('http://client@127.0.0.1/'), /credentials/);
     assert.equal(
         resolveMcpEndpointUrl('http://127.0.0.1:18922/t/mc_live_abc123/'),
         'http://127.0.0.1:18922/t/mc_live_abc123/mcp',
@@ -602,6 +609,7 @@ test('mcpStdioBridge handles URL validation, malformed JSON, 202 accepted, SSE p
             apiUrl: 'http://127.0.0.1:18922',
             token: 'mc_live_test_token_12345678901234567890',
             fetchImpl: async (_url, init) => {
+                assert.equal(init.redirect, 'error');
                 assert.equal(
                     init.headers.Authorization,
                     'Bearer mc_live_test_token_12345678901234567890',
@@ -782,5 +790,7 @@ test('list_profiles supports exact name filter, unknown args return actionable d
     });
     const playbookText = playbookRes.result.contents[0].text;
     assert.match(playbookText, /multichrome:\/\/diagnostics/);
-    assert.equal(/captcha/i.test(playbookText), false);
+    assert.match(playbookText, /Cabin fills are optional/);
+    assert.match(playbookText, /reason: "blocked"/);
+    assert.doesNotMatch(playbookText, /captcha|verificationState|retryAfterMs/i);
 });

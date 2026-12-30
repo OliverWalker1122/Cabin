@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Cabin Lab</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#0f3034;--green:#006957;--mint:#b7eed0;--line:#c9d5cc;--paper:#fafaf4;--amber:#934912}
+body{margin:0;background:var(--paper);color:var(--ink);font:26px/1.32 "Liberation Sans",sans-serif;width:1440px;height:810px}
+main{position:relative;width:1440px;height:810px;padding:38px 76px 0}
+header,footer,.h,.identity,.window,.track,.metric,.line{display:flex;align-items:center}
+header,footer,.line,.window,.h{justify-content:space-between}
+header{height:56px}
+.logo{font-weight:700;letter-spacing:-2px;font-size:39px;margin-right:20px}
+.logo svg{vertical-align:middle;margin-right:13px}
+.mono,code,.badge,.status,footer{font:21px/1.35 'Liberation Mono',monospace;letter-spacing:-.35px}
+.badge{font-size:18px;padding:7px 13px;border-radius:5px;letter-spacing:1px;border:1px solid var(--line)}
+.stage{position:absolute;left:76px;right:76px;top:143px;height:565px}
+footer{position:absolute;left:76px;right:76px;bottom:30px;padding-top:18px;border-top:1px solid var(--line);color:#466363;font-size:18px}
+.track{gap:7px}
+.track i{display:block;height:5px;background:var(--line);width:57px}
+.track .active{background:var(--green)}
+h1,h2,h3,p{margin:0}
+h1,h2{font-weight:600;letter-spacing:-3.6px;font-size:65px;line-height:1.04}
+h1{font-size:85px;letter-spacing:-4.9px;max-width:1240px}
+.sub{font-size:30px;margin-top:20px;letter-spacing:-.5px;color:#466363}
+b{color:var(--green)}
+.dark{padding:31px 40px;background:var(--ink);color:#fbfaf4;border-radius:19px}
+.prompt{margin-top:47px;height:254px}
+.label{font:21px 'Liberation Mono',monospace;color:var(--mint);text-transform:uppercase;letter-spacing:1px}
+.prompt p{font-size:39px;letter-spacing:-.9px;line-height:1.32;margin-top:17px}
+.cursor{color:var(--mint)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:21px}
+.shell{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:white;position:relative}
+.window{padding:18px 20px;font-size:22px;font-weight:600;letter-spacing:-.45px;border-bottom:1px solid var(--line)}
+.window span:last-child{font:18px 'Liberation Mono',monospace;color:#526c69}
+.window b{display:inline-block;width:13px;height:13px;margin-right:10px;border-radius:50%}
+.frame{height:254px;overflow:hidden;background:#edf3f2}
+.frame img{width:100%;display:block}
+.status{border-top:1px solid var(--line);padding:16px 19px;color:var(--green);font-size:20px}
+.warn {color:var(--amber);background:#fff2dc}
+.grid{margin-top:35px}
+.pair{display:grid;grid-template-columns:1fr 1.07fr;gap:66px;align-items:center;height:530px}
+.pair h2{font-size:75px;letter-spacing:-4px}
+.pair .sub{line-height:1.36}
+.pair .frame{height:330px}
+code{display:block;padding:16px 0 0;font-size:24px;color:var(--green)}
+.terminal{background:var(--ink);padding:32px 32px 20px;border-radius:17px;color:white;font:24px 'Liberation Mono',monospace}
+.terminal .label{padding:7px 0 21px;border-bottom:1px solid #50706f;margin-bottom:21px}
+.terminal p{font:23px/1.6 'Liberation Mono',monospace;color:white}
+.terminal .live{color:var(--mint)}
+.terminal .space{margin-top:22px}
+.lines{margin-top:41px}
+.line{border-top:1px solid var(--line);font-size:27px;height:77px}
+.line strong{width:280px}
+.line .units{width:73px;text-align:right;font-size:34px;font-weight:700}
+.line .outcome{width:214px;font-size:21px;letter-spacing:0}
+.meter{width:650px;height:21px;background:#e5ebe5;overflow:hidden;border-radius:4px}
+.meter div{height:100%;background:var(--green)}
+.metric{display:flex;justify-content:space-between;margin-top:16px;border-radius:12px;background:var(--mint);color:var(--ink);padding:8px 32px;height:94px;font-weight:600;font-size:31px}
+.metric .total{font:700 55px 'Liberation Sans',sans-serif}
+#chapter{font:22px 'Liberation Mono',monospace;letter-spacing:0}
+.end{padding-top:27px}
+.end .dark{margin-top:52px}
+.end code{padding:0;color:var(--mint);font-size:35px;letter-spacing:-1px}
+.end .mono{font-size:23px;margin-top:20px}
+</style>
+<main>
+    <header>
+        <div class="identity">
+            <div class="logo"><svg viewBox="0 0 44 44" width="47" height="47"><rect width="44" height="44" rx="12" fill="#0f3034"/><path d="M9 20 22 10 35 20M12 20v12h20V20" fill="none" stroke="#b7eed0" stroke-linejoin="round" stroke-width="3.3"/><path d="M18 32V21h8v11" stroke="white" stroke-width="3.3" fill="none"/></svg>Cabin</div>
+            <div class="badge">LOCAL LAB</div>
+        </div>
+        <div id="chapter"></div>
+    </header>
+    <div class="stage"></div>
+    <footer><span>CLI + MCP replay &nbsp; / &nbsp; Synthetic accounts &nbsp; / &nbsp; Linux + Chrome</span><div class="track"></div></footer>
+</main>
+</html>

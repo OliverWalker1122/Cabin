@@ -7,6 +7,7 @@ import {
     DeleteGroupOptions,
 } from './types';
 import { getWindowTheme } from './theme/win11Theme';
+import type { VaultKind } from './types/vault';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import {
     EnvironmentProvider,
@@ -21,6 +22,7 @@ import { environmentApi } from './services';
 import { useSavedTableValue } from './hooks/useTableWorkspace';
 import { useAppShellLifecycle } from './hooks/useAppShellLifecycle';
 import TitleBar from './components/layout/TitleBar';
+import WorkspaceCommands from './components/layout/WorkspaceCommands';
 import NavigationSidebar, {
     NavSection,
 } from './components/layout/NavigationSidebar';
@@ -29,6 +31,10 @@ import EnvironmentsPage from './components/environments/EnvironmentsPage';
 import CreateEnvironmentModal from './components/environments/CreateEnvironmentModal';
 import ApplicationLogsPanel from './components/layout/ApplicationLogsPanel';
 import ProxiesPage from './components/proxies/ProxiesPage';
+import VaultPage from './components/vault/VaultPage';
+import AccessPage from './components/settings/AccessPage';
+import CliApprovalHost from './components/settings/CliApprovalHost';
+import ProfileAssistanceBar from './components/vault/ProfileAssistanceBar';
 import TrashPage from './components/environments/TrashPage';
 import SettingsPage, { SettingsTab } from './components/settings/SettingsPage';
 import InitialSetupDialog from './components/settings/InitialSetupDialog';
@@ -45,6 +51,7 @@ interface NavigationTarget {
     favorites?: boolean;
     environmentId?: string;
     tab?: SettingsTab;
+    vaultKind?: VaultKind;
 }
 
 interface NavigationRequest {
@@ -53,8 +60,14 @@ interface NavigationRequest {
 }
 
 function sameDestination(a: NavigationTarget, b: NavigationTarget) {
-    return a.section === b.section && a.group === b.group && Boolean(a.favorites) === Boolean(b.favorites)
-        && a.environmentId === b.environmentId && a.tab === b.tab;
+    return (
+        a.section === b.section &&
+        a.group === b.group &&
+        Boolean(a.favorites) === Boolean(b.favorites) &&
+        a.environmentId === b.environmentId &&
+        a.tab === b.tab &&
+        a.vaultKind === b.vaultKind
+    );
 }
 
 const useStyles = makeStyles({
@@ -120,6 +133,7 @@ const AppShell: React.FC = () => {
     const [pendingNavigation, setPendingNavigation] = useState<NavigationRequest | null>(null);
     const [favoritesOnly, setFavoritesOnly] = useState(false);
     const [shortcutRevision, setShortcutRevision] = useState(0);
+    const [commandsOpen, setCommandsOpen] = useState(false);
     const [favoriteIds, setFavoriteIds] = useSavedTableValue<string[]>(
         'multichrome.env.favorites', [],
         (value): value is string[] => Array.isArray(value) && value.every(id => typeof id === 'string'),
@@ -143,7 +157,9 @@ const AppShell: React.FC = () => {
                 || state.environments.some(env => env.groupName === group);
             actions.setCurrentGroup(exists ? group : '用户分组');
             setFavoritesOnly(Boolean(target.favorites));
-            const shortcut = target.environmentId ? favorites.find(env => env.id === target.environmentId) : undefined;
+            const shortcut = target.environmentId
+                ? state.environments.find((env) => env.id === target.environmentId)
+                : undefined;
             setEnvDetailsOpen(Boolean(shortcut));
             if (shortcut) {
                 setSelectedEnvId(shortcut.id);
@@ -458,6 +474,10 @@ const AppShell: React.FC = () => {
                 ? `${lifecycle.managedProxies.length} proxies · ${running} running`
                 : `${lifecycle.managedProxies.length} 个代理 · ${running} 项服务已启动`;
         }
+        if (activeSection === 'access') return t('AI 接入', 'AI access');
+        if (activeSection === 'vault') {
+            return t('本地保险库', 'Local vault');
+        }
         if (activeSection === 'trash') {
             return isEn
                 ? `Trash · ${lifecycle.trashCount} deleted`
@@ -491,10 +511,12 @@ const AppShell: React.FC = () => {
                         lifecycle.setKernelStatus(nextStatus);
                         lifecycle.triggerProxyRefresh();
                     }}
-                    onComplete={async () => {
+                    empty={!state.loading && state.environments.length === 0}
+                    onComplete={async (createFirst) => {
                         if (!await settingsActions.saveSettings({ ...settings, initialSetupCompleted: true })) {
                             throw new Error(t('无法保存首次设置，请重试。', 'Could not save initial setup. Please retry.'));
                         }
+                        if (createFirst) setCreateModalOpen(true);
                     }}
                 />
             )}
@@ -511,6 +533,25 @@ const AppShell: React.FC = () => {
                 onBack={() => goToHistory(history.index - 1)}
                 onForward={() => goToHistory(history.index + 1)}
                 onOpenSettings={() => navigate('settings')}
+                onSearch={() => setCommandsOpen(true)}
+            />
+            <WorkspaceCommands
+                open={commandsOpen}
+                setOpen={setCommandsOpen}
+                enabled={!settingsLoading && settings.initialSetupCompleted !== false}
+                onCreate={() => setCreateModalOpen(true)}
+                onNavigate={navigate}
+                onProfile={(environmentId) =>
+                    requestNavigation({ section: 'environments', group: '用户分组', environmentId })
+                }
+                onProxy={(id) => {
+                    setSelectedProxyId(id);
+                    setProxyDetailsOpen(true);
+                    navigate('proxies');
+                }}
+                proxies={lifecycle.managedProxies}
+                onLaunch={lifecycle.handleLaunchWithGuard}
+                onLaunchGroup={lifecycle.handleBatchLaunchWithGuard}
             />
 
             <div className={styles.body}>
@@ -543,6 +584,11 @@ const AppShell: React.FC = () => {
                     ref={lifecycle.contentRef}
                     className={styles.contentColumn}
                 >
+                    <ProfileAssistanceBar
+                        profiles={state.environments}
+                        onOpenVault={vaultKind => requestNavigation({ section: 'vault', vaultKind })}
+                        inVault={activeSection === 'vault'}
+                    />
                     <div className={styles.workspaceHost}>
                         {activeSection === 'environments' && (
                             <EnvironmentsPage
@@ -627,6 +673,8 @@ const AppShell: React.FC = () => {
                             />
                         )}
 
+                        {activeSection === 'vault' && <VaultPage initialKind={currentPage.vaultKind} />}
+                        {activeSection === 'access' && <AccessPage />}
                         {activeSection === 'trash' && (
                             <TrashPage
                                 onEnvironmentRestored={
@@ -804,6 +852,7 @@ const ThemedApp: React.FC = () => {
             <NotificationProvider>
                 <EnvironmentProvider>
                     <AppShell />
+                    <CliApprovalHost />
                 </EnvironmentProvider>
             </NotificationProvider>
         </FluentProvider>

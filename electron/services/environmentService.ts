@@ -1,5 +1,8 @@
 import fs from 'fs';
-import { reserveProfileDirectory } from '../drivers/profileDirectory.js';
+import {
+    initializeReservedProfile,
+    reserveProfileDirectory,
+} from '../drivers/profileDirectory.js';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import log from 'electron-log';
@@ -220,6 +223,7 @@ export class EnvironmentService {
             proxyLabel?: string;
             tags?: string[];
         },
+        initializeDirectory?: (directory: string) => Promise<void>,
     ): Promise<ChromeEnvironment> {
         try {
             const { id, dataDir } = this.reserveDirectory();
@@ -272,7 +276,16 @@ export class EnvironmentService {
                 isRunning: false,
             };
 
-            this.repository.insert(env);
+            if (initializeDirectory) {
+                await initializeReservedProfile(
+                    this.environmentsDataDir,
+                    env,
+                    initializeDirectory,
+                    this.repository,
+                );
+            } else {
+                this.repository.insert(env);
+            }
             log.info(
                 `创建新环境: ${name} (${id}), 引擎=${env.browserEngine}, 指纹种子=${env.fingerprintConfig?.seed}`,
             );

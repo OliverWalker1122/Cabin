@@ -297,6 +297,12 @@ export class ProxyService {
         return {
             id: record.id,
             name: record.name,
+            ...(record.subscriptionId
+                ? {
+                      subscriptionId: record.subscriptionId,
+                      subscriptionState: record.subscriptionState,
+                  }
+                : {}),
             mode: meta?.mode || 'json',
             protocol: meta?.protocol || 'sing-box',
             host: meta?.host || '',

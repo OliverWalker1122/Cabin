@@ -2,9 +2,9 @@
 
 English · [简体中文](verification_zh.md)
 
-Cabin uses a four-tier verification pyramid covering pure domain rules, offline anti-leak & anti-detection E2E, full Electron UI flows, and live external fingerprint checker audits.
+Cabin uses five verification layers for domain logic, offline browser security, desktop clients, optional external observations and reproducible business workflows.
 
-## 1. Four-Layer Verification Suite
+## 1. Five verification layers
 
 On Windows, L2, L3 and L4 run directly via the npm commands below on both local developer machines and GitHub-hosted Windows VMs without creating extra Windows accounts or VMs. Before spawning a fresh profile on Windows, the launcher merges Chromium's two Autofill test switches (`AutofillAiWalletPrivatePasses`, `AutofillAmbientAutofill`) and atomically seeds `Local State` (`os_password_blank = false` plus `os_password_last_changed`) only when no `Local State` file exists yet, preventing blank-password `LogonUserW` probes while preserving device reauthentication and existing browser data. On GitHub-hosted Windows VMs (or elevated local sessions with logon failure and account management auditing enabled), the supervisor also records every browser PID and checks the Windows Security log between starts and at suite completion, blocking remaining starts on any matched `4625` or test-account `4740`. [Chromium issue](https://issues.chromium.org/issues/541310282) · [Chromium 148 cache logic](https://chromium.googlesource.com/chromium/src/+/refs/tags/148.0.7778.215/chrome/browser/password_manager/password_manager_util_win.cc)
 
@@ -14,12 +14,21 @@ On Windows, L2, L3 and L4 run directly via the npm commands below on both local 
 | **L2 Core Security & Local Anti-Detection E2E** | `npm run test:e2e` | Runs offline with local proxy fixtures. Uses local mock proxies and leak traps across both `fingerprint-chromium` and official Google Chrome: verifies exclusive proxy routing, fail-closed zero direct leaks on disconnect, WebRTC zero-leak, cross-`iframe` prototype anti-hook (`lies=0`), same-session and cross-restart Canvas / Audio / DOMRect determinism, and default Google Search persistence. |
 | **L3 Desktop and MCP clients** | `npm run test:ui` | Exercises windows, settings, batch actions and local clients with an isolated data directory. Reports the scenario IDs that passed. |
 | **L4 Live External Dual-Engine Audit** | `npm run audit:live -- --proxy="<ProxyName>"` or `--env="<ProfileName>"` | Manual on-demand audit (excluded from offline CI). Passing `--proxy` creates isolated ephemeral profiles to **separately audit the C++ Privacy Kernel (`fingerprint-chromium`) and System Chrome (`system-chrome`)** (`--engine=both\|fingerprint-chromium\|system-chrome`) through a real proxy against third-party fingerprint checkers. |
+| **L5 Local business workflows** | `npm run test:lab` and `npm run test:service` | Require a working desktop keychain for grants, a sandbox card and interrupted-receipt recovery. Independently verify three synthetic sessions, a read-only retry and restart on headless Linux. |
 
 For a custom data directory, put its absolute path on one UTF-8 line in the checkout's `.tmp/e2e-data-dir.txt`. L2 selects the executable from that directory's kernel manifest and creates test profiles in a temporary directory. Pass `--kernel=<executable>` for a one-run override. Use `npm run test:e2e -- --require-kernel` to fail if the fingerprint kernel cannot be located.
 
 After building, run `npm run test:settings` to verify first-run unified data-folder selection, component setup, download failure recovery, the default safety setting, default point-only directory switching (no copying), non-overwriting switching to an existing Cabin folder, and optional full copy migration with profile/kernel relocation and encrypted token recovery. This test uses temporary directories and simulated downloads without downloading real components or modifying existing user configuration.
 
 ## Verification and release requirements
+
+### Local Windows browser tests
+
+Run `npm run test:probe -- --slot=1 --repeat=2` to verify real Chrome interaction twice. Diagnostics reuse `slot-1` and `slot-2` under `~/.cache/cabin-browser-tests/<platform>/`. Each run creates a separate browser context and closes its own browser. Use supervised L2 tests for clean-profile coverage. Keep personal data out of the test directories.
+
+Without Security log access the supervisor checks account status before the suite, before and after each launch and at completion. A locked account, a nonzero bad-password count or an unavailable status stops browser testing. Inspect status with `powershell.exe -NoProfile -File scripts/windows-browser-audit.ps1 -Mode Account`. Sampling cannot establish the source of a failure or certify zero security events.
+
+In a trusted Codex project, use `/hooks` to review the `PreToolUse` command in `.codex/hooks.json` and its script `scripts/guard-browser-command.mjs` before enabling it. It checks common launch commands and directly invoked project scripts. Other terminals, external processes and dynamically constructed commands can fall outside its coverage.
 
 - Run `npm run ci` for ordinary code changes. It prepares the test sing-box binary, runs lint, type checking and L1, and builds the application. Isolate offline tests with `SKIP_DOTENV=true`, `DOTENV_CONFIG_PATH=/dev/null`, temporary user directories and synthetic settings.
 - Add L2 for proxy, kernel, CDP, fingerprint or launch changes. Add L3 for core UI, dialog and state changes. For dual-engine acceptance, pass `--require-kernel` and verify that the report includes actual checks for both engines. Label a system-Chrome-only run accordingly.
@@ -51,11 +60,28 @@ Installer uploads run only in GitHub Actions, never from a local machine. If an 
 
 Starting with 0.19.2, macOS builds use explicit ad-hoc signatures. `node scripts/verify-mac-package.mjs release` verifies signatures, Electron entitlements and version in the application, extracted ZIP and read-only mounted DMG before upload; recovery requires this check too. It runs on the build host without launching the GUI. Ad-hoc signing provides neither Apple developer identity nor notarization; first launch may still require [Apple’s Open Anyway flow](https://support.apple.com/en-us/102445).
 
+## v0.23 candidate verification
+
+Run `npm run ci`, `npm run test:settings`, `npm run test:e2e -- --require-kernel --no-build` and `npm run test:lab` sequentially. The lab includes the full desktop suite and requires `LAB-01` with a working keychain. A secure refusal on a host without a keychain does not count as a lab pass.
+
+| Scenario | Observable outcome |
+| --- | --- |
+| `LAB-01` | Scoped grants, five approved fields, client isolation, a simulated payment, a lost response, a single submission and revocation. Test DOM replacement, unlocking, declining, MCP and CLI fill requests, separate names, five expiry layouts, optional saved or one-time codes, and individual billing fields. `test:lab` also opts a temporary standard Chrome profile into inline suggestions and verifies no write before confirmation. |
+| `npm run test:frames` | One supervised Chrome launch in fixed `slot-1` with intercepted synthetic HTTPS fixtures and a temporary MCP server. Covers the Skill pipe, desktop pairing, profile-scoped Playwright connection, CLI and MCP mode queries, rejection of mismatches, whole-form and focused fills, and automatic handback. Also covers nested and sibling payment frames, React formatting, focus changes, position suggestions, manual selection, desktop confirmation UI (simulated IPC), interrupted writes, guarded CDP suspension and recovery, and redacted audit data. After building use `npm run test:frames -- --built` to exercise the compiled main-process code. No real checkout. |
+| `ACCESS-01` | CLI checks, project binding and a Playwright connection with a synthetic client label. Disconnect leaves the browser open. |
+| `WORKSPACE-01` | Search, entry to the import preview, disk overview and subscription validation. Separate unit tests exercise file filtering, conflicts and shortcuts. |
+| `E2E-21` | `npm run test:tray` checks zero windows on silent startup, wake, renderer disposal, continued MCP tool discovery and a second wake. |
+| Standalone | Run `npm run build:service` then `npm run test:service` on Linux. See [deployment and benchmarks](headless.md). |
+
+Use `npm run demo:lab` to start the interactive fixtures. With FFmpeg installed on Linux, `npm run demo:film` rebuilds the 60-second replay from test captures and command summaries. The demo uses only synthetic workspaces. See the [candidate test record](v0.20-0.23_zh.md).
+
 ## Desktop GUI verification
+
+`VAULT-01` checks the AI fill mode selector and its persistence after locking and unlocking. It also exercises creation, masked lists, field reveal, editing, locking, deletion, reload and a compact dark window in a temporary profile. Linux without a supported keyring checks secure refusal only. The full suite adds `VAULT-02` for MCP and REST handoff status, desktop acknowledgements, declines and idle discovery on a running local profile. Ordinary waits do not trigger a prompt. An explicit `blocked` request keeps the profile open. Run `npm run test:settings` to verify vault migration and unlock after restart. These tests do not create external accounts.
 
 Run `npm run test:ui -- --desktop-only` against a local build in a desktop session. This group opens the Cabin Electron window with a temporary profile and exercises navigation, keyboard focus, groups, proxy import, settings dialogs and palette persistence. Some scenarios seed data using IPC. The language switch also checks which control is under the pointer and sends mouse press and release events. The full Windows `npm run test:ui` suite also exercises external browser windows and MCP clients.
 
-Pull requests and the main branch run desktop checks on Windows and Ubuntu x64. Ubuntu uses Xvfb, a window manager and a temporary keyring. macOS GUI checks can be run manually in a suitable desktop session but are not a release gate. The [roadmap](../ROADMAP.md) covers server acceptance without a desktop session.
+Pull requests and the main branch run desktop checks on Windows and Ubuntu x64. Ubuntu uses Xvfb, a window manager and a temporary keyring. macOS GUI checks can be run manually in a suitable desktop session but are not a release gate. See [headless Linux](headless.md) for service checks without a desktop session.
 
 Release jobs open the candidate application on Windows after installing NSIS and on Ubuntu after installing the DEB. Run `node scripts/verify-packaged-gui.mjs <absolute path to the application executable>`. Playwright fills the New Profile form, selects a palette, quits, relaunches and checks both settings. The Linux AppImage receives build coverage only. macOS DMG and ZIP packages receive build and architecture checks without installation or GUI execution.
 

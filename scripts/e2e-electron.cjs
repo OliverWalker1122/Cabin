@@ -1556,6 +1556,9 @@ async function runE2E() {
                 await cdpChrome.send('Target.createTarget', {
                     url: 'http://e2e-restore.invalid/restore-cached',
                 });
+                for (let i = 0; i < 3; i++) {
+                    await cdpChrome.send('Target.createTarget', { url: 'chrome://newtab/' });
+                }
                 await sleep(1500);
                 cdpChrome.close();
                 await chromeManager.closeEnvironment(envChrome.id);
@@ -1582,6 +1585,43 @@ async function runE2E() {
                     '[Chrome] Startup Hold-Gate prevents TZ race on restored uncached + disk-cached tabs',
                     restoreHasUncached && restoreHasCached && restoreWrongTz.length === 0,
                     `reports=${JSON.stringify(restoreReports.map((r) => `${r.src}:${r.tz}`))}`,
+                );
+
+                // Shared new tabs can appear correct until they leave the shared renderer.
+                const targets = await cdpChrome2.send('Target.getTargets');
+                const newTabs = targets.result.targetInfos.filter(target =>
+                    target.type === 'page' && /^chrome:\/\/(newtab|new-tab-page)\/$/.test(target.url),
+                );
+                const verified = await Promise.all(newTabs.map(async ({ targetId }) => {
+                    const attached = await cdpChrome2.send('Target.attachToTarget', { targetId, flatten: true });
+                    const sessionId = attached.result?.sessionId;
+                    if (!sessionId) return false;
+                    try {
+                        const url = 'http://e2e-restore.invalid/probe';
+                        await cdpChrome2.send('Page.navigate', { url }, sessionId);
+                        const deadline = Date.now() + 5000;
+                        while (Date.now() < deadline) {
+                            const state = await cdpChrome2.send('Runtime.evaluate', {
+                                expression: '({href: location.href, proxy: window.__E2E_SERVER__?.proxyTag, ...Intl.DateTimeFormat().resolvedOptions()})',
+                                returnByValue: true,
+                            }, sessionId, 3000);
+                            const value = state.result?.result?.value;
+                            if (value?.href === url && value.proxy === 'proxy-chrome') {
+                                return value.locale === 'en-US' && value.timeZone === 'Asia/Tokyo';
+                            }
+                            await sleep(80);
+                        }
+                        return false;
+                    } finally {
+                        await cdpChrome2.send('Target.detachFromTarget', { sessionId });
+                    }
+                }));
+                recordResult(
+                    'CHROME-P2-RESTORE-NEWTABS',
+                    'P2',
+                    '[Chrome] Restored new tabs retain locale and timezone after navigation',
+                    verified.length >= 3 && verified.every(Boolean),
+                    `verified=${verified.filter(Boolean).length}/${verified.length}`,
                 );
 
                 await proxyC.killNow();

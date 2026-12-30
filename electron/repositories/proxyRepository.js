@@ -174,9 +174,10 @@ export class ProxyRepository {
         }
     }
 
-    persist(records) {
+    persist(records, subscriptions = undefined) {
         try {
-            this.store.set('proxies', records);
+            if (subscriptions === undefined) this.store.set('proxies', records);
+            else this.store.set({ proxies: records, subscriptions });
             this.records = records;
             const validIds = new Set(records.map((item) => item.id));
             for (const key of this.summaryCache.keys()) {

@@ -13,6 +13,8 @@ const CONFIG_ENTRIES = [
     'app-settings.json',
     'managed-proxies.json',
     'automation-settings.json',
+    'fill-preferences.json',
+    'identity-vault.json',
     'Local State',
     'Preferences',
     'Local Storage',

@@ -64,6 +64,11 @@ async function packageWindows({ outputDirectory, expectedVersion } = {}) {
         throw new Error('Installer should not bundle third-party sing-box binary');
     }
 
+    for (const name of ['manifest.json', 'content.js', 'worker.js']) {
+        const source = fs.readFileSync(path.join('extensions', 'cabin-fill', name));
+        const bundled = fs.readFileSync(path.join(resources, 'cabin-fill', name));
+        if (!source.equals(bundled)) throw new Error('Cabin fill helper mismatch');
+    }
     const archive = path.join(resources, 'app.asar');
     const bundledPackage = JSON.parse(
         asar.extractFile(archive, 'package.json').toString(),
@@ -100,12 +105,48 @@ async function packageWindows({ outputDirectory, expectedVersion } = {}) {
         'drivers/singboxCore.js',
         'drivers/proxyExitProbe.js',
         'services/environmentService.js',
+        'services/desktopCli.js',
+        'services/cliAccess.js',
+        'transport/cliPipe.js',
+        'drivers/cliBrowser.js',
+        'services/vaultService.js',
+        'services/desktopFill.js',
+        'services/inlineSuggestions.js',
+        'drivers/suggestionWorker.js',
+        'drivers/standardForm.js',
+        'drivers/checkoutFrames.js',
+        'services/identityBroker.js',
+        'services/profileAssistance.js',
+        'services/proxySubscriptions.js',
+        'drivers/projectBinding.js',
+        'drivers/profileDirectory.js',
+        'drivers/chromeMigration.js',
+        'drivers/consentedForm.js',
+        'ipc/vaultIpc.js',
+        'ipc/workspaceIpc.js',
+        'ipc/projectIpc.js',
         'services/proxyService.js',
         'services/kernelService.js',
         'app/applicationLogs.js',
     ]) {
         if (!files.some((file) => file.endsWith(`/electron/${relPath}`))) {
             throw new Error(`Missing bundled application module: ${relPath}`);
+        }
+    }
+    const runtime = path.join(resources, 'playwright-core', 'index.mjs');
+    const { pathToFileURL } = require('node:url');
+    if (typeof (await import(pathToFileURL(runtime).href)).chromium?.connectOverCDP !== 'function') {
+        throw new Error('Missing browser client');
+    }
+    const { CABIN_SKILL_FILES } = await import('../electron/drivers/installSkill.js');
+    for (const name of CABIN_SKILL_FILES) {
+        const skill = path.join('skills', 'cabin', name);
+        const original = fs.readFileSync(path.join(workspace, skill));
+        if (
+            !asar.extractFile(archive, skill).equals(original) ||
+            !fs.readFileSync(path.join(resources, 'standalone', skill)).equals(original)
+        ) {
+            throw new Error('Packaged skill mismatch: ' + name);
         }
     }
     const { verifyPackagedBridge } = await import('./verify-mcp-clients.mjs');

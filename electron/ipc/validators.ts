@@ -233,6 +233,9 @@ export function sanitizeAppSettingsPayload(settings: unknown): AppSettings {
     if (Array.isArray(settingsData.extensionTemplates)) {
         validSettings.extensionTemplates = settingsData.extensionTemplates;
     }
+    if (typeof settingsData.inlineVaultFill === 'boolean') {
+        validSettings.inlineVaultFill = settingsData.inlineVaultFill;
+    }
     if (typeof settingsData.allowExtensionsOnFingerprintKernel === 'boolean') {
         validSettings.allowExtensionsOnFingerprintKernel =
             settingsData.allowExtensionsOnFingerprintKernel;

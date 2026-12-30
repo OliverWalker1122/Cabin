@@ -11,6 +11,7 @@ import {
 import log from 'electron-log';
 import { computeDefaultMainWindowBounds } from '../domain/windowTiling.js';
 import { getNativeWindowColors } from '../domain/themePalette.js';
+import { configureDevelopmentTaskbar } from './windowsTaskbar.js';
 import { parseSafeExternalUrl } from '../drivers/githubProxyTransport.js';
 import type { SettingsManager } from '../repositories/settingsRepository.js';
 
@@ -48,6 +49,7 @@ export interface MainWindowManagerOptions {
 export class MainWindowManager {
     private mainWindow: BrowserWindow | null = null;
     private suppressAutoShow = false;
+    private background = false;
 
     constructor(private readonly options: MainWindowManagerOptions) {}
 
@@ -65,6 +67,7 @@ export class MainWindowManager {
     }
 
     public showOrRestore(): void {
+        this.background = false;
         this.suppressAutoShow = false;
         if (!this.mainWindow || this.mainWindow.isDestroyed()) {
             this.create();
@@ -76,9 +79,21 @@ export class MainWindowManager {
     }
 
     public hide(): void {
-        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-            this.mainWindow.hide();
+        this.background = true;
+        this.suppressAutoShow = true;
+        const win = this.mainWindow;
+        if (win && !win.isDestroyed()) {
+            win.hide();
+            // Complete the native close event before destroying its renderer.
+            // A concurrent tray click cancels disposal.
+            setImmediate(() => {
+                if (this.background && this.mainWindow === win && !win.isDestroyed()) win.destroy();
+            });
         }
+    }
+
+    public isBackground(): boolean {
+        return this.background;
     }
 
     public updateAppearance(isDark = nativeTheme.shouldUseDarkColors): void {
@@ -91,6 +106,8 @@ export class MainWindowManager {
     }
 
     public create(opts?: { startHidden?: boolean }): BrowserWindow {
+        if (this.mainWindow && !this.mainWindow.isDestroyed()) return this.mainWindow;
+        this.background = false;
         this.suppressAutoShow = Boolean(opts?.startHidden);
         const primaryDisplay = screen.getPrimaryDisplay();
         const defaultBounds = computeDefaultMainWindowBounds(
@@ -99,6 +116,11 @@ export class MainWindowManager {
         const { theme, palette } = this.options.settingsRepository.getAppearance();
         nativeTheme.themeSource = theme;
         const colors = nativeWindowColors(nativeTheme.shouldUseDarkColors, palette);
+        const icon = path.join(
+            app.getAppPath(),
+            'assets',
+            process.platform === 'win32' ? 'icon.ico' : 'icon.png',
+        );
 
         const win = new BrowserWindow({
             title: 'Cabin',
@@ -137,12 +159,9 @@ export class MainWindowManager {
                 allowRunningInsecureContent: false,
                 experimentalFeatures: false,
             },
-            icon: path.join(
-                app.getAppPath(),
-                'assets',
-                process.platform === 'win32' ? 'icon.ico' : 'icon.png',
-            ),
+            icon,
         });
+        configureDevelopmentTaskbar(win, app, icon);
 
         this.mainWindow = win;
         const onNativeThemeUpdated = () => this.updateAppearance();
@@ -323,7 +342,7 @@ export class MainWindowManager {
 
         win.on('closed', () => {
             nativeTheme.off('updated', onNativeThemeUpdated);
-            this.mainWindow = null;
+            if (this.mainWindow === win) this.mainWindow = null;
         });
 
         return win;

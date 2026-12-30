@@ -43,6 +43,8 @@ export interface BrowserSettingsSectionProps {
     onExtensionTemplatesChange: React.Dispatch<
         React.SetStateAction<ExtensionTemplate[]>
     >;
+    inlineVaultFill: boolean;
+    onInlineVaultFillChange: (enabled: boolean) => void;
     allowExtensionsOnFingerprintKernel: boolean;
     onAllowExtensionsOnFingerprintKernelChange: (enabled: boolean) => void;
 }
@@ -62,6 +64,8 @@ const BrowserSettingsSection: React.FC<BrowserSettingsSectionProps> = ({
     onBookmarkTemplatesChange,
     extensionTemplates,
     onExtensionTemplatesChange,
+    inlineVaultFill,
+    onInlineVaultFillChange,
     allowExtensionsOnFingerprintKernel,
     onAllowExtensionsOnFingerprintKernelChange,
 }) => {
@@ -488,6 +492,18 @@ const BrowserSettingsSection: React.FC<BrowserSettingsSectionProps> = ({
                     >
                         {t('添加扩展', 'Add Extension')}
                     </Button>
+                </div>
+
+                <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                        <label htmlFor="settings-vault-inline">{t('Cabin 网页填写候选项', 'Cabin inline fill suggestions')}</label>
+                        <InfoTip content={t(
+                            '重新启动标准 Chrome 环境后，在支持的网页输入框旁显示身份和卡片候选项。选择后仍由你在 Cabin 确认。Agent 申请填写无需开启。',
+                            'Restart a standard Chrome profile to see identity and card suggestions beside supported inputs. Confirm in Cabin. Optional for agent requests.',
+                        )} />
+                    </span>
+                    <Switch id="settings-vault-inline" checked={inlineVaultFill}
+                        onChange={(_, data) => onInlineVaultFillChange(data.checked)} />
                 </div>
 
                 {extensionTemplates.length > 0 && (

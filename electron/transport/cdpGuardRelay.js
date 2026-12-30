@@ -245,6 +245,28 @@ export function createCdpGuard({
             .slice(0, limit);
     }
 
+    // Keep only coarse, known labels. Raw headers can contain confidential
+    // URLs or tokens. A label is a UI hint, never an authentication decision.
+    const clientLabels = new Map([
+        ['pi', 'Pi'],
+        ['codex', 'Codex'],
+        ['claude', 'Claude Code'],
+        ['playwright', 'Playwright'],
+        ['devtools', 'Chrome DevTools'],
+        ['selenium', 'Selenium'],
+        ['puppeteer', 'Puppeteer'],
+    ]);
+
+    function clientLabel(req) {
+        const declared = String(req.headers?.['x-cabin-client'] || '').toLowerCase();
+        if (clientLabels.has(declared)) return clientLabels.get(declared);
+        const agent = String(req.headers?.['user-agent'] || '').toLowerCase();
+        for (const name of ['playwright', 'puppeteer', 'selenium']) {
+            if (agent.includes(name)) return clientLabels.get(name);
+        }
+        return 'CDP';
+    }
+
     function buildActiveSessionDiagnostics(entry, nowMs = Date.now()) {
         const pending = snapshotPendingCommands(entry, nowMs, 10);
         const stalled =
@@ -253,6 +275,7 @@ export function createCdpGuard({
                 : [];
         return {
             sessionId: entry.auditSessionId,
+            client: entry.client,
             profileId: entry.profileId,
             profileName: entry.profileName || undefined,
             targetType: entry.targetType,
@@ -537,15 +560,16 @@ export function createCdpGuard({
     function disconnectProfileSessions(
         profileId,
         reason = 'Profile or bound proxy stopped (Fail-Closed)',
+        { closeCode = 1011, status = 503, code = 'PROFILE_STOPPED' } = {},
     ) {
         for (const entry of Array.from(sessions)) {
             if (entry.profileId === profileId) {
-                closeSessionPair(entry, 1011, reason);
+                closeSessionPair(entry, closeCode, reason);
             }
         }
         for (const claim of Array.from(connectingClaims)) {
             if (claim.profileId === profileId) {
-                claim.abort?.(reason, 503, 'PROFILE_STOPPED');
+                claim.abort?.(reason, status, code);
             }
         }
     }
@@ -696,6 +720,7 @@ export function createCdpGuard({
             );
         }
 
+        backend.assertPageAccess?.(resolved.profileId);
         if (route.kind === 'version') {
             const payload = rewriteVersionMetadata(rawPayload, {
                 boundPort,
@@ -810,6 +835,7 @@ export function createCdpGuard({
             resolved = await backend.resolveGuardedCdpTarget(
                 wsRoute.isActiveSlot ? null : wsRoute.profileId,
             );
+            backend.assertPageAccess?.(resolved.profileId);
             if (wsRoute.isActiveSlot && wsRoute.profileId && wsRoute.profileId !== resolved.profileId) {
                 emitAudit({
                     level: 'warn',
@@ -889,7 +915,7 @@ export function createCdpGuard({
         // Atomic single-owner occupancy check before upstream handshake (no await between check & claim)
         if (hasConflictingOccupancy(resolved.profileId, wsRoute)) {
             const activeCount = countProfileSessions(resolved.profileId);
-            const busyMsg = `Profile "${resolved.name}" is already occupied by an active AI CDP session. Pick another idle profile via list_profiles(status="idle") or disconnect the existing CDP session first.`;
+            const busyMsg = `Profile "${resolved.name}" is already occupied by an active AI CDP session. Wait for the requested profile in list_profiles(status="idle").`;
             logger?.warn?.(
                 `[CDPGuard] Upgrade rejected (409 PROFILE_BUSY): ${resolved.name}`,
             );
@@ -1168,6 +1194,7 @@ export function createCdpGuard({
             wss.handleUpgrade(req, socket, head, (clientWs) => {
                 const startedAt = Date.now();
                 const entry = {
+                    client: clientLabel(req),
                     profileId: resolved.profileId,
                     profileName: resolved.name || '',
                     targetType: wsRoute.targetType,
@@ -2908,6 +2935,17 @@ export function createCdpGuard({
         handleHttpDiscovery,
         handleUpgrade,
         disconnectProfileSessions,
+        disconnectSession(profileId, sessionId) {
+            const targets = [...sessions].filter(
+                (entry) =>
+                    !entry.closed &&
+                    entry.profileId === profileId &&
+                    entry.auditSessionId === sessionId,
+            );
+            if (targets.length !== 1) return false;
+            closeSessionPair(targets[0], 1000, 'Disconnected in Cabin');
+            return true;
+        },
         disconnectActiveSlotSessions,
         closeAll,
         closeAllSessions: closeAll,

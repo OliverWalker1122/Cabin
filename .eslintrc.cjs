@@ -11,7 +11,7 @@ module.exports = {
         "plugin:react-hooks/recommended",
         "plugin:react/recommended",
     ],
-    ignorePatterns: ["dist", "release", "out", "coverage", ".eslintrc.cjs"],
+    ignorePatterns: ["dist", "release", "release-builds", "out", "coverage", ".eslintrc.cjs"],
     parser: "@typescript-eslint/parser",
     parserOptions: {
         ecmaVersion: "latest",

@@ -68,6 +68,7 @@ export interface AppSettings {
     memorySaverMode?: boolean;
     bookmarkTemplates?: BookmarkTemplate[];
     extensionTemplates?: ExtensionTemplate[];
+    inlineVaultFill?: boolean;
     allowExtensionsOnFingerprintKernel?: boolean;
     requireHealthCheckOnLaunch?: boolean;
     initialSetupCompleted?: boolean;
@@ -143,6 +144,10 @@ export class SettingsManager {
                     type: 'array',
                     default: [],
                 },
+                inlineVaultFill: {
+                    type: 'boolean',
+                    default: false,
+                },
                 allowExtensionsOnFingerprintKernel: {
                     type: 'boolean',
                     default: false,
@@ -178,6 +183,11 @@ export class SettingsManager {
         };
     }
 
+    // Field focus needs only this opt-in, not the proxy or other settings.
+    public inlineFillEnabled(): boolean {
+        return this.store.get('inlineVaultFill') === true;
+    }
+
     public getSettings(): AppSettings {
         try {
             const storedProxy = this.store.get('globalProxy');
@@ -199,6 +209,7 @@ export class SettingsManager {
                 extensionTemplates: normalizeExtensionTemplates(
                     this.store.get('extensionTemplates'),
                 ) as ExtensionTemplate[],
+                inlineVaultFill: Boolean(this.store.get('inlineVaultFill')),
                 allowExtensionsOnFingerprintKernel: Boolean(
                     this.store.get('allowExtensionsOnFingerprintKernel'),
                 ),
@@ -264,7 +275,7 @@ export class SettingsManager {
             const palette = normalizeThemePalette(settings.palette);
             if (palette) next.palette = palette;
             if (settings.locale === 'zh-CN' || settings.locale === 'en-US') next.locale = settings.locale;
-            for (const key of ['memorySaverMode', 'allowExtensionsOnFingerprintKernel', 'requireHealthCheckOnLaunch', 'initialSetupCompleted'] as const) {
+            for (const key of ['memorySaverMode', 'inlineVaultFill', 'allowExtensionsOnFingerprintKernel', 'requireHealthCheckOnLaunch', 'initialSetupCompleted'] as const) {
                 if (typeof settings[key] === 'boolean') next[key] = settings[key];
             }
             if (

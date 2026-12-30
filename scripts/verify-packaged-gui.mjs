@@ -69,8 +69,16 @@ try {
     await openPackagedWindow(async window => {
         await window.getByRole('row').filter({ hasText: profileName }).waitFor();
         await window.locator('html[data-palette="cabin"]').waitFor();
+        assert.ok(await window.evaluate(() => ['previewFill','confirmFill','cancelFill','revealCode'].every(
+            key => typeof window.electronAPI.vault?.[key] === 'function'
+        )));
+        await window.getByRole('button', { name: /^Settings\b/ }).click();
+        await window.getByTestId('settings-tab-browser').click();
+        const inline = window.locator('#settings-vault-inline');
+        await inline.waitFor({ state:'attached' });
+        assert.equal(await inline.isChecked(),false);
     });
-    console.log(`[PASS] Packaged Cabin ${version} GUI: create profile, change palette, quit and reopen (${process.platform}/${process.arch})`);
+    console.log(`[PASS] Packaged Cabin ${version} GUI: create profile, change palette, quit and reopen, vault IPC and inline suggestions off by default (${process.platform}/${process.arch})`);
 } finally {
     assert.equal(path.dirname(fixture), tempParent);
     await rm(fixture, { recursive: true, force: true, maxRetries: 3 });

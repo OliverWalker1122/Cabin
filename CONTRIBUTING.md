@@ -11,6 +11,7 @@ Thank you for your interest in contributing to **Cabin**! Issues and Pull Reques
 3. **Pure Native Stealth**: `fingerprint-chromium` profiles do not inject JS prototype hooks or auto-load unpacked extensions by default; only native C++ CLI flags, Chromium `Preferences`, and native CDP `Emulation` are used.
 4. **Zero Plaintext Credentials**: Proxy configs and credentials must be encrypted via Electron `safeStorage` and redacted in logs and API/MCP responses.
 5. **Backward Compatibility**: SQLite schema changes must use safe `ALTER TABLE` migrations; `electron-store` schemas must remain compatible with existing local installations.
+6. **AI-First**. Let the agent use existing task context, the selected profile and authorized tools. Offer a Cabin fill when requested or when necessary details have no known source. Ask the owner to intervene for approval, an owner-only step or a real blocker. Keep access decisions in the desktop service. See [product principles](docs/product.md#ai-first-product-principles) and [development checks](docs/development.md#changing-agent-access).
 
 ---
 
@@ -20,13 +21,15 @@ Dependencies strictly flow **downward** (`Upper Layer -> Lower Layer`), mechanic
 
 ```text
 multichrome/
+├── skills/cabin/                   # Desktop agent instructions and local CLI script
+├── cli/                            # Standalone loopback client and Linux service
 ├── electron/                       # Main process (5-layer bottom-up DAG)
 │   ├── domain/                     # [L0] 100% pure rules, parsers & security policies (zero I/O, zero Electron)
 │   ├── repositories/               # [L1a] SQLite (`better-sqlite3`) & encrypted `safeStorage` / `electron-store` persistence
 │   ├── drivers/                    # [L1b] OS, child_process (`sing-box`), CDP WebSocket, TCP gate & probe drivers
 │   ├── services/                   # [L2] Use-case orchestration (environment, launch, proxy, kernel, automation; zero BrowserWindow/ipcMain)
 │   ├── ipc/                        # [L3a] Renderer `ipcMain.handle` route adapters & input validators
-│   ├── transport/                  # [L3b] Local `127.0.0.1` HTTP/WS CDP pass-through guard & profile-management MCP server
+│   ├── transport/                  # [L3b] Local pipe, loopback REST and MCP, stdio bridge and Guarded CDP
 │   ├── app/                        # [L3c] Electron host shell (`windowManager`, `trayManager`, `applicationLogs`)
 │   ├── preload.cjs                 # Isolated `contextBridge` preload API
 │   └── main.ts                     # [L4] Composition root & graceful lifecycle bootstrap
@@ -35,7 +38,7 @@ multichrome/
 │   ├── components/common/          # [L0] Reusable domain-agnostic UI primitives
 │   ├── services/                   # [L1] Typed IPC gateway (sole layer permitted to access `window.electronAPI`)
 │   ├── contexts/ & hooks/          # [L2] Domain state providers & page/workspace orchestration hooks
-│   ├── components/{layout,environments,proxies,settings}/ # [L3] Feature views, drawers & dialogs
+│   ├── components/{layout,environments,proxies,settings,vault}/ # [L3] Feature views, drawers & dialogs
 │   └── App.tsx                     # [L3] Application shell composition
 ├── tests/                          # L1 unit, integration & architecture fitness tests
 └── scripts/                        # Build helpers, L2 E2E, L3 UI suite & L4 live audit runners

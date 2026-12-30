@@ -1,5 +1,5 @@
 export type WorkspaceSection =
-    'environments' | 'proxies' | 'trash' | 'settings';
+    'environments' | 'proxies' | 'vault' | 'access' | 'trash' | 'settings';
 
 export type LogScope = '__selected__' | '__all__' | string;
 export type LogLevelFilter = 'all' | 'info' | 'error';
@@ -49,6 +49,8 @@ export function loadLogDockPreferences(
     const defaults: LogDockPreferences = {
         environments: { open: false, height: 170 },
         proxies: { open: false, height: 170 },
+        vault: { open: false, height: 170 },
+        access: { open: false, height: 170 },
         trash: { open: false, height: 170 },
         settings: { open: false, height: 170 },
     };

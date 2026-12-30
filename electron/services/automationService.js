@@ -17,6 +17,8 @@ import {
     validateUuid,
 } from '../domain/automationPolicy.js';
 import { buildGuardedBrowserWsUrl } from '../domain/cdpGuardPolicy.js';
+import { checkStandardForm } from '../drivers/standardForm.js';
+import { sanitizeFormIssue } from '../domain/formIssues.js';
 import { findAvailableAutomationPort } from '../drivers/portAllocator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -100,6 +102,11 @@ export async function fetchDevToolsWsEndpoint(debugPort, timeoutMs = 1500) {
 
 export function createAutomationBackend({
     chromeManager,
+    profileAssistance = null,
+    focusedFill = null,
+    checkForm = checkStandardForm,
+    identityBroker = null,
+    runtimeInfo = null,
     proxyManager = null,
     proxyIntegration = null,
     auditLogService = null,
@@ -475,7 +482,53 @@ export function createAutomationBackend({
         };
     }
 
+    // Closing current and connecting clients is synchronous. Also check new
+    // attachments after each async resolution, including the default CDP slot.
+    if (profileAssistance) {
+        profileAssistance.onProtect = (profileId) => {
+            cdpGuard?.disconnectProfileSessions?.(
+                profileId,
+                'Cabin card review. Wait for user_done.',
+                { closeCode: 1001, status: 409, code: 'CARD_REVIEW_ACTIVE' },
+            );
+        };
+    }
+    function assertPageAccess(profileId) {
+        if (profileAssistance?.isProtected?.(profileId)) {
+            throw createValidationError(
+                'Card review active. Keep the page open. Poll assistance_status only until user_done.',
+                'CARD_REVIEW_ACTIVE',
+                409,
+            );
+        }
+    }
+
+    async function checkFill(env, input) {
+        const occupied = profileAssistance.busy(env.id);
+        if (occupied) return occupied;
+        ensureProfileProxyRunning(env);
+        let result;
+        try {
+            const connection = await chromeManager.getAutomationConnectionInfo?.(env.id);
+            result = await checkForm(connection, input.origin, input.reason, input.cardHints, input.fillMode);
+        } catch {
+            result = { status: 'unavailable' };
+        }
+        const pending = profileAssistance.busy(env.id);
+        if (pending) return pending;
+        if (result?.status === 'ready')
+            return { status: 'ready', embedded: result.embedded === true };
+        if (result?.status === 'ambiguous' || result?.status === 'unsupported') {
+            const issue = sanitizeFormIssue(result.issue);
+            return { status: result.status, ...(issue ? { issue } : {}) };
+        }
+        if (result?.status === 'no_form' || result?.status === 'site_not_found')
+            return { status: result.status };
+        return { status: 'unavailable' };
+    }
+
     const backendApi = {
+        assertPageAccess,
         attachCdpGuard(guard) {
             cdpGuard = guard;
         },
@@ -568,6 +621,7 @@ export function createAutomationBackend({
                 }
             }
 
+            assertPageAccess(targetEnv.id);
             ensureProfileProxyRunning(targetEnv, proxyMap);
             const conn = await waitForReadyInternalConnection(
                 targetEnv.id,
@@ -575,6 +629,7 @@ export function createAutomationBackend({
                 4000,
             );
 
+            assertPageAccess(targetEnv.id);
             return {
                 profileId: targetEnv.id,
                 name: targetEnv.name,
@@ -604,6 +659,7 @@ export function createAutomationBackend({
             return {
                 status: 'ok',
                 version: appVersion,
+                ...(runtimeInfo ? { runtime: runtimeInfo() } : {}),
                 cdpEndpoint: baseUrl,
                 mcpEndpoint: `${baseUrl}/mcp`,
                 diagnosticsEndpoint: `${baseUrl}/api/v1/diagnostics`,
@@ -693,6 +749,7 @@ export function createAutomationBackend({
                     return false;
                 }
                 if (filters.status === 'idle') {
+                    if (profileAssistance?.isPending(env.id)) return false;
                     const inFlightLifecycleOps =
                         (coordinator.isProfileBusy?.(env.id) ? 1 : 0) +
                         (inFlightOpsByProfile.get(env.id) || 0);
@@ -819,14 +876,14 @@ export function createAutomationBackend({
                     Number(cdpGuard?.getProfileSessionCount?.(resolvedId)) || 0;
                 if (existingSessions > 0) {
                     throw createValidationError(
-                        `Profile "${existingEnv.name}" is already occupied by an active AI CDP session. Select another idle profile via list_profiles(status="idle") or disconnect the active CDP session first.`,
+                        `Profile "${existingEnv.name}" is already occupied by an active AI CDP session. Wait for the requested profile to become idle.`,
                         'PROFILE_BUSY',
                         409,
                         {
                             profileId: resolvedId,
                             profileName: existingEnv.name,
                             activeCdpSessions: existingSessions,
-                            hint: 'Call list_profiles(status="idle") to pick another available profile, or disconnect the existing CDP client first.',
+                            hint: 'Check list_profiles(status="idle") for the requested profile. Only use a different profile if the task allows it.',
                         },
                     );
                 }
@@ -1012,6 +1069,106 @@ export function createAutomationBackend({
 
         async manageProfile(input = {}) {
             const action = input.action;
+
+            if (action === 'identity_catalog' || action === 'use_identity') {
+                if (!identityBroker)
+                    throw createValidationError(
+                        'Desktop vault unavailable',
+                        'UNSUPPORTED_OPERATION',
+                        501,
+                    );
+                const { env } = await findProfileBySelector({ profileId: input.profileId });
+                if (
+                    action === 'use_identity' &&
+                    (!env.isRunning || profileAssistance?.isPending(env.id))
+                ) {
+                    throw createValidationError(
+                        'The original profile must be running without a pending handoff',
+                        'PROFILE_NOT_READY',
+                        409,
+                    );
+                }
+                assertPageAccess(env.id);
+                const result = await identityBroker(input);
+                return { action, profileId: env.id, ...result };
+            }
+
+            if (['request_assistance', 'card_mode', 'request_fill', 'fill_check', 'assistance_status', 'fill_field', 'cancel_fill'].includes(action)) {
+                if (!profileAssistance) {
+                    throw createValidationError(
+                        'Desktop assistance unavailable',
+                        'UNSUPPORTED_OPERATION',
+                        501,
+                    );
+                }
+                const { env } = await findProfileBySelector({ profileId: input.profileId });
+                if (!env.isRunning) {
+                    throw createValidationError(
+                        'The selected profile is not running',
+                        'PROFILE_NOT_RUNNING',
+                        409,
+                    );
+                }
+                if (action === 'card_mode') {
+                    return { action, profileId: env.id, fillMode: profileAssistance.cardMode() };
+                }
+                if (action === 'fill_field') profileAssistance.requireCardMode('focused');
+                if (
+                    (action === 'fill_check' || (action === 'request_fill' && !profileAssistance.isPending(env.id))) &&
+                    input.reason === 'card'
+                ) {
+                    profileAssistance.requireCardMode(input.fillMode);
+                }
+                if (action === 'fill_field' || action === 'cancel_fill' || input.fillMode === 'focused') {
+                    if (!focusedFill) throw createValidationError('Focused fill requires Cabin desktop.', 'UNSUPPORTED_OPERATION', 501);
+                    if (action === 'fill_field' || action === 'cancel_fill') {
+                        if (action === 'fill_field') ensureProfileProxyRunning(env);
+                        return {action,profileId:env.id,...await focusedFill.run(input)};
+                    }
+                }
+                if (action === 'fill_check') {
+                    return { action, profileId: env.id, ...(await checkFill(env, input)) };
+                }
+                if (action === 'request_fill' && !profileAssistance.isPending(env.id) &&
+                    typeof chromeManager.getAutomationConnectionInfo === 'function') {
+                    const check = await checkFill(env, input);
+                    if (check.status !== 'ready' && check.status !== 'busy') {
+                        const failures = {
+                            site_not_found: ['FILL_SITE_NOT_FOUND', 'Use the visible top-level merchant origin, not an iframe origin.'],
+                            ambiguous: ['FILL_AMBIGUOUS', 'Keep a single matching tab and form. Do not guess or change fill type.'],
+                            no_form: ['FILL_NO_FORM', 'No matching visible form. Keep the page and use manual assistance for this category.'],
+                            unsupported: ['FILL_UNSUPPORTED', 'Check error.details.issue. For manual help send only action=request_assistance, profileId and the same reason. Omit origin and clientId.'],
+                        };
+                        const [code, message] = Object.hasOwn(failures, check.status) ? failures[check.status] :
+                            ['FILL_UNAVAILABLE', 'Keep the original tab visible and check form availability.'];
+                        throw createValidationError(
+                            message, code, 409, check.issue ? { issue: check.issue } : undefined,
+                        );
+                    }
+                }
+                // Legacy progress reports never create or escalate an assistance request.
+                // A client that explicitly asked for help on a challenge gets a normal handoff.
+                if (action === 'request_assistance' && input.reason === 'verification') {
+                    if (input.verificationState === 'checking') {
+                        return { action, profileId: env.id, status: 'waiting', retryAfterMs: 2500 };
+                    }
+                    if (input.verificationState !== 'challenge') {
+                        const status = input.verificationState === 'passed' ? 'continue' : 'stopped';
+                        return { action, profileId: env.id, status };
+                    }
+                }
+                const result =
+                    action === 'assistance_status'
+                        ? profileAssistance.status(env.id, input.requestId)
+                        : profileAssistance.request(
+                              env.id,
+                              input.reason === 'verification' ? 'blocked' : input.reason,
+                              action === 'request_fill'
+                                  ? { origin: input.origin, source: 'agent', clientId: input.clientId, cardHints: input.cardHints, fillMode:input.fillMode }
+                                  : undefined,
+                          );
+                return { action, profileId: env.id, ...result };
+            }
 
             if (action === 'create') {
                 if (typeof chromeManager.createEnvironment !== 'function') {
@@ -1435,6 +1592,21 @@ export class AutomationIntegration {
             activeProfileName: targetSnapshot.activeProfileName,
             runningProfiles: targetSnapshot.runningProfiles,
         });
+    }
+
+    listSessions() {
+        const sessions = this.server?.cdpGuard?.getDiagnosticsSnapshot?.()?.activeSessions || [];
+        return sessions.map(({ sessionId, profileId, profileName, client, connectedMs }) => ({
+            sessionId,
+            profileId,
+            profileName,
+            client: client || 'CDP',
+            connectedMs,
+        }));
+    }
+
+    disconnectSession(profileId, sessionId) {
+        return this.server?.cdpGuard?.disconnectSession?.(profileId, sessionId) === true;
     }
 
     async updateConfig(patch) {

@@ -1,0 +1,7 @@
+interface:
+  display_name: "Cabin"
+  short_description: "Open Cabin profiles, browse and request approved fills"
+  default_prompt: "Use $cabin to check my local connection and list available profiles."
+
+policy:
+  allow_implicit_invocation: true

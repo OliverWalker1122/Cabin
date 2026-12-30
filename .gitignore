@@ -49,6 +49,10 @@ coverage/
 
 # 临时文件
 .tmp/
+identity-vault.json
+identity-vault.json.*.tmp
+*.cav
+*.mcbackup
 .temp/
 output/
 .playwright-cli/
@@ -88,3 +92,4 @@ assets/social-preview.png
 # Downloaded sing-box core; pinned manifest and license notices are tracked.
 resources/sing-box/sing-box
 resources/sing-box/core.json
+.cabin-profile.json

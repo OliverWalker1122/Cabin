@@ -21,6 +21,18 @@ npm install
 npm run dev
 ```
 
+## Changing agent access
+
+Start with the [product principles](product.md#ai-first-product-principles) and [runtime paths](architecture.md#5-local-automation-and-guarded-cdp). The agent chooses a source using the task context. The main process enforces permissions, origin checks, session ownership and write conditions.
+
+| Change | Check together |
+| --- | --- |
+| Agent instructions and examples | Review the [Skill](../skills/cabin/SKILL.md), [bilingual connection instructions](../src/utils/automationSnippets.ts) and [MCP initialization, tool descriptions and playbook](../electron/transport/mcpServer.js). Cover the same form with existing details, a missing source and a need for personal action |
+| Desktop commands | Distinguish the Skill script from the standalone API client. Reuse the control services for profile operations and profile-specific Guarded CDP for page actions. Check binding, access scope and revocation |
+| Fills and handoff | Check browser access, identity grants, one-time review, return of control and authorization to submit separately. Include a `pending` response with a `filled` count |
+
+Run `node --test tests/cli.test.js tests/automationSnippets.test.js tests/mcpServer.test.js` to check distributed guidance and client instructions. A live model's choices require separate observation. Installed Skills are copies. Refresh and reload them to pick up changes.
+
 ## Verification Commands
 
 ```bash
@@ -61,6 +73,22 @@ npm run audit:live -- --proxy="MyProxy"
 npm run audit:live -- --env="Profile-1"
 ```
 
+## Local verification for v0.23
+
+Run `npm run ci` first. A full build includes the renderer, main process and `dist/standalone` with instructions and license notices. Use `npm run build:service` for a CLI-only build. Distribute the whole directory and run it with Node.js 22.16 or later.
+
+| Command | Prerequisites and checks |
+| --- | --- |
+| `npm run test:frames -- --built` | One fixed diagnostic profile for the desktop CLI, MCP, REST, both card modes and handback. See [verification](verification.md). |
+| `npm run test:settings` | Temporary desktop settings, directory copy and restart. |
+| `npm run test:tray` | Silent startup, activation, renderer release and reactivation. |
+| `npm run test:lab` | Full desktop, system keychain and Chrome. This requires L5 to run and fails if the keychain is unavailable. Append `-- --screenshots` for fixture screenshots. |
+| `npm run demo:lab` | Starts a synthetic fixture on loopback. Also available in the standalone package. |
+| `npm run test:service` | Linux regular user and sandboxed Chrome. No display required. Append `-- /path/to/chrome` to specify the browser. |
+| `npm run demo:film` | Runs service verification on Linux and regenerates the `site/cabin-lab` demo assets using FFmpeg. |
+
+Use disposable profiles, synthetic identities and the local lab. Keep real proxy subscriptions, account data and local keys out of examples and screenshots. See [verification](verification.md) and [Linux deployment](headless.md).
+
 ## Building Platform Installers
 
 Run `npm run build` before packaging:
@@ -79,7 +107,7 @@ npm run package:linux  # Linux .AppImage / .deb
 | Area | Implementation |
 | --- | --- |
 | Typography and surfaces | Use the `--mc-font-size-*` and Fluent type tokens for page titles (20px), names and body text (14px), and navigation, status and secondary text (13px). Use weight to distinguish names. The title bar, navigation, workspace and cards use solid surfaces. Details drawers can use translucency and backdrop blur. Reduced transparency uses opaque drawers without blur. Forced colors use system surfaces. |
-| Palette and navigation | Monochrome is the default. Cabin carries the icon’s navy across the title bar and navigation, with a hull-white workspace in light mode and layered blue surfaces in dark mode. Porthole cyan marks active navigation and orange marks favorites. Status and alert indicators use their semantic colors. Both palettes support light, dark and system modes. Place the brand before the navigation controls. The Profiles row toggles its groups and expands when entering from another section. |
+| Palette and navigation | Monochrome is the default. Cabin carries the icon’s navy across the title bar and navigation, with a hull-white workspace in light mode and layered blue surfaces in dark mode. Porthole cyan marks active navigation and orange marks favorites. Status and alert indicators use their semantic colors. Both palettes support light, dark and system modes. Place the brand before the navigation controls. Primary navigation stays fixed above a separately scrolling profile filter area. Favorite shortcuts and groups remember their expansion independently. The compact rail uses a flyout. |
 | Materials and spacing | Reuse the [Win11 theme](../src/theme/win11Theme.ts) and [semantic colors](../src/theme/semanticColors.css). Use `--glass-shell`, `--glass-workspace` and `--glass-card` for their respective surfaces. Standard cards use a 14px radius, 16px 18px padding, a 1px `--glass-border` and `--glass-shadow`. Allow one inner surface with `--glass-card-inner` and an 8–10px radius. Use `--glass-pill` for chips. |
 | Color and status | Use 24×24px section icons with a 7px radius. Use `getToneStyle` for palette-aware decoration and `getTagStyle` for user tags. Check light, dark and forced-colors modes. Use tinted Fluent badges with text for success, warning, failure and neutral states. |
 | Settings and help | Give ordinary settings rows a minimum height of 34px, a label on the left, a control on the right and a 1px `colorNeutralStroke2` divider. Put technical details in [InfoTip](../src/components/common/InfoTip.tsx). Keep advanced settings and connection examples collapsed initially, show a summary and update `aria-expanded` on the toggle. |

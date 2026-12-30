@@ -21,6 +21,18 @@ npm install
 npm run dev
 ```
 
+## 修改 AI 接入时
+
+先确认[产品原则](product_zh.md#ai-first-的产品原则)和[运行时调用路径](architecture_zh.md#5-本地自动化与-guarded-cdp)。Agent 根据任务已有信息选择资料来源。需要程序保证的权限、来源核对、会话占用和写入条件由主进程执行。
+
+| 改动 | 一起检查 |
+| --- | --- |
+| Agent 的说明和示例 | [Skill](../skills/cabin/SKILL.md)、[中英文接入说明](../src/utils/automationSnippets.ts)、[MCP 初始化、工具描述和 playbook](../electron/transport/mcpServer.js)。同一表单分别覆盖已有资料、缺少来源和需要本人三种情形 |
+| 新增桌面命令 | 区分 Skill 脚本和独立 API 客户端。环境操作复用控制服务，网页操作沿用指定环境的 Guarded CDP。检查项目绑定、授权范围和撤销 |
+| 填写与交接 | 分别验证浏览器授权、普通字段授权、单次审核、交还控制和提交权限。保留 `pending` 且已有 `filled` 的场景，避免误判完成 |
+
+修改说明后，可先运行 `node --test tests/cli.test.js tests/automationSnippets.test.js tests/mcpServer.test.js`。这组测试核对分发内容和接口文案。真实模型是否采用建议要另行观察。Skill 以副本安装，仓库或安装包更新后，已有客户端需要同步并重载副本。
+
 ## 常用校验命令
 
 ```bash
@@ -61,6 +73,22 @@ npm run audit:live -- --proxy="MyProxy"
 npm run audit:live -- --env="Profile-1"
 ```
 
+## v0.23 本地验收
+
+先执行 `npm run ci`。构建会生成渲染层、主进程和带有运行说明与许可证的 `dist/standalone`。只需 CLI 时可以单独执行 `npm run build:service`。分发时复制整个目录，运行端使用 Node.js 22.16 或更新版本。
+
+| 入口 | 前提与检查范围 |
+| --- | --- |
+| `npm run test:frames -- --built` | 单个固定诊断环境，验证桌面 CLI、MCP、REST、两种填卡方式和交接。详见[验证范围](verification_zh.md)。 |
+| `npm run test:settings` | 临时桌面配置、目录复制和重启。 |
+| `npm run test:tray` | 单独验证托盘冷启动、唤醒、关闭释放和再次唤醒。 |
+| `npm run test:lab` | 完整桌面、系统密钥库和 Chrome。要求 L5 实际执行，无法使用密钥库时会失败。可附加 `-- --screenshots`。 |
+| `npm run demo:lab` | 启动仅含合成资料的本机站点。也可以从独立包运行。 |
+| `npm run test:service` | Linux 普通用户和沙箱可用的 Chrome，无需桌面。支持 `-- /path/to/chrome`。 |
+| `npm run demo:film` | 在 Linux 运行服务验收并重新录制演示，需要 FFmpeg。会覆盖 `site/` 中以 `cabin-lab` 开头的演示文件。 |
+
+使用临时身份、临时浏览器和模拟站点。禁止将真实代理订阅、账户资料或本机访问密钥放入样例或截图。验收口径见[实施与验收记录](v0.20-0.23_zh.md)。
+
 ## 本地打包安装包
 
 在执行打包前请先运行 `npm run build`：
@@ -79,7 +107,7 @@ npm run package:linux  # Linux .AppImage / .deb
 | 场景 | 实现约定 |
 | --- | --- |
 | 字体与表面 | 页标题 20px，环境和代理名称与正文同为 14px，名称用字重强调。导航、状态栏与辅助文字统一为 13px，使用 `--mc-font-size-*` 与 Fluent 字体 token。标题栏、侧栏、主工作区和卡片使用实色。详情抽屉可使用半透明与背景模糊。降低透明度时改用不透明抽屉并关闭模糊，强制颜色模式采用系统表面色。 |
-| 配色与导航 | 默认黑白灰。Cabin 沿用双舱图标的配色比例。浅色以海军蓝标题栏和侧栏包围舱白工作区，深色使用分层蓝底。舷窗青标示导航选中态，橙色强调收藏；状态和告警使用各自的语义色。两套配色均支持浅色、深色和跟随系统。应用图标和名称排在导航按钮之前。环境整行负责展开与收起；切换到环境页时展开分组。 |
+| 配色与导航 | 默认黑白灰。Cabin 沿用双舱图标的配色比例。浅色以海军蓝标题栏和侧栏包围舱白工作区，深色使用分层蓝底。舷窗青标示导航选中态，橙色强调收藏；状态和告警使用各自的语义色。两套配色均支持浅色、深色和跟随系统。应用图标和名称排在导航按钮之前。主导航固定在上方。环境页下方的筛选区独立滚动，常用快捷方式和分组分别记住展开状态。窄栏使用浮层选组。 |
 | 材质与间距 | 复用 [Win11 主题](../src/theme/win11Theme.ts) 和[语义颜色](../src/theme/semanticColors.css)。外壳、工作区、卡片分别使用 `--glass-shell`、`--glass-workspace`、`--glass-card`。标准卡片圆角 14px、内边距 16px 18px，边框为 1px `--glass-border`，阴影用 `--glass-shadow`。卡片内最多一层 `--glass-card-inner`（圆角 8–10px），小标签用 `--glass-pill`。 |
 | 颜色与状态 | 分区图标用 24×24px、圆角 7px；装饰图标通过 `getToneStyle` 跟随配色，用户标签使用 `getTagStyle`。在浅色、深色和强制颜色模式下检查可读性。成功、警告、失败和中性状态用 Fluent `Badge` 的 tint 样式，同时保留文字。 |
 | 设置与说明 | 普通设置行最小高度 34px，左侧标签、右侧控件，使用 1px `colorNeutralStroke2` 分隔。原理、路径和参数放进 [InfoTip](../src/components/common/InfoTip.tsx)，避免同一说明同时出现在副标题和提示中。高级设置和接入示例默认折叠，右侧显示摘要，展开按钮同步更新 `aria-expanded`。 |

@@ -44,7 +44,7 @@ export function prepareTestProfile(auditDirectory, fixtureRoot, profileDirectory
     }
 }
 
-export function verifyWindowsTestLaunchReady(fixtureRoot, profileDirectory, testArgs) {
+export function verifyWindowsTestLaunchReady(fixtureRoot, profileDirectory, testArgs, auditDirectory) {
     const prefix = '--disable-features=';
     const featureArg = testArgs.find(arg => arg.startsWith(prefix)) || '';
     const activeFeatures = new Set(featureArg.slice(prefix.length).split(',').filter(Boolean));
@@ -53,16 +53,30 @@ export function verifyWindowsTestLaunchReady(fixtureRoot, profileDirectory, test
             throw new Error(`Missing required Windows lockout protection flag: ${required}`);
         }
     }
-    if (!profileDirectory) return;
+    if (!profileDirectory || !path.isAbsolute(profileDirectory)) {
+        throw new Error('Windows browser tests require an explicit absolute profile directory');
+    }
     const localStatePath = path.join(profileDirectory, 'Local State');
     if (!fs.existsSync(localStatePath)) {
         throw new Error('Windows test browser Local State was not initialized before launch');
     }
-    if (isInsideRoot(fixtureRoot, profileDirectory)) {
+    if (fixtureRoot) {
+        if (!isInsideRoot(fixtureRoot, profileDirectory) || !fs.lstatSync(localStatePath).isFile()) {
+            throw new Error('Unsafe Windows test profile path');
+        }
         const parsed = JSON.parse(fs.readFileSync(localStatePath, 'utf8'));
         const pm = parsed?.password_manager;
-        if (pm?.os_password_blank !== false || !/^\d+$/.test(String(pm?.os_password_last_changed || ''))) {
+        if (pm?.os_password_blank !== false || !/^[1-9]\d{16,18}$/.test(String(pm?.os_password_last_changed || ''))) {
             throw new Error('Disposable Windows test profile is missing non-blank password cache');
+        }
+        // A saved profile can become stale after a Windows password change.
+        // The supervisor adds a five-second margin when preparing the fixture.
+        if (auditDirectory) {
+            const template = JSON.parse(fs.readFileSync(path.join(auditDirectory, 'test-local-state.json'), 'utf8'));
+            const lastChanged = BigInt(template.password_manager.os_password_last_changed) - 5000000n;
+            if (BigInt(pm.os_password_last_changed) < lastChanged) {
+                throw new Error('Stale Windows test profile password cache. Browser start blocked.');
+            }
         }
     }
 }
@@ -71,8 +85,9 @@ export function verifyWindowsTestLaunchReady(fixtureRoot, profileDirectory, test
  * Wait for a supervisor permit before using the normal executable and startup gate.
  * @param {string} directory
  * @param {string} engine
+ * @param {string} [fixtureRoot]
  */
-export async function reserveWindowsTestLaunch(directory, engine) {
+export async function reserveWindowsTestLaunch(directory, engine, fixtureRoot = process.env.MULTICHROME_TEST_PROFILE_ROOT) {
     const key = randomUUID();
     const file = suffix => path.join(directory, key + suffix);
     fs.writeFileSync(file('.request'), '', { flag: 'wx' });
@@ -87,19 +102,28 @@ export async function reserveWindowsTestLaunch(directory, engine) {
     return {
         cancel() {
             if (!attempted && fs.existsSync(directory)) fs.writeFileSync(file('.cancelled'), '');
+            attempted = true;
         },
         /** @param {string[]} args @param {(args: string[]) => import('node:child_process').ChildProcess} launch */
         spawn(args, launch) {
             if (!fs.existsSync(file('.go')) || fs.existsSync(path.join(directory, 'stop'))) throw new Error('Windows browser test audit stopped');
-            const dataArg = args.find(arg => arg.startsWith('--user-data-dir='));
-            const profileDirectory = dataArg?.slice('--user-data-dir='.length);
-            const fixtureRoot = process.env.MULTICHROME_TEST_PROFILE_ROOT;
+            if (attempted) throw new Error('Windows browser launch permit already consumed');
+            const dataArgs = args.filter(arg => /^(?:--?|\/)user-data-dir(?:=|$)/i.test(arg));
+            if (dataArgs.length !== 1 || !dataArgs[0].startsWith('--user-data-dir=')) {
+                throw new Error('Expected exactly one explicit Windows test profile');
+            }
+            const profileDirectory = dataArgs[0].slice('--user-data-dir='.length);
+            if (!path.isAbsolute(profileDirectory) ||
+                (fixtureRoot ? !isInsideRoot(fixtureRoot, profileDirectory) :
+                    !fs.existsSync(path.join(directory, 'named-environment')))) {
+                throw new Error('Windows browser profile is outside the approved fixture root');
+            }
             prepareTestProfile(directory, fixtureRoot, profileDirectory);
             const testArgs = windowsTestArgs(args);
             if (engine === 'fingerprint-chromium' && process.env.MULTICHROME_TEST_SOFTWARE_GL === '1') {
                 testArgs.unshift('--use-gl=angle', '--use-angle=swiftshader');
             }
-            verifyWindowsTestLaunchReady(fixtureRoot, profileDirectory, testArgs);
+            verifyWindowsTestLaunchReady(fixtureRoot, profileDirectory, testArgs, directory);
             attempted = true;
             const child = launch(testArgs);
             if (!Number.isSafeInteger(child.pid)) {

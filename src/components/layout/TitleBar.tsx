@@ -6,6 +6,7 @@ import {
     LocalLanguageRegular,
     PanelLeftContractRegular,
     PanelLeftExpandRegular,
+    SearchRegular,
     WeatherMoonRegular,
     WeatherSunnyRegular,
 } from '@fluentui/react-icons';
@@ -28,6 +29,7 @@ interface TitleBarProps {
     runningCount: number;
     singboxReady: boolean;
     onOpenSettings: () => void;
+    onSearch: () => void;
 }
 
 const useStyles = makeStyles({
@@ -164,6 +166,7 @@ const TitleBar: React.FC<TitleBarProps> = ({
     runningCount,
     singboxReady,
     onOpenSettings,
+    onSearch,
 }) => {
     const styles = useStyles();
     const { isEn, setLocale, t } = useI18n();
@@ -237,6 +240,11 @@ const TitleBar: React.FC<TitleBarProps> = ({
                         onClick={onForward}
                     >
                         <ChevronRightRegular />
+                    </button>
+                    <button type="button" className={styles.iconBtn} onClick={onSearch}
+                        title={t('搜索与命令','Search & commands')+(isMac?' (⌘K)':' (Ctrl+K)')}
+                        aria-label={t('搜索与命令','Search & commands')} aria-keyshortcuts={isMac?'Meta+k':'Control+k'}>
+                        <SearchRegular />
                     </button>
                 </div>
             </div>

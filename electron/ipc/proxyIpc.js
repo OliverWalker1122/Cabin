@@ -1,5 +1,19 @@
 import { BUILTIN_DIRECT_PROXY_ID } from '../domain/singboxConfig.js';
 
+export function registerSubscriptionIpc({ ipcMain, getMainWindow, subscriptions }) {
+    ipcMain.handle('proxies:subscription', (event, operation, input) => {
+        const win = getMainWindow();
+        if (
+            !win ||
+            win.isDestroyed() ||
+            event.sender !== win.webContents ||
+            event.senderFrame !== win.webContents.mainFrame
+        )
+            return { ok: false, code: 'unavailable' };
+        return subscriptions.command(operation, input);
+    });
+}
+
 export function registerProxyIpc({ ipcMain, integration, validateId }) {
     const manager = integration.proxyManager;
     ipcMain.handle('proxies:list', () => manager.list());

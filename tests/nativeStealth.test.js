@@ -473,6 +473,125 @@ test('CDPManager fails closed when Emulation timezone ACK times out and symmetri
     cdp.disconnect('env-deferred');
 });
 
+test('restored Chrome new tabs require an independent locale ACK and verified settings before release', async () => {
+    const CDPManager = loadCDPManagerClass();
+    async function run({ locale = 'fr-FR', timeZone = 'Europe/Paris', next, failBlank, noTimezone, url, navigated } = {}) {
+        const cdp = new CDPManager();
+        const ntp = 'chrome://new-tab-page/';
+        const session = { type: 'page', url: 'chrome://newtab/', injected: false, sessionId: 'tab', targetId: 't' };
+        const ws = { readyState: 1 };
+        const calls = [];
+        let blank = false;
+        cdp.primeEnvironment('test', { timezone: 'Europe/Paris', locale: 'fr-FR' });
+        cdp.connections.set('test', { connected: true, ws, autoAttachEnabled: true, autoAttachPromise: Promise.resolve() });
+        cdp.envSessions.set('test', new Map([['tab', session]]));
+        cdp.sendCommand = async (_env, _ws, method, params) => {
+            calls.push(method);
+            if (method === 'Page.getNavigationHistory') {
+                const entries = [{ id: 7, url: url ?? ntp }];
+                if (next) entries.push({ id: 8, url: next });
+                return { result: { currentIndex: 0, entries } };
+            }
+            if (method === 'Page.navigate') {
+                assert.equal(params.url, 'about:blank');
+                blank = true;
+            }
+            if (method === 'Page.navigateToHistoryEntry') {
+                assert.ok([7, 8].includes(params.entryId));
+                blank = params.entryId === 8;
+            }
+            if (method === 'Emulation.setTimezoneOverride' && noTimezone) return null;
+            if (method === 'Emulation.setLocaleOverride') {
+                if (!blank) return { error: { code: -32000, message: 'Another locale override is already in effect' } };
+                if (failBlank) return null;
+            }
+            if (method === 'Runtime.evaluate') {
+                if (params.expression === 'location.href === "about:blank"') {
+                    if (navigated) blank = false;
+                    return { result: { result: { value: blank } } };
+                }
+                assert.equal(blank, false);
+                return { result: { result: { value: { url: ntp, locale, timeZone } } } };
+            }
+            return { result: {} };
+        };
+        const ready = await cdp.applyOverrides('test', { parkPreGateHttpTabs: true });
+        assert.equal(blank, false);
+        assert.equal(session.injected, ready);
+        return { ready, calls };
+    }
+    const recovered = await run();
+    assert.ok(recovered.ready);
+    assert.deepEqual(recovered.calls.slice(-6), [
+        'Page.navigate', 'Emulation.setTimezoneOverride', 'Emulation.setLocaleOverride',
+        'Runtime.evaluate', 'Page.navigateToHistoryEntry', 'Runtime.evaluate',
+    ]);
+    const changed = await run({ navigated: true });
+    assert.equal(changed.ready, false);
+    assert.ok(!changed.calls.includes('Page.navigateToHistoryEntry'));
+    const repeated = await run({ next: 'about:blank' });
+    assert.ok(repeated.ready);
+    assert.ok(!repeated.calls.includes('Page.navigate'));
+    for (const problem of [{ locale: 'en-US' }, { timeZone: 'UTC' }, { failBlank: true }]) {
+        assert.equal((await run(problem)).ready, false);
+    }
+    for (const problem of [{ noTimezone: true }, { next: 'https://example.invalid/' }, { url: 'https://example.invalid/' }]) {
+        const result = await run(problem);
+        assert.equal(result.ready, false);
+        assert.ok(!result.calls.some(method => method.startsWith('Page.navigate')));
+    }
+});
+
+test('lazy local tabs wake without stealing focus and a disconnected or unconfirmed page cannot release the gate', async () => {
+    const CDPManager = loadCDPManagerClass();
+    const cdp = new CDPManager();
+    cdp.primeEnvironment('test', { timezone: 'Europe/Paris', locale: 'fr-FR' });
+    const stalled = [];
+    const woken = [];
+    const reply = (id, result) => {
+        const pending = cdp.pendingResponses.get(id);
+        clearTimeout(pending.timer);
+        cdp.pendingResponses.delete(id);
+        pending.resolve({ id, result });
+    };
+    const ws = {
+        readyState: 1,
+        send(raw) {
+            const { id, method, params, sessionId } = JSON.parse(raw);
+            if (method.startsWith('Emulation.')) {
+                stalled.push(id);
+                return;
+            }
+            if (method === 'Page.getNavigationHistory') {
+                const url = sessionId === 'ntp' ? 'chrome://new-tab-page/' : 'about:blank';
+                return reply(id, { currentIndex: 0, entries: [{ id: 25, url }] });
+            }
+            if (method === 'Page.navigateToHistoryEntry') {
+                assert.equal(params.entryId, 25);
+                woken.push(sessionId);
+                if (woken.length === 2) stalled.forEach(command => reply(command, {}));
+            }
+            assert.notEqual(method, 'Target.activateTarget');
+            assert.notEqual(method, 'Page.navigate');
+            reply(id, {});
+        },
+    };
+    const connection = { ws, connected: true, autoAttachEnabled: true, autoAttachPromise: Promise.resolve() };
+    cdp.connections.set('test', connection);
+    for (const [sessionId, url] of [['ntp', 'chrome://newtab/'], ['blank', 'about:blank']]) {
+        cdp.handleCDPEvent('test', 'Target.attachedToTarget', {
+            sessionId, targetInfo: { targetId: sessionId, type: 'page', url },
+        }, ws);
+    }
+    assert.equal(await cdp.applyOverrides('test', { parkPreGateHttpTabs: true }), true);
+    assert.deepEqual(woken.sort(), ['blank', 'ntp']);
+    const gate = { isReleased: () => false, release: assert.fail, dropHeldAndRelease: assert.fail };
+    cdp.envSessions.get('test').get('ntp').injected = false;
+    await assert.rejects(cdp.flushStartupGate('test', gate), /not ready/);
+    connection.connected = false;
+    await assert.rejects(cdp.flushStartupGate('test', gate), /disconnected/);
+});
+
 test('CDPManager.typeHumanPlanForPort dispatches native key sequences, IME graphemes, and releases Shift on abort', async () => {
     const CDPManager = loadCDPManagerClass();
     const cdp = new CDPManager();

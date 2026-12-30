@@ -57,6 +57,11 @@ interface AttachedSession {
     injected: boolean;
 }
 
+const isChromeNewTab = (url: string) =>
+    url === 'chrome://newtab/' || url === 'chrome://new-tab-page/';
+
+type OverrideResult = 'ok' | 'locale-conflict' | 'failed';
+
 interface PendingResponse {
     resolve: (msg: Record<string, unknown> | null) => void;
     timer: NodeJS.Timeout;
@@ -168,7 +173,7 @@ export class CDPManager {
             if (entry.envId === envId) {
                 clearTimeout(entry.timer);
                 this.pendingResponses.delete(id);
-                entry.resolve({});
+                entry.resolve(null);
             }
         }
     }
@@ -391,7 +396,10 @@ export class CDPManager {
             undefined,
             2000,
         ).then(async (resp) => {
-            if (resp && 'error' in resp && resp.error) {
+            if (!resp) {
+                if (connection.ws === ws) connection.autoAttachEnabled = false;
+                log.warn('[CDP] Target.setAutoAttach 未收到确认');
+            } else if (resp.error) {
                 // 兼容不支持 filter 参数的旧版 Chromium：回退不带 filter 再试一次
                 const fallbackResp = await this.sendCommand(
                     envId,
@@ -405,18 +413,11 @@ export class CDPManager {
                     undefined,
                     2000,
                 );
-                if (
-                    fallbackResp &&
-                    'error' in fallbackResp &&
-                    fallbackResp.error
-                ) {
+                if (!fallbackResp || fallbackResp.error) {
                     if (this.connections.get(envId)?.ws === ws) {
                         connection.autoAttachEnabled = false;
                     }
-                    log.warn(
-                        `[CDP] Target.setAutoAttach 返回错误:`,
-                        fallbackResp.error,
-                    );
+                    log.warn('[CDP] Target.setAutoAttach 兼容模式未收到成功确认');
                 } else {
                     log.info(
                         `[CDP] 已启用 Target.setAutoAttach (compat): ${envId.substring(0, 8)}`,
@@ -549,8 +550,10 @@ export class CDPManager {
 
                 if (targetType === 'page' || targetType === 'iframe') {
                     if (this.shouldEnableOverrides(envId)) {
+                        const url = targetInfo.url || '';
+                        const label = isChromeNewTab(url) || url === 'about:blank' ? url : targetType;
                         log.info(
-                            `[CDP] 页面已附加，施加原生覆盖: ${targetInfo.url?.substring(0, 60) || 'new tab'} (session: ${sessionId.substring(0, 8)})`,
+                            `[CDP] 页面已附加，施加原生覆盖: ${label} (session: ${sessionId.substring(0, 8)})`,
                         );
                         this.trackInjectionTask(
                             envId,
@@ -588,19 +591,6 @@ export class CDPManager {
                 if (sessions) sessions.delete(sessionId);
             }
         }
-    }
-
-    private isEmulationCommandAcked(
-        resp: Record<string, unknown> | null,
-    ): boolean {
-        if (!resp) return false;
-        if (!('error' in resp && resp.error)) return true;
-        const errMsg = String(
-            (resp.error as { message?: unknown } | undefined)?.message || '',
-        );
-        // Blink's process-wide TimeZoneController returns this when a sibling frame/worker
-        // in the same RendererProcess already activated the timezone override.
-        return errMsg.includes('Timezone override is already in effect');
     }
 
     /**
@@ -650,15 +640,11 @@ export class CDPManager {
         }
     }
 
-    /**
-     * 向指定 session 施加纯原生 V8/Blink Emulation 覆盖（零 JS Hook），等待全部命令 ACK 后再恢复执行
-     */
-    private async injectToSession(
+    private async applySessionCommands(
         envId: string,
         sessionId: string,
         ws: WebSocket,
-        waitingForDebugger: boolean,
-    ): Promise<boolean> {
+    ): Promise<OverrideResult> {
         const timezone = this.envTimezones.get(envId);
         const locale = this.envLocales.get(envId);
         const geolocation = this.envGeolocations.get(envId);
@@ -690,24 +676,158 @@ export class CDPManager {
             });
         }
 
-        let allAcked = true;
+        const responses = await Promise.all(
+            cmds.map(({ method, params }) =>
+                this.sendCommand(envId, ws, method, params, sessionId, 4500),
+            ),
+        );
+        let result: OverrideResult = 'ok';
+        for (const [index, resp] of responses.entries()) {
+            if (resp?.result && !resp.error) continue;
+            const { method } = cmds[index];
+            const error = resp?.error as { message?: string; code?: number } | undefined;
+            // Blink can share its timezone controller between sibling targets.
+            if (
+                method === 'Emulation.setTimezoneOverride' &&
+                error?.message === 'Timezone override is already in effect'
+            ) continue;
+            if (
+                method === 'Emulation.setLocaleOverride' &&
+                error?.message === 'Another locale override is already in effect'
+            ) {
+                result = 'locale-conflict';
+                continue;
+            }
+            const reason = resp ? `CDP ${error?.code ?? 'error'}` : '超时或取消';
+            log.debug(`[CDP] ${method} 未确认 (${reason}, session ${sessionId.slice(0, 8)})`);
+            return 'failed';
+        }
+        return result;
+    }
+
+    /** Only a browser-owned new tab or a blank tab may be woken. Never replay a web URL. */
+    private async localHistoryEntry(envId: string, ws: WebSocket, session: AttachedSession) {
+        if (session.type !== 'page' || (!isChromeNewTab(session.url) && session.url !== 'about:blank')) {
+            return;
+        }
+        const resp = await this.sendCommand(
+            envId, ws, 'Page.getNavigationHistory', {}, session.sessionId, 600,
+        );
+        const history = resp?.result as {
+            currentIndex: number;
+            entries: Array<{ id: number; url: string }>;
+        } | undefined;
+        const entry = history?.entries?.[history.currentIndex];
+        if (
+            !entry || !Number.isInteger(entry.id) ||
+            this.envSessions.get(envId)?.get(session.sessionId) !== session
+        ) return;
+        if (session.url === 'about:blank' ? entry.url !== 'about:blank' : !isChromeNewTab(entry.url)) {
+            return;
+        }
+        const next = history.entries[history.currentIndex + 1];
+        return { id: entry.id, next };
+    }
+
+    private async wakeDeferredTabs(envId: string, ws: WebSocket): Promise<void> {
+        const sessions = this.envSessions.get(envId);
+        if (!sessions) return;
+        const pending = new Set<string>();
+        for (const entry of this.pendingResponses.values()) {
+            if (entry.envId === envId && entry.sessionId) pending.add(entry.sessionId);
+        }
+        await Promise.all(
+            Array.from(pending, async (sessionId) => {
+                const session = sessions.get(sessionId);
+                if (!session || session.injected || this.parkedStartupTabs.get(envId)?.has(sessionId)) return;
+                const entry = await this.localHistoryEntry(envId, ws, session);
+                if (!entry || session.injected) return;
+                // Browser-side command wakes lazy SessionRestore without stealing focus.
+                await this.sendCommand(
+                    envId, ws, 'Page.navigateToHistoryEntry', { entryId: entry.id }, sessionId, 800,
+                );
+            }),
+        );
+    }
+
+    /**
+     * Shared new-tab renderers may report the requested locale while only another
+     * session owns it. Acquire a real ACK on a separate document so the override
+     * survives the next cross-process navigation. Never discard forward history.
+     */
+    private async recoverNewTabLocale(
+        envId: string, ws: WebSocket, session: AttachedSession,
+    ): Promise<boolean> {
+        const entry = await this.localHistoryEntry(envId, ws, session);
+        if (!entry || !isChromeNewTab(session.url)) return false;
+        if (entry.next && entry.next.url !== 'about:blank') return false;
+        const sid = session.sessionId;
+        const call = (method: string, params: Record<string, unknown>) =>
+            this.sendCommand(envId, ws, method, params, sid, 1000);
+        // Reuse the temporary blank history entry on subsequent launches.
+        const nav = entry.next
+            ? await call('Page.navigateToHistoryEntry', { entryId: entry.next.id })
+            : await call('Page.navigate', { url: 'about:blank' });
+        if (!nav?.result || (nav.result as { errorText?: string }).errorText) return false;
+        // navigateToHistoryEntry can return before commit. Do not overwrite a
+        // navigation initiated by the user while we waited for the native ACK.
+        const acquired = await this.applySessionCommands(envId, sid, ws);
+        const check = await call('Runtime.evaluate', {
+            expression: 'location.href === "about:blank"',
+            returnByValue: true,
+        });
+        if ((check?.result as { result?: { value?: unknown } })?.result?.value !== true) {
+            return false;
+        }
+        const restored = await call('Page.navigateToHistoryEntry', { entryId: entry.id });
+        if (!restored?.result || acquired !== 'ok') return false;
+
+        // Check the restored document itself. Do not log URLs or profile settings.
+        const deadline = Date.now() + 1500;
+        do {
+            const probe = await call('Runtime.evaluate', {
+                expression: '({url: location.href, ...Intl.DateTimeFormat().resolvedOptions()})',
+                returnByValue: true, silent: true,
+            });
+            const value = (probe?.result as {
+                result?: { value?: { url: string; locale: string; timeZone: string } };
+            } | undefined)?.result?.value;
+            if (value && isChromeNewTab(value.url)) {
+                const locale = this.envLocales.get(envId);
+                const timezone = this.envTimezones.get(envId);
+                if (!locale || value.locale !== Intl.getCanonicalLocales(locale.replace(/_/g, '-'))[0]) {
+                    return false;
+                }
+                if (!timezone || value.timeZone === timezone) return true;
+                const canonical = new Intl.DateTimeFormat('en', { timeZone: timezone }).resolvedOptions();
+                return value.timeZone === canonical.timeZone;
+            }
+            await new Promise(resolve => setTimeout(resolve, 30));
+        } while (Date.now() < deadline);
+        return false;
+    }
+
+    private async injectToSession(
+        envId: string,
+        sessionId: string,
+        ws: WebSocket,
+        waitingForDebugger: boolean,
+        recoverNewTab = false,
+    ): Promise<boolean> {
+        const session = this.envSessions.get(envId)?.get(sessionId);
+        if (!session) return true;
+        let result: OverrideResult;
         try {
-            if (cmds.length > 0) {
-                const responses = await Promise.all(
-                    cmds.map((cmd) =>
-                        this.sendCommand(
-                            envId,
-                            ws,
-                            cmd.method,
-                            cmd.params,
-                            sessionId,
-                            4500,
-                        ),
-                    ),
-                );
-                allAcked = responses.every((resp) =>
-                    this.isEmulationCommandAcked(resp),
-                );
+            result = await this.applySessionCommands(envId, sessionId, ws);
+            if (result === 'locale-conflict') {
+                log.debug(`[CDP] Emulation.setLocaleOverride 共享进程冲突 (session ${sessionId.slice(0, 8)})`);
+                if (recoverNewTab && isChromeNewTab(session.url)) {
+                    const recovered = await this.recoverNewTabLocale(envId, ws, session);
+                    if (recovered) {
+                        log.info(`[CDP] 已恢复新标签页并核对时区和语言区域 (session ${sessionId.slice(0, 8)})`);
+                        result = 'ok';
+                    }
+                }
             }
         } finally {
             if (waitingForDebugger) {
@@ -715,24 +835,19 @@ export class CDPManager {
             }
         }
 
-        const sessions = this.envSessions.get(envId);
-        const session = sessions?.get(sessionId);
-        if (!session) {
+        if (this.envSessions.get(envId)?.get(sessionId) !== session) {
             return true;
         }
-        if (!allAcked) {
-            if (!session.injected) {
-                session.injected = false;
-                log.warn(
-                    `[CDP] 原生 Emulation 命令未完全确认 (session ${sessionId.substring(0, 8)})`,
-                );
+        if (result !== 'ok') {
+            if (!session.injected && (recoverNewTab || result === 'failed')) {
+                log.warn(`[CDP] 原生 Emulation 命令未完全确认 (session ${sessionId.slice(0, 8)})`);
             }
             return session.injected;
         }
 
         session.injected = true;
         log.info(
-            `[CDP] 已施加 ${cmds.length} 条原生 Emulation 命令到 session ${sessionId.substring(0, 8)}`,
+            `[CDP] 已确认原生 Emulation 命令 (session ${sessionId.substring(0, 8)})`,
         );
         return true;
     }
@@ -1061,6 +1176,9 @@ export class CDPManager {
 
             const ws = connection.ws;
             await this.enableAutoAttach(envId, ws);
+            if (!connection.autoAttachEnabled || !connection.connected || connection.ws !== ws) {
+                return false;
+            }
 
             // 若已有页面 session 附加则无需盲等；否则短轮询最多 1500ms
             const deadline = Date.now() + 1500;
@@ -1072,6 +1190,9 @@ export class CDPManager {
 
             if (options?.parkPreGateHttpTabs) {
                 await this.parkPreGateHttpSessions(envId, ws);
+                const pending = this.awaitPendingInjections(envId);
+                await Promise.race([pending, new Promise(resolve => setTimeout(resolve, 300))]);
+                await this.wakeDeferredTabs(envId, ws);
             }
 
             // 等待所有已附加页面与 Worker 完成原生 Emulation ACK
@@ -1088,7 +1209,7 @@ export class CDPManager {
                 if (uninjected.length > 0) {
                     await Promise.all(
                         uninjected.map((s) =>
-                            this.injectToSession(envId, s.sessionId, ws, false),
+                            this.injectToSession(envId, s.sessionId, ws, false, options?.parkPreGateHttpTabs),
                         ),
                     );
                 }
@@ -1105,6 +1226,9 @@ export class CDPManager {
                 }
             }
 
+            if (!connection.connected || connection.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+                return false;
+            }
             pageSessionCount = this.countPageSessions(envId);
             const timezone = this.envTimezones.get(envId);
             const locale = this.envLocales.get(envId);
@@ -1150,24 +1274,21 @@ export class CDPManager {
 
         const connection = this.connections.get(envId);
         const sessions = this.envSessions.get(envId);
-        if (
-            !connection ||
-            !connection.connected ||
-            connection.ws.readyState !== WebSocket.OPEN ||
-            !sessions ||
-            sessions.size === 0
-        ) {
-            this.parkedStartupTabs.delete(envId);
-            const forwardedCount = gate.release();
-            return {
-                preCommittedCount: 0,
-                reloadedCount: 0,
-                droppedCount: 0,
-                forwardedCount,
-            };
+        if (!connection?.connected || !sessions || connection.ws.readyState !== WebSocket.OPEN) {
+            throw new Error('CDP disconnected before startup gate release');
         }
-
         const ws = connection.ws;
+        const confirmReady = () => {
+            const pendingPage = this.shouldPauseOnAutoAttach(envId) &&
+                Array.from(sessions.values()).some(s => s.type === 'page' && !s.injected);
+            if (
+                pendingPage || !connection.connected || !connection.autoAttachEnabled ||
+                connection.ws !== ws || ws.readyState !== WebSocket.OPEN ||
+                this.connections.get(envId) !== connection
+            ) {
+                throw new Error('Chrome page protection is not ready');
+            }
+        };
         await this.parkPreGateHttpSessions(envId, ws);
 
         const parkedMap = this.parkedStartupTabs.get(envId);
@@ -1180,6 +1301,7 @@ export class CDPManager {
             : [];
 
         if (restoredEntries.length === 0) {
+            confirmReady();
             const forwardedCount = gate.release();
             log.info(
                 `[CDP] 启动闸门已放行（无抢跑 HTTP 标签页）: forwarded=${forwardedCount}`,
@@ -1200,6 +1322,7 @@ export class CDPManager {
         await new Promise((r) => setTimeout(r, 40));
 
         // 物理销毁闸门内全部 pre-CDP 旧 TCP 连接并打开闸门
+        confirmReady();
         const { droppedCount } = gate.dropHeldAndRelease();
 
         // 在 DevToolsSession 原生时区与语言已确认且闸门已打开状态下，统一用 Page.navigate 重新加载目标 URL

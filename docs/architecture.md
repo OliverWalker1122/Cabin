@@ -2,7 +2,7 @@
 
 English · [简体中文](architecture_zh.md)
 
-This document describes Cabin's browser isolation, proxy routing, local automation interfaces and code layout.
+This guide covers browser isolation, proxies, automation and local data. See [product principles](product.md#ai-first-product-principles) for when an agent works independently and when the owner steps in. Start with [section 5](#5-local-automation-and-guarded-cdp) for integrations.
 
 ## 1. Security-Tiered Dual Browser Engines
 
@@ -36,14 +36,53 @@ Managed proxies are powered by on-demand `SagerNet/sing-box` binaries supporting
 
 ## 5. Local automation and Guarded CDP
 
-The desktop application hosts an optional automation service. It is disabled by default and listens only on loopback (`127.0.0.1`, default port `18922`). With `--tray` the app runs in the system tray. The operator can open its window to inspect activity or take over a profile.
+### Default desktop workflow
 
-| Responsibility | Interface | Behavior |
+The user sets the goal in Pi, Codex or Claude Code. The agent uses its task context to choose the next step. Cabin supplies the browser profile, page operations and optional assistance. Under **AI access → Get started**, one `npx skills add` command installs the local [Skill](../skills/cabin/SKILL.md) and [Node entry point](../skills/cabin/scripts/cabin.mjs). The command contains no access key. After desktop approval, the agent can work without separate MCP, REST or Playwright configuration.
+
+The Skill entry point covers everyday browsing and choosing a data source. Agents load the [Vault](../skills/cabin/references/vault.md), [existing MCP or REST client](../skills/cabin/references/mcp.md), [troubleshooting](../skills/cabin/references/troubleshooting.md) or [local Lab](../skills/cabin/references/lab.md) guide when the task calls for it. Project installation, standalone builds and package checks share a [file list](../electron/drivers/installSkill.js).
+
+```mermaid
+flowchart TD
+    A["Pi / Codex / Claude Code"] --> S["Cabin Skill · scripts/cabin.mjs"]
+    S -->|Local IPC| D["Desktop authorization and dispatch"]
+    D -->|Profiles and assistance| R["REST · /api/v1"]
+    D -->|Page actions| P["Playwright"]
+    R --> B["Shared automation services"]
+    M["Optional built-in MCP · /mcp"] --> B
+    B -->|Start or reuse| W["Selected browser profile"]
+    B -->|Optional fill request| F["Local review and private fill"]
+    F -->|Write after approval| W
+    P --> G["Guarded CDP"]
+    G --> W
+```
+
+Arrows show runtime calls. For example, to open a work profile and list its tabs, `start` uses the management interface to start or reuse the profile. The desktop Playwright client runs `tabs` in that profile. The agent finishes with `disconnect`, leaving the browser running. This workflow needs no Vault access.
+
+### Interface responsibilities
+
+| Interface | Caller | Execution path |
 | --- | --- | --- |
-| Profile management (control plane) | REST routes under `/api/v1/profiles` and the built-in MCP server (`POST /mcp` or stdio bridge) | Both use the same profile services. MCP exposes `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile` and `manage_profile`. The `multichrome://playbook` resource describes orchestration. |
-| Page operations (data plane) | Profile-scoped CDP discovery and WebSocket endpoints | Playwright and Puppeteer scripts connect directly. MCP clients can separately use the official Playwright MCP or Chrome DevTools MCP server to operate pages. Standard discovery includes `/json/version` and `/json/list`. |
+| Skill and desktop CLI | The agent reads the instructions and runs the Node script from the same project with the same client label | A [Windows named pipe or Unix domain socket](../electron/transport/cliPipe.js) delivers commands to the [desktop access service](../electron/services/cliAccess.js). The [main process](../electron/services/desktopCli.js) holds the API key and dispatches commands |
+| REST control plane | Desktop management commands, the [standalone CLI](../cli/cabin.mjs) or existing HTTP scripts | The [loopback server](../electron/transport/automationServer.js) routes `/api/v1/*` to the [automation service](../electron/services/automationService.js) for profile lifecycle, sessions, diagnostics and assistance |
+| Built-in MCP control plane | Existing MCP clients using `POST /mcp` or the [stdio bridge](../electron/transport/mcpStdioBridge.js) | The [MCP handler](../electron/transport/mcpServer.js) calls the same backend as REST. For example, `manage_profile` and `POST /api/v1/profiles/manage` both call `manageProfile`. Each interface works independently |
+| Guarded CDP for page operations | The [desktop Playwright client](../electron/drivers/cliBrowser.js) or an external Playwright, Puppeteer or DevTools client | A profile-specific WebSocket through the [gateway](../electron/transport/cdpGuardRelay.js) reaches the existing browser context. Playwright is a browser automation library. CDP is the protocol used to communicate with Chromium |
+| Vault fills | A scoped grant for ordinary fields or an owner-approved request | The desktop checks origins, fields and permissions, then writes over a private connection. The requester receives status and counts. See [section 9](#9-identity-permissions-and-workspace-tools) |
 
-- **Transparent concurrency isolation & dual diagnostics.** Cabin coordinates multi-agent concurrency automatically under the hood: per-profile desktop and automation lifecycle mutations are serialized via the shared `ProxyCoordinator`; active CDP sessions, in-flight lifecycle operations, and unhealthy bound proxies automatically exclude profiles from `status=idle`; and `cdpGuardRelay` enforces atomic single-owner browser-session occupancy. Competing `start_profile`, `stop_profile` (without `force: true`), or CDP WebSocket upgrades on an occupied profile fail fast with `409 PROFILE_BUSY` in both API/CDP responses and App Audit Logs. Launching another profile preserves an active default-slot session (including an implicitly selected single desktop-launched profile). Disconnecting CDP immediately returns a running profile to `idle`, while `stop_profile` shuts down the browser process—without exposing manual lease management or forced human-takeover blockers.
+The built-in MCP server provides `list_profiles`, `start_profile`, `stop_profile`, `switch_active_profile` and `manage_profile`. Existing MCP clients can add Playwright MCP or Chrome DevTools MCP to click, scroll and type through Guarded CDP. See `multichrome://playbook` for orchestration and `multichrome://diagnostics` for diagnostics. CDP discovery includes `/json/version` and `/json/list`.
+
+### Pairing, grants and sessions
+
+External automation is off by default. Once enabled, the network service listens on `127.0.0.1` only, using port `18922` by default. Each local script request creates a single-use file containing only a request digest in the OS user's private directory. Stopping the service ends command intake.
+
+First access or a new scope opens the [approval dialog](../src/components/settings/CliApprovalHost.tsx) with the resolved project directory, client label and requested scope. The owner can grant list access, a specific profile or all profiles including future ones. Temporary grants end with the service. Remembered grants use the system keychain and can be revoked individually. The main process accepts decisions only from the foreground main document of the original window. Hiding or closing it, client disconnection, expiry and service shutdown cancel pending approvals.
+
+The OS account is the trust boundary. Client labels are self-reported. Other programs under that account may reuse a grant for the same project path and label. Project binding selects a profile without granting access. Advanced clients still use separately configured access keys.
+
+The desktop CLI reuses one connection per project, label and profile. Ten minutes of inactivity, revocation or disconnection releases the connection and leaves the browser open. Snapshots issue fresh element references. Navigation and control replacement invalidate old ones.
+
+- **Concurrency.** The desktop and automation services share a `ProxyCoordinator` to serialize profile starts and stops. Discovery with `status=idle` requires a running profile, a healthy proxy if bound, and no active CDP session, pending handoff or lifecycle operation. The relay enforces a single owner before the handshake. Competing `start_profile`, `stop_profile` without `force: true` and CDP upgrades on an occupied profile return `409 PROFILE_BUSY` and generate audit events. Starting a different profile preserves the active default slot. Disconnecting CDP leaves the browser open. Use `stop_profile` for shutdown.
+- **Optional handoff.** The [assistance service](../electron/services/profileAssistance.js) holds a profile, reason, ID, timing and status in memory. A fill also binds the origin and category. A selection in the extension pins an entry. The client pauses its session and the profile leaves idle discovery. Only the desktop can complete a request. See the [protocol](vault.md).
 - **Session protection.** Reuse the profile's default context (`browser.contexts()[0]`). The gateway intercepts `Target.createBrowserContext` and external commands that override language, timezone, geolocation, viewport or user agent. When input shaping is enabled, it schedules keyboard, pointer and wheel events in order within each CDP session. A bound proxy disconnect closes the affected connection and aborts queued work. See the [CDP policy](../electron/domain/cdpGuardPolicy.js) and [relay](../electron/transport/cdpGuardRelay.js).
 - **Access boundary.** The browser uses a private randomized high debugging port. External clients select profiles through the gateway, which hides that port in its responses. HTTP requests and WebSocket upgrades enforce a loopback `Host` allowlist and reject requests carrying an `Origin` header. Profile summaries and errors redact secrets and paths. For tested client versions, platforms and scenarios, see [verification](verification.md).
 
@@ -54,6 +93,8 @@ The desktop application hosts an optional automation service. It is disabled by 
 
 ## 7. Local Encrypted Backup (`scrypt + AES-256-GCM`) & Native CDP Session Tooling
 
+The [vault registry](../electron/services/vaultService.js) enables only the local provider and reserves Bitwarden and 1Password adapters. The [repository](../electron/repositories/vaultRepository.js) atomically writes ciphertext. Directory copy migration includes that file. Ordinary `.mcbackup` archives exclude it. Vault IPC requires the trusted main frame. Viewing a single field also requires a focused desktop window.
+
 - **Offline Migration Bundles ([encryptedBackup.js](../electron/domain/encryptedBackup.js) + [backupService.js](../electron/services/backupService.js))**: Exports portable settings, decrypted-then-re-encrypted managed proxy definitions, and profile metadata + 32-bit fingerprint seeds into password-protected `.mcbackup` JSON envelopes (`v=1`, `scrypt` key derivation with per-export random 16-byte salt, and authenticated `AES-256-GCM` payload encryption). Heavy Chrome cache/User Data folders remain excluded for compact portability; there is zero cloud dependency.
 - **Extensionless CDP Cookie Transfer, Human Typing & Window Tiling ([cookieCodec.js](../electron/domain/cookieCodec.js) + [humanTypingPolicy.js](../electron/domain/humanTypingPolicy.js) + [windowTiling.js](../electron/domain/windowTiling.js))**: Cookie import/export supports both JSON arrays and Netscape HTTP Cookie format (including `#HttpOnly_` entries) directly through private browser-level CDP sessions (`Storage.getCookies` / `Storage.setCookies`). Human typing dispatches trusted keystrokes (`Input.dispatchKeyEvent` / `Input.insertText`) with natural dwell/flight jitter and zero clipboard `paste` events, aborting immediately if a bound proxy drops. Window grid tiling computes non-overlapping integer rectangles from the selected display's `workArea` and applies them through `Browser.setWindowBounds`.
 
@@ -63,6 +104,8 @@ Both the Electron main process (`electron/`) and React renderer (`src/`) follow 
 
 ```text
 cabin/
+├── skills/cabin/                           # Agent instructions and desktop CLI script
+├── cli/                                    # Standalone API client and Linux service entry
 ├── electron/                               # Main process: 5-layer bottom-up unidirectional DAG
 │   ├── domain/                             # [L0 Pure Domain Core] Zero I/O, zero Electron, zero SQLite
 │   │   ├── fingerprintProfile.js           #   32-bit persistent fingerprint seed & hardware profile generation
@@ -100,6 +143,8 @@ cabin/
 │   │   └── automationConfigRepository.js   #   Local automation control-plane configuration store
 │   ├── drivers/                            # [L1b External Process & Protocol Drivers] OS / FS / child_process / net
 │   │   ├── singboxCore.js                  #   sing-box process supervisor & sanitized error diagnostics
+│   │   ├── cliBrowser.js                   # Playwright page actions and snapshot references
+│   │   ├── checkoutFrames.js               # Payment frame checks and origin chain
 │   │   ├── cdpManager.ts                   #   CDP WebSocket session, cookies, window bounds & native Emulation
 │   │   ├── portAllocator.js                #   Loopback port probing & randomized private debug port pool
 │   │   ├── browserProcessScanner.ts        #   Host browser process scanner, memory sampler & force-kill fallback
@@ -115,6 +160,10 @@ cabin/
 │   │   ├── profileStorage.js               #   Profile disk usage stats & safe cache cleaner
 │   │   └── profileTemplateDriver.js        #   Bookmark sync, extension manifest check & session detector
 │   ├── services/                           # [L2 Application Services] Zero BrowserWindow / zero ipcMain / zero SQL
+│   │   ├── cliAccess.js                    # Desktop grants and per-project browser sessions
+│   │   ├── desktopCli.js                   # Loopback client, Playwright and approval callbacks
+│   │   ├── profileAssistance.js            # Request lifecycle and per-profile holds
+│   │   ├── desktopFill.js                  # Preview, local approval and verified writing
 │   │   ├── environmentService.ts           #   Profile lifecycle, batch ops, clone, groups, trash & health
 │   │   ├── browserLaunchService.ts         #   Dual-engine launch, cookies, tiling, single-flight geo & gate
 │   │   ├── proxyService.js                 #   Managed sing-box pool, IP rotation, idle/resume & exit probing
@@ -129,7 +178,8 @@ cabin/
 │   │   ├── proxyIpc.js                     #   Managed proxy, rotation, batch remove & log IPC handlers
 │   │   ├── automationIpc.js                #   Automation control-plane IPC handlers
 │   │   └── systemIpc.ts                    #   Settings, backup, diagnostics, component & update IPC handlers
-│   ├── transport/                          # [L3b Local Control-Plane Transport] 127.0.0.1 HTTP / WS / MCP / Stdio
+│   ├── transport/                          # [L3b Local Transport] Local pipe, loopback HTTP / WS, MCP, stdio
+│   │   ├── cliPipe.js                      # Local desktop CLI transport
 │   │   ├── automationServer.js             #   Loopback HTTP / WebSocket server entry
 │   │   ├── cdpGuardRelay.js                #   Profile-scoped CDP WebSocket guard relay
 │   │   ├── mcpServer.js                    #   Streamable HTTP MCP & 5 profile infrastructure tools
@@ -145,10 +195,27 @@ cabin/
 │   ├── components/common/                  # [L0 Primitives] InfoTip, TagEditor, RunStatusFilter, etc.
 │   ├── services/                           # [L1 IPC Gateway] Sole layer permitted to call window.electronAPI
 │   ├── contexts/ & hooks/                  # [L2 State & Controllers] Providers & workspace filter/sort/batch hooks
-│   ├── components/{layout,environments,proxies,settings}/ # [L3 Views] Domain pages, rows, drawers & dialogs
+│   ├── components/{layout,environments,proxies,settings,vault}/ # [L3 Views] Domain pages, rows, drawers & dialogs
 │   └── App.tsx                             # [L3 App Shell]
 ├── tests/                                  # L1 unit, real sing-box integration & architecture fitness tests
 ├── scripts/                                # Build helpers, L2 E2E, L3 UI suite, L4 live audit & packaging scripts
 ├── resources/sing-box/                     # Upstream license notice (no bundled binaries)
 └── docs/                                   # English & Chinese architecture, verification & development guides
 ```
+
+## 9. Identity permissions and workspace tools
+
+- The foreground desktop grants and revokes [permissions](../electron/domain/identityGrants.js) for a profile UUID, origin, client label and ordinary fields. Clients declare their own labels and share trust when using the same key. The [broker](../electron/services/identityBroker.js) returns permission metadata and counts. Single-use grants are consumed before delivery. Editing a selected value revokes the grant.
+- The [participating form driver](../electron/drivers/consentedForm.js) accepts preauthorized identity fields. The [desktop service](../electron/services/desktopFill.js) handles `request_fill` and manual fills using an isolated [standard form preview](../electron/drivers/standardForm.js). Approval rechecks the origin, document, controls, focus, vault revision, request and time limit. Saved codes are opt-in and require a master password check to view and explicit approval to fill. Portable `.cav` backups exclude grants and codes.
+- Agents choose a source using the [product principles](product.md#ai-first-product-principles). Browser access, filling, returning control and submitting are separate decisions. `fill_check` checks structure alone. `request_fill` includes preflight and requests desktop review. `request_assistance` asks a person to intervene without opening card selection.
+- For a Cabin card fill, `card-mode` or `manage_profile(action=card_mode)` reports the one permitted mode across local profiles. Only the desktop can change it with the Vault unlocked. The default `form` mode fills reviewed fields together and accepts optional `cardHints` for empty controls. In `focused` mode the agent focuses each field and sends a placeholder to Cabin, keeping it out of the website. The [payment frame driver](../electron/drivers/checkoutFrames.js) checks the merchant, intermediate origins and recipient, including eligible split-frame layouts. Keystroke input is an independent option.
+- The [assistance service](../electron/services/profileAssistance.js) pauses Guarded CDP for the profile during real card review. While `pending`, poll only the original request, even with a `filled` count. By default the owner resumes after leaving the card page. Explicit permission for this request and a verified write can return `user_done` with `resumedAfterFill=true`. Focused mode requires that permission. After the number, the agent has two minutes to complete the approved fields in `remaining`. Clients regaining page access may see filled data. Preserve the page on an uncertain result and avoid repeating a write. The audit distinguishes requests, approvals, writes, uncertain outcomes, denial, resumption and expiry.
+- The [optional extension](../extensions/cabin-fill/manifest.json) runs on standard Chrome. The launch pipe binds the request channel only in its service worker. The [suggestion service](../electron/services/inlineSuggestions.js) returns labels, last four digits and short-lived handles. Selecting a suggestion opens desktop review. The site and connected clients may read filled values. See the [vault guide](vault.md).
+- The [subscription service](../electron/services/proxySubscriptions.js) encrypts source addresses and nodes with the system keychain. Downloads and validation precede coordinated updates. Endpoints keep their IDs. Changes to active nodes wait for a refresh after use. Missing endpoints remain visible with a warning.
+- [Chrome import](../electron/drivers/chromeMigration.js) reads bookmarks and selected display preferences from the chosen profile. Preview returns counts and a short-lived ticket. Confirmation writes to a fresh directory. [Shortcuts](../electron/drivers/profileShortcut.js) use the profile UUID and keep display names out of command arguments.
+
+## 10. Clients and standalone service
+
+The [standalone CLI](../cli/cabin.mjs) uses the authenticated loopback API. The Skill ships a separate desktop entry point. Project files contain only a version and profile UUID. The CLI loads the binding for the [stdio bridge](../electron/transport/mcpStdioBridge.js) at startup. The bridge rejects attempts to switch profiles. Global HTTP clients have no project context. Pools require explicitly interchangeable work. See the [quickstart](quickstart.md).
+
+Desktop `--tray` defers creating a window. Closing to the tray releases the renderer and locks the vault. The main process keeps any enabled local service available. The Linux [standalone entry point](../cli/daemon.mjs) uses Node.js and reuses the control protocol with a [dedicated directory and process lock](../electron/services/standaloneProfiles.js). It accepts system Chrome profiles without a managed proxy and has no desktop pairing, Vault or approval dialogs. See the [deployment guide](headless.md) for prerequisites and benchmark scope.

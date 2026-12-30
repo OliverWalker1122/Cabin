@@ -313,6 +313,20 @@ export interface HumanTypingResult {
 // 预加载API类型定义
 export type ProxyIpVersion = 'dual' | 'ipv4' | 'ipv6';
 
+export interface ProxySubscription {
+    id: string;
+    name: string;
+    hours: number;
+    lastChecked?: number;
+    lastSuccess?: number;
+    error?: string;
+    skipped?: number;
+    count: number;
+    stale: number;
+    pending: number;
+    refreshing: boolean;
+}
+
 export interface ProxyExitInfo {
     status: 'idle' | 'checking' | 'ready' | 'error';
     ip?: string;
@@ -361,6 +375,8 @@ export interface NetworkInterfaceOption {
 }
 
 export interface ManagedProxy {
+    subscriptionId?: string;
+    subscriptionState?: 'current' | 'missing' | 'pending';
     id: string;
     name: string;
     isBuiltin?: boolean;
@@ -484,6 +500,7 @@ export interface AppSettings {
     memorySaverMode?: boolean;
     bookmarkTemplates?: BookmarkTemplate[];
     extensionTemplates?: ExtensionTemplate[];
+    inlineVaultFill?: boolean;
     allowExtensionsOnFingerprintKernel?: boolean;
     requireHealthCheckOnLaunch?: boolean;
     initialSetupCompleted?: boolean;
@@ -645,6 +662,38 @@ export interface RunningProfileOption {
     name: string;
 }
 
+export type CliDecision = 'deny' | 'scope' | 'all';
+export interface CliApproval {
+    id: string;
+    client: 'pi' | 'codex' | 'claude' | 'other';
+    project: string;
+    target: { id: string; name: string } | null;
+    canRemember: boolean;
+    expiresAt: number;
+}
+
+export interface CliAccessState {
+    command: string | null;
+    ready: boolean;
+    unavailable?: boolean;
+    grants: Array<{
+        id: string;
+        client: string;
+        project: string;
+        scope: string;
+        remember: boolean;
+        created: number;
+    }>;
+}
+
+export interface AutomationSession {
+    sessionId: string;
+    profileId: string;
+    profileName?: string;
+    connectedMs: number;
+    client: string;
+}
+
 export interface AutomationStatus {
     enabled: boolean;
     localApiEnabled: boolean;
@@ -674,8 +723,23 @@ export interface AutomationConfigPatch {
     port?: number;
 }
 
+export interface WorkspaceResult {
+    ok: boolean;
+    cancelled?: boolean;
+    exists?: boolean;
+    id?: string;
+    ticket?: string;
+    bookmarks?: number;
+    preferences?: number;
+    skipped?: number;
+}
+
 export interface ElectronAPI {
+    workspace?: (action:string,input?:Record<string,string>)=>Promise<WorkspaceResult>;
+    vault?: import('./vault').VaultApi;
+    profileAssistance?: import('./vault').ProfileAssistanceApi;
     proxies: {
+        subscription: (op:string, input?:Record<string,unknown>) => Promise<{ok:true;items:ProxySubscription[]}|{ok:false;code:string}>;
         list: () => Promise<ManagedProxy[]>;
         save: (input: ProxyInput) => Promise<ManagedProxy>;
         batchImport: (
@@ -871,6 +935,13 @@ export interface ElectronAPI {
         ) => Promise<StorageTargetInspection>;
     };
     automation?: {
+        cliApproval: () => Promise<CliApproval | null>;
+        decideCli: (id: string, scope: CliDecision, remember: boolean) => Promise<boolean>;
+        cliAccess: () => Promise<CliAccessState | null>;
+        revokeCli: (id: string) => Promise<boolean>;
+        listSessions: () => Promise<AutomationSession[]>;
+        disconnectSession: (profileId:string,sessionId:string) => Promise<boolean>;
+        configureProject: (operation:'bind'|'install',value:string) => Promise<'ok'|'exists'|'failed'|'cancelled'>;
         testConnection: () => Promise<string>;
         getStatus: () => Promise<AutomationStatus>;
         updateConfig: (

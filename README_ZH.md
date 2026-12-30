@@ -4,7 +4,7 @@
 
 # Cabin
 
-**专为 AI Agent 打造的开源本地指纹浏览器**
+**开源、本地优先的多账号浏览器管理器**
 
 [![CI](https://github.com/OliverWalker1122/Cabin/actions/workflows/ci.yml/badge.svg)](https://github.com/OliverWalker1122/Cabin/actions/workflows/ci.yml)
 [![Release](https://github.com/OliverWalker1122/Cabin/actions/workflows/release.yml/badge.svg)](https://github.com/OliverWalker1122/Cabin/actions/workflows/release.yml)
@@ -22,7 +22,11 @@
 
 ---
 
-**Cabin** 是一款开源、本地优先（Local-First）的**指纹浏览器（防关联多账号浏览器）**，专为多账号隔离与 **AI Agent** 自动化设计。每个账号拥有独立本地目录、持久化 C++ 级硬件指纹（或系统官方 Chrome）及 Fail-Closed 代理隧道——既可手动操作，也能通过内置 **MCP + Guarded CDP** 让 AI Agent 共享同一个已登录会话。
+**Cabin** 为每个账号保留一套独立的浏览器环境。你可以自己操作，也可以让 Pi、Codex、Claude Code 或其他可信客户端接手指定环境。更换 Agent 时，浏览器资料和授权仍由你掌握。
+
+**v0.23 候选版本** · [快速上手](docs/quickstart_zh.md) · [保险库](docs/vault_zh.md) · [无桌面 Linux](docs/headless_zh.md) · [开发与验收记录](docs/v0.20-0.23_zh.md)
+
+[观看 60 秒英文演示](site/cabin-lab.mp4)。三个合成账号打开同一地址，只有一份只读报告遇到临时错误。保留其他结果，重读该报告后汇总 24 条待复核记录。源码目录执行 `npm run demo:lab` 即可打开测试站，无需真实账号。
 
 <p align="center">
   <img src="docs/images/overview-zh.png" alt="Cabin 工作台总览" width="100%" />
@@ -30,21 +34,23 @@
 
 ## 核心特色
 
-- **双引擎纯原生防关联**：按环境选用**防关联浏览器**（`fingerprint-chromium`，独立 32-bit C++ 确定性指纹，**默认零 JS Hook、零扩展**）或**标准 Chrome**（系统官方 Google Chrome）。
-- **Fail-Closed 零泄露代理**：内置 `sing-box`，支持 HTTP/HTTPS/SOCKS5/VLESS/VMess/Trojan/SS/Hysteria2/TUIC 及 Clash YAML/JSON 导入；强制阻断 QUIC/UDP、WebRTC 与本地 DNS 泄露，代理断线绝不回退直连并立即切断 CDP。
-- **控制面 + Guarded CDP 解耦**：内置 **MCP**（HTTP/stdio）与 **REST** 负责环境生命周期、换 IP 与 Cookie；页面交互交给标准 `@playwright/mcp`、`chrome-devtools-mcp`、Playwright 或 Puppeteer。
-- **反检测与多 Agent 隔离**：拦截外部覆盖指纹/时区/语言及新建空白无痕上下文，网关自动将点击/滚轮/输入整形为真人贝塞尔轨迹与击键节奏，并执行原子级单会话占用隔离（冲突时在接口与应用日志同步返回 `409 PROFILE_BUSY`）。
-- **100% 本地优先**：零云端同步、Cabin 本体零遥测；凭据经系统密钥链（`safeStorage`）加密，支持 `.mcbackup`（`scrypt + AES-256-GCM`）离线备份，自动化默认关闭且仅监听 `127.0.0.1`，组件经 SHA-256 校验。
+- **日常管理**。按 Ctrl+K 或 ⌘K 搜索环境、标签和命令。按分组启动、检查环境、创建快捷方式、预览并导入 Chrome 书签与部分显示偏好，查看内存与磁盘用量。
+- **本地保险库**。系统密钥库和主密码共同保护身份、登录资料和信用卡。标准网页可在桌面核对后填写。安全码默认不保存，可单独选择本机加密保存。便携备份排除安全码和授权。
+- **AI 接入**。桌面首选 Skill 和本机授权。已有脚本可沿用 MCP、REST 和 Guarded CDP。项目可绑定固定环境，可互换任务可选空闲池。遇到 `409 PROFILE_BUSY` 时保留指定环境。
+- **网络和浏览器**。每个环境可选系统 Chrome 或 `fingerprint-chromium`。桌面版可用受管 sing-box 代理、HTTPS 订阅、批量测速和失效提醒。绑定代理断线时阻断对应会话，禁止回退直连。
+- **运行模式**。桌面自动化默认关闭，只监听本机。静默启动按需创建主窗口。Linux 还可以用独立的 Node.js 服务管理专用直连环境。
+
+**Agent 先使用任务上下文和已授权的工具。** 例如，地址由项目提供，验证码由已有工具处理，Agent 就可以继续。需要的联系资料或卡片没有已知来源时，可以尝试 Cabin。只有需要本人授权、必须本人操作或确实受阻时才请你介入。
 
 ```text
-AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
-  ├── 控制面 ──► Cabin 内置 MCP（/mcp、stdio）· REST（/api/v1/*）
-  └── 数据面 ──► @playwright/mcp · chrome-devtools-mcp · connectOverCDP
-                             ▼
-            Cabin Guarded CDP（127.0.0.1:18922 · 密钥鉴权 · 拟人化输入）
-                             ▼
-       独立指纹环境（fingerprint-chromium / Chrome）──► Fail-Closed sing-box 代理隧道
+Pi / Codex / Claude Code
+  └─ Cabin Skill → 本机 CLI → Cabin 桌面授权
+      ├─ 环境管理与协助 → 本机 REST → 环境服务
+      ├─ 网页操作 → 内置 Playwright → Guarded CDP → 原浏览器环境
+      └─ 可选的保险库填写 → 核对授权与来源 → 本机写入
 ```
+
+[AI-First 产品原则](docs/product_zh.md#ai-first-的产品原则) · [接入架构和协议分工](docs/architecture_zh.md#5-本地自动化与-guarded-cdp)
 
 ## 安装
 
@@ -65,7 +71,16 @@ AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
 
 ## AI Agent 接入
 
-1. **开启本地服务**：进入**设置 → 自动化与 MCP**，打开**启用本地 CDP 与 MCP**（仅监听 `127.0.0.1:18922` 并校验访问密钥，建议保持开启**CDP 自动拟人化输入**），点击**测试连接**确认就绪。
+在 **AI 接入 → 快速接入** 开启本机服务，复制 `npx skills add` 命令到 PowerShell 或终端，选择 Pi、Codex 或 Claude Code。重新加载 Skill 后直接说“用 Cabin 打开我的工作环境”。在桌面核对项目和授权范围，无需复制密钥。可随时撤销。详见[快速入门](docs/quickstart_zh.md)。
+
+**按需使用[保险库](docs/vault_zh.md)**。如果明确想用 Cabin 填卡，可以说“用保险库填写当前结账页，填好后等我检查”。你选择整表填写或逐项定位。每次真实填卡都要在桌面核对商户、收卡方和字段。默认由你离开卡片页后恢复连接，也可在本次确认时允许核实填写后自动交还控制权。恢复后，连接该环境的工具可能看到页面里的卡片信息。填写不包含提交或支付授权。
+
+### 高级接入与旧版客户端
+
+<details>
+<summary>已有 MCP 客户端或自写脚本时展开。使用桌面 Skill 可跳过。</summary>
+
+1. **开启本地服务**：进入**AI 接入 → 高级设置**，打开**启用本地 CDP 与 MCP**（仅监听本机，默认地址为 `127.0.0.1:18922`，校验访问密钥，建议保持开启**CDP 自动拟人化输入**），点击**测试连接**确认就绪。
 2. **一键复制配置**：展开**快速接入**，选择 **Playwright MCP**、**DevTools MCP** 或 **CDP 脚本**，点击**复制完整接入**（复制含配置块与 AI 编排规则的 Markdown 并自动填入本地密钥；请仅将配置块写入本地客户端配置——Claude Code/Cursor/Windsurf/Cline 用 JSON，Codex 用对应 TOML——切勿泄露，随时可点**重置密钥**吊销旧连接）。
 3. **粘贴到 AI 客户端或脚本**：
 
@@ -99,7 +114,9 @@ AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
    ```
    （并发场景务必连接各环境专属 `wsEndpoint` 并复用 `browser.contexts()[0]`，不要调用 `newContext()`；任务结束断开 CDP 即可让环境立即回归空闲。）
 
-4. **内置 MCP 工具**：提供 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile`、`manage_profile`（创建、克隆、换 IP、清缓存、导入/导出 Cookie）及 `multichrome://playbook`、`multichrome://diagnostics`，支持 AI Agent 自主排障与闭环执行。
+4. **内置 MCP 工具**。环境管理使用 `list_profiles`、`start_profile`、`stop_profile`、`switch_active_profile` 和 `manage_profile`。最后一项也处理普通资料授权、填写申请与交接状态。页面操作由外部浏览器客户端承担。编排说明和诊断见 `multichrome://playbook`、`multichrome://diagnostics`。
+
+</details>
 
 ## 测试与验证
 
@@ -109,8 +126,9 @@ AI Agent（Claude Code / Cursor / Codex / Windsurf / Cline / Playwright）
 | **L2 安全对抗 E2E** | `npm run test:e2e` | 双引擎离线代理隔离、断网零直连、WebRTC 防泄露与 `lies=0` 反 Hook |
 | **L3 桌面与 MCP** | `npm run test:ui` · `npm run test:ui -- --desktop-only` | 完整桌面 GUI + 真实 Playwright/DevTools MCP 与 CDP 客户端（`--desktop-only` 仅跑桌面 GUI 子集） |
 | **L4 外网真站抽检** | `npm run audit:live -- --proxy="<代理名>"` | 按需双引擎抽检 CreepJS、BrowserScan、BrowserLeaks 与 PixelScan |
+| **L5 本地业务验收** | `npm run test:lab` · `npm run test:service` | 桌面授权、验证、测试卡和回执中断恢复。Linux 服务验收三环境报告与重启持久化。 |
 
-本地运行 `npm run ci` 执行完整检查与构建。历史桌面验证记录（`0.18.2`）：Windows x64（`39/39`）、Linux x64 WSL2（`26/26`）、macOS Apple Silicon（仅构建/ARM64/签名校验）；最新 `main` 校验以 GitHub Actions 为准。详见[验证文档](docs/verification_zh.md)。
+本地运行 `npm run ci` 执行检查、单测和构建。应用运行测试请按[验证文档](docs/verification_zh.md)分别执行。各平台实测、未验证项目和已知限制见 [v0.23 验收记录](docs/v0.20-0.23_zh.md)。
 
 ## 文档与社区
 

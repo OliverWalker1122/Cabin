@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('ConfigureHosted', 'Start', 'PrepareProfile', 'Check')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('ConfigureHosted', 'Start', 'PrepareProfile', 'Check', 'Account')][string]$Mode,
     [long]$Baseline,
     [string]$Directory
 )
@@ -18,6 +18,21 @@ if ($Mode -eq 'ConfigureHosted') {
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ($Mode -eq 'Account') {
+    # Read the current local account only. No credentials or authentication attempts.
+    try {
+        $name = (Get-LocalUser -SID $identity.User -ErrorAction Stop).Name
+        if (-not $name) { throw 'Missing local account' }
+        $user = [ADSI]("WinNT://" + [Environment]::MachineName + "/" + $name + ",user")
+        $count = $user.psbase.InvokeGet('BadPasswordAttempts')
+        $locked = $user.psbase.InvokeGet('IsAccountLocked')
+        if ($null -eq $count -or $null -eq $locked) { throw 'Missing account status' }
+        @{ badPasswordAttempts = [int]$count; locked = [bool]$locked } | ConvertTo-Json -Compress
+    } catch {
+        throw 'Local account lockout status unavailable.'
+    }
+    return
+}
 if ($Mode -eq 'PrepareProfile') {
     # The upstream blank-password probe can run even with Autofill flags off on
     # Chromium 148. The non-blank branch keeps device reauthentication required.

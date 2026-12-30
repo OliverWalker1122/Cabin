@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { requestHeaders } from '../domain/mcpProtocol.js';
+import { scopeProjectMessage } from '../drivers/projectBinding.js';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
@@ -21,6 +22,10 @@ export function resolveMcpEndpointUrl(rawApiUrl) {
         parsed = new URL(base);
     } catch {
         throw new Error('Invalid MULTICHROME_API_URL');
+    }
+
+    if (parsed.username || parsed.password) {
+        throw new Error('MULTICHROME_API_URL must not include credentials');
     }
 
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -165,6 +170,7 @@ export async function forwardJsonRpcOverHttp(
         };
         const response = await fetchImpl(endpointUrl, {
             method: 'POST',
+            redirect: 'error',
             headers,
             body: bodyText,
             signal: controller.signal,
@@ -286,6 +292,7 @@ export async function forwardJsonRpcOverHttp(
 }
 
 export async function runStdioBridge({
+    projectProfileId = null,
     input = process.stdin,
     output = process.stdout,
     errorOutput = process.stderr,
@@ -304,8 +311,27 @@ export async function runStdioBridge({
     const pending = new Set();
 
     const processLine = async (line) => {
-        const trimmed = line.trim();
+        let trimmed = line.trim();
         if (!trimmed) return;
+        if (projectProfileId) {
+            let message;
+            try {
+                message = JSON.parse(trimmed);
+                trimmed = JSON.stringify(scopeProjectMessage(message, projectProfileId));
+            } catch {
+                output.write(
+                    JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: message?.id ?? null,
+                        error: {
+                            code: -32602,
+                            message: 'Project profile mismatch. Use only the pinned profile ID.',
+                        },
+                    }) + '\n',
+                );
+                return;
+            }
+        }
 
         const outcome = await forwardJsonRpcOverHttp(trimmed, {
             apiUrl,
@@ -347,8 +373,8 @@ const isDirectEntry =
     typeof process !== 'undefined' &&
     Array.isArray(process.argv) &&
     process.argv[1] &&
-    path.resolve(process.argv[1]) ===
-        path.resolve(fileURLToPath(import.meta.url));
+    path.basename(process.argv[1]) === 'mcpStdioBridge.js' &&
+    path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectEntry) {
     runStdioBridge().catch((err) => {

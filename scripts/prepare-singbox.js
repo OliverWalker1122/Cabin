@@ -77,6 +77,7 @@ export async function prepareSingBox({
     if (!asset)
         throw new Error(`尚未提供此目标的 sing-box 内核：${platform}-${arch}`);
     await fs.mkdir(cacheDirectory, { recursive: true });
+    await fs.mkdir(resourceDirectory, { recursive: true });
     const archive = path.join(cacheDirectory, asset.name);
     let validArchive = false;
     try {

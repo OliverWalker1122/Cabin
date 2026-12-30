@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 
 const project = path.resolve(
@@ -26,6 +27,7 @@ const childEnv = {
     NODE_ENV: 'production',
 };
 delete childEnv.ELECTRON_RUN_AS_NODE;
+delete childEnv.MULTICHROME_USER_DATA;
 const launch = () =>
     electron.launch({
         args: [project, `--user-data-dir=${source}`],
@@ -218,6 +220,25 @@ try {
         window.electronAPI.automation.getToken(),
     );
     assert.ok(originalToken);
+    const passphrase = randomUUID();
+    const vaulted = await page.evaluate(async (password) => {
+        const api = window.electronAPI.vault;
+        const status = await api.status();
+        if (!status.ok) return status.code;
+        if (status.data.state !== 'empty') return 'unexpected_initial_state';
+        if (!(await api.create(password)).ok) return 'create_failed';
+        const saved = await api.save({
+            kind: 'identity',
+            title: 'Migration fixture',
+            fields: { fullName: 'Synthetic User' },
+        });
+        await api.lock();
+        return saved.ok ? 'created' : 'save_failed';
+    }, passphrase);
+    assert.ok(
+        vaulted === 'created' ||
+            (process.platform === 'linux' && vaulted === 'keychain_unavailable'),
+    );
     const createdEnv = await page.evaluate(() =>
         window.electronAPI.chromeEnvironments.create(
             'Directory migration fixture',
@@ -432,6 +453,24 @@ try {
         )) === originalToken,
         'The isolated access token must remain decryptable after migration',
     );
+    if (vaulted === 'created') {
+        assert.ok(
+            await page.evaluate(async (password) => {
+                const api = window.electronAPI.vault;
+                const status = await api.status();
+                if (!status.ok || status.data.state !== 'locked') return false;
+                const opened = await api.unlock(password);
+                await api.lock();
+                return (
+                    opened.ok &&
+                    opened.data.items.length === 1 &&
+                    opened.data.items[0].title === 'Migration fixture'
+                );
+            }, passphrase),
+            'The vault must be locked and decryptable after directory migration',
+        );
+        console.log('[PASS] Local vault survived restart and unified data directory migration');
+    }
     const migratedEnvs = await page.evaluate(() =>
         window.electronAPI.chromeEnvironments.getAll(),
     );

@@ -41,6 +41,7 @@ import ProxyConfigDrawer from './ProxyConfigDrawer';
 import ProxyDetailsPanel from './ProxyDetailsPanel';
 import ProxyEditorDrawer from './ProxyEditorDrawer';
 import ProxyTableRow from './ProxyTableRow';
+import SubscriptionDialog from './SubscriptionDialog';
 import { useProxiesStyles } from './proxiesStyles';
 
 interface ProxiesPageProps {
@@ -137,6 +138,7 @@ const ProxiesPage: React.FC<ProxiesPageProps> = ({
                         onChange={(_, data) => ctrl.setSearch(data.value)}
                     />
                     <div className={styles.headerActions}>
+                        <SubscriptionDialog onRefresh={onRefreshProxies} source={ctrl.source} onFilter={ctrl.setSource}/>
                         {ctrl.activeSelectedProxyIds.length > 0 && (
                             <Button
                                 appearance="subtle"
@@ -272,6 +274,12 @@ const ProxiesPage: React.FC<ProxiesPageProps> = ({
                                     >
                                         {t('运行状态', 'Status')}{' '}
                                         {ctrl.sortBy === 'status' ? '✓' : ''}
+                                    </MenuItem>
+                                    <MenuItem onClick={() => ctrl.setSortBy('latency')}>
+                                        {t('出口延迟升序','Exit latency (fastest first)')} {ctrl.sortBy==='latency'?'✓':''}
+                                    </MenuItem>
+                                    <MenuItem onClick={() => ctrl.setSortBy('protocol')}>
+                                        {t('按协议分类','Group by protocol')} {ctrl.sortBy==='protocol'?'✓':''}
                                     </MenuItem>
                                 </MenuList>
                             </MenuPopover>
