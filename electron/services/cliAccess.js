@@ -68,7 +68,7 @@ const browseCommands = new Set([
     'disconnect',
 ]);
 const clients = ['pi', 'codex', 'claude', 'other'];
-const scopes = ['list', 'doctor', 'status', 'sessions'];
+const scopes = ['list', 'doctor', 'status', 'sessions', 'kernels'];
 const storeKey = 'pairedCliV1';
 
 function fail(code) {

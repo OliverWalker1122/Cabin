@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { privateProfileFolders } from '../domain/browserControl.js';
 
 /**
  * Probe Chrome's local DevTools HTTP endpoint to verify whether the browser
@@ -60,9 +61,25 @@ export function readDevToolsActivePort(dataDir) {
  */
 export function isLockfileHeldSync(dataDir) {
     if (!dataDir) return false;
+    const own = privateProfileFolders.find(folder => folder.name === path.basename(dataDir));
+    if (own) return directoryLockHeld(dataDir, own.family);
+    if (directoryLockHeld(dataDir, 'chromium')) return true;
+    for (const { name, family } of privateProfileFolders) {
+        const dir = path.join(dataDir, name);
+        try {
+            const info = fs.lstatSync(dir, { throwIfNoEntry: false });
+            if (info?.isDirectory() && directoryLockHeld(dir, family)) return true;
+        } catch (error) {
+            if (error?.code !== 'ENOTDIR') return true;
+        }
+    }
+    return false;
+}
 
+function directoryLockHeld(dataDir, family) {
+    const gecko = family === 'gecko';
     if (process.platform === 'win32') {
-        const lockPath = path.join(dataDir, 'lockfile');
+        const lockPath = path.join(dataDir, gecko ? 'parent.lock' : 'lockfile');
         let fd;
         try {
             fd = fs.openSync(lockPath, 'r+');
@@ -87,10 +104,10 @@ export function isLockfileHeldSync(dataDir) {
         }
     }
 
-    const singletonLock = path.join(dataDir, 'SingletonLock');
+    const singletonLock = path.join(dataDir, gecko ? 'lock' : 'SingletonLock');
     try {
         const target = fs.readlinkSync(singletonLock);
-        const match = target.match(/-(\d+)$/);
+        const match = gecko ? target.match(/:\+?(\d+)$/) : target.match(/-(\d+)$/);
         if (!match) return false;
         const pid = Number.parseInt(match[1], 10);
         if (!Number.isInteger(pid) || pid <= 0) return false;

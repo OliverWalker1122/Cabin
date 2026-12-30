@@ -4,14 +4,14 @@ English · [简体中文](architecture_zh.md)
 
 This guide covers browser isolation, proxies, automation and local data. See [product principles](product.md#ai-first-product-principles) for when an agent works independently and when the owner steps in. Start with [section 5](#5-local-automation-and-guarded-cdp) for integrations.
 
-## 1. Security-Tiered Dual Browser Engines
+## 1. Browser types and engine families
 
-Each profile has its own browser data directory and can use either of the following Chromium-based browser builds.
+Each profile owns its browser data directory. The two legacy values of `browserEngine` describe how Cabin manages a browser. The selected build determines its engine family and control protocol.
 
 | Engine | Best For | Core Mechanism |
 | :--- | :--- | :--- |
-| **Official Google Chrome (`system-chrome`)** | Security-sensitive workflows and primary accounts | Launches the host's official Google-signed Chrome with full upstream security updates; isolates profiles via dedicated `user-data-dir`, fail-closed proxy routing, and native CDP `Emulation` (timezone, locale, geolocation) |
-| **C++ Privacy Kernel (`fingerprint-chromium`)** | Multi-profile hardware & rendering anti-correlation | Persists an independent 32-bit deterministic seed per profile to isolate Canvas, WebGL, Audio, Fonts, ClientRects, and hardware concurrency natively in C++; runs in **pure native zero-extension, zero-JS-hook stealth mode** by default and upgrades Ungoogled Chromium's default `No Search` engine to Google Search |
+| **System browser (`system-chrome`)** | Prefer an up-to-date official Chrome installation for sensitive work | Separate `user-data-dir` and proxy routing per profile. Windows checks the Google signatures on `chrome.exe` and the versioned `chrome.dll`. macOS verifies the Chrome bundle signature and publisher. Linux checks the ownership and permissions of the system Chrome or Chromium installation. Those checks do not establish publisher identity. |
+| **Managed browser (`fingerprint-chromium`)** | Choose a build per profile | Retains the original API field for compatibility. Chromium and Gecko distributions use their own native settings, data directories and verified capabilities. |
 
 ## 2. Fail-Closed Proxy Leak Prevention
 
@@ -30,9 +30,21 @@ Managed proxies are powered by on-demand `SagerNet/sing-box` binaries supporting
 
 ## 4. Supply-Chain Security & SHA-256 Verification
 
-- First launch guides users through installing the managed proxy component and privacy browser build, with an option to install later.
-- `sing-box` and `fingerprint-chromium` are downloaded on demand inside **Settings → Components** exclusively over HTTPS from allowlisted official GitHub domains, and verified against official GitHub Release SHA-256 digests before extraction. Any mismatch aborts installation and removes temporary files.
-- Downloaded components live under `<dataPath>/kernels/` alongside profile data `<dataPath>/environments/` for portable local backup and migration.
+- Setup installs only explicitly recommended components. There is currently no recommended fingerprint browser. Version 148 is a manual compatibility option. The [catalog](../electron/domain/kernelManifest.json) offers manual previews of Camouwolf and Camoucat for Windows and Linux x64. Installing a preview leaves the default unchanged.
+- A [signed browser catalog](browser-catalog_zh.md) can change availability, recommendations and revocations independently of desktop releases. Cabin pins the allowed repositories, drivers and signing identity. Automatic checks are opt-in. A request fetches the same public file for every profile. The catalog cannot update system Chrome or sing-box.
+- Downloads in **Settings → Components** use allowlisted GitHub hosts and check the archive size when available and its pinned SHA-256. Managed browsers are extracted into unique directories. An atomic write to `<dataPath>/kernels/manifest.json` registers each successful install. Changing the default and switching an existing profile are separate actions.
+- The [release policy](../electron/domain/kernelPolicy.js) distinguishes provider, version, revision, OS and architecture. Published source, verified build provenance, local integrity, runtime acceptance and security review are separate checks. Expand the browser in Settings → Components to check patches at the pinned commit, available attestations and the expected archive digest. Unknown local executables cannot launch. Unrecognized archives are rejected before extraction.
+- [Profiles](../electron/services/environmentService.ts) retain `browserEngine` and pin a specific fingerprint build by `kernelId`. Existing rows capture the previous default once. Profiles with no default stay unbound. Running profiles cannot switch builds. References in the recycle bin also prevent removal. Restore the bound release or explicitly select another build in profile details. Use Verify files in Components to check an installation. If it fails, close the affected profiles and reinstall the same release. Cabin verifies a new directory before updating the record and preserves the previous directory and profile pins.
+- The [launch adapter](../electron/drivers/browserAdapter.js) checks the managed executable and its runtime tree against the current trusted catalog on every launch. Revocations take precedence over profile pins. Simultaneous checks of the same installation share the ongoing scan. Cabin rechecks the profile, build and proxy just before spawning the process.
+- [Provider capabilities](../electron/domain/browserControl.js) determine the control protocol and [native options](../electron/domain/camouConfig.js). Camouwolf uses Guarded CDP. The desktop uses a [private Juggler pipe](../electron/drivers/camoucat.js) to confirm startup, open links and close Camoucat. It opens no debugging port. Managed, manual and global proxy bindings or requests for CDP automation block Camoucat startup. WebDriver BiDi remains an [offline test](verification.md).
+- The previews keep separate data under `.cabin-camouwolf` and `.cabin-camoucat` inside each profile. Redirected directories are rejected. Switching back restores access to the original browser data. The directories share the operating system user's permissions.
+- Paired desktop clients can use `kernels` with list access. Authorized API clients can read `kernels` from status and pass `browserEngine: "fingerprint-chromium"` and `kernelId` to the `create` action of `manage_profile`. The API CLI supports `node cli/cabin.mjs create --name NAME --kernel ID`. Desktop pairing grants no additional creation privileges. The standalone headless service continues to accept only system Chrome.
+
+### Build library and profile updates
+
+Profiles share a single installation of each build. Every profile stores its current ID, [update policy](../electron/domain/kernelUpdates.js) and pending target separately. Defaults apply at creation. Existing profiles start in confirmation mode. Automatic updates require a strictly newer reviewed recommendation for the same distribution, platform and architecture without a loss of capabilities. Package revisions are compared separately.
+
+At the next launch the [update service](../electron/services/kernelUpgradeService.js) checks ownership, locks and free space, then saves a [cold copy](../electron/drivers/kernelSnapshot.js) on the same volume. SQLite commits the new binding and restore point together after the browser is ready. Failed or interrupted updates use a private recovery journal. Confirmed rollback restores both the old build and the matching browser data, then pins the build. Portable backups include the selected ID and policy only.
 
 ## 5. Local automation and Guarded CDP
 

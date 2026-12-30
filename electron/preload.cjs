@@ -257,6 +257,7 @@ try {
                 ipcRenderer.invoke('kernels:set-system-chrome-path', executablePath),
             selectSystemChrome: () => ipcRenderer.invoke('kernels:select-system-chrome'),
             getStatus: () => ipcRenderer.invoke('kernels:status'),
+            manageProfiles: (payload) => ipcRenderer.invoke('kernels:manage-profiles', payload),
             refreshReleases: (options) =>
                 ipcRenderer.invoke('kernels:refresh-releases', options),
             download: (version, options) =>
@@ -265,8 +266,10 @@ try {
                 ipcRenderer.invoke('kernels:cancel-download', target),
             importLocal: (mode = 'file') =>
                 ipcRenderer.invoke('kernels:import-local', mode),
+            verify: (kernelId) => ipcRenderer.invoke('kernels:verify', kernelId),
             setActive: (kernelId) =>
                 ipcRenderer.invoke('kernels:set-active', kernelId),
+            removeSuperseded: (ids) => ipcRenderer.invoke('kernels:remove-superseded', ids),
             remove: (kernelId) =>
                 ipcRenderer.invoke('kernels:remove', kernelId),
             refreshSingboxReleases: (options) =>

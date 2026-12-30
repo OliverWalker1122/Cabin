@@ -105,16 +105,18 @@ export function registerSystemIpc({
     ): Promise<string | undefined> => {
         if (options && typeof options === 'object') {
             const raw = options as Record<string, unknown>;
-            if (
-                allowManagedProxyId &&
-                typeof raw.proxyId === 'string' &&
-                raw.proxyId.trim()
-            ) {
-                return proxyManager.ensureStarted(validateId(raw.proxyId));
+            if ('proxyId' in raw) {
+                if (!allowManagedProxyId || typeof raw.proxyId !== 'string' || !raw.proxyId.trim()) {
+                    throw new Error('下载代理无效，已阻止直连');
+                }
+                const address = await proxyManager.ensureStarted(validateId(raw.proxyId));
+                if (!address?.trim()) throw new Error('下载代理无效，已阻止直连');
+                return address;
             }
             if (raw.useGlobalProxy) {
                 const gp = settingsManager.getSettings().globalProxy;
-                if (gp?.enabled && gp.address) return gp.address;
+                if (gp?.enabled && gp.address?.trim()) return gp.address;
+                throw new Error('下载代理无效，已阻止直连');
             }
             return undefined;
         }
@@ -289,13 +291,11 @@ export function registerSystemIpc({
     ipcMain.handle(
         'kernels:refresh-releases',
         async (_, options: unknown = undefined) => {
-            let proxyAddress: string | undefined;
-            if (options !== undefined) {
-                proxyAddress = await resolveDownloadProxy(options, true);
-            } else {
-                const gp = settingsManager.getSettings().globalProxy;
-                if (gp?.enabled && gp.address) proxyAddress = gp.address;
-            }
+            const global = settingsManager.getSettings().globalProxy;
+            const hasManaged = options && typeof options === 'object' && 'proxyId' in options;
+            const proxyAddress = await resolveDownloadProxy(
+                global?.enabled && !hasManaged ? { useGlobalProxy: true } : options, true,
+            );
             await kernelManager.fetchAvailableReleases(proxyAddress);
             return getKernelStatusPayload();
         },
@@ -433,8 +433,8 @@ export function registerSystemIpc({
                       ? [
                             {
                                 name: isEn
-                                    ? 'Linux Chromium Kernel'
-                                    : 'Linux Chromium 内核',
+                                    ? 'Linux browser package'
+                                    : 'Linux 浏览器内核包',
                                 extensions: ['xz', 'gz', 'zip'],
                             },
                             {
@@ -445,8 +445,8 @@ export function registerSystemIpc({
                       : [
                             {
                                 name: isEn
-                                    ? 'Windows Chromium Kernel'
-                                    : 'Windows Chromium 内核',
+                                    ? 'Windows browser package or executable'
+                                    : 'Windows 浏览器内核包或程序',
                                 extensions: ['zip', 'exe'],
                             },
                             {
@@ -480,9 +480,20 @@ export function registerSystemIpc({
         },
     );
 
-    ipcMain.handle('kernels:set-active', (_, kernelId: unknown) => {
+    ipcMain.handle('kernels:verify', async (_, kernelId: unknown) => {
+        const verified = await kernelManager.verifyForLaunch(validateString(kernelId, '内核ID'));
+        return { files: verified.files, treeSha256: verified.treeSha256, status: getKernelStatusPayload() };
+    });
+
+    ipcMain.handle('kernels:set-active', async (_, kernelId: unknown) => {
         const validKernelId = validateString(kernelId, '内核ID');
-        kernelManager.setActiveKernel(validKernelId);
+        await kernelManager.setActiveKernel(validKernelId);
+        return getKernelStatusPayload();
+    });
+
+    ipcMain.handle('kernels:remove-superseded', async (_, ids: unknown) => {
+        if (!Array.isArray(ids)) throw new Error('内核 ID 无效');
+        await kernelManager.removeSuperseded(ids);
         return getKernelStatusPayload();
     });
 
@@ -555,7 +566,7 @@ export function registerSystemIpc({
     ipcMain.handle('app:open-external', async (_, rawUrl: unknown) => {
         let url: string;
         try {
-            url = validateOfficialProjectUrl(rawUrl);
+            url = validateOfficialProjectUrl(rawUrl, kernelManager.browserCatalog.snapshot().manifest);
         } catch {
             throw new Error(isEnglishLocale() ? 'Only official project pages are allowed' : '仅允许打开官方项目页面');
         }

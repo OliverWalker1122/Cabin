@@ -4,14 +4,14 @@
 
 本文档说明浏览器隔离、代理、自动化和本地数据的实现。了解 Agent 何时自主执行、何时请本人介入，见[产品原则](product_zh.md#ai-first-的产品原则)。接入可从[第 5 节](#5-本地自动化与-guarded-cdp)读起。
 
-## 1. 安全分级双引擎
+## 1. 浏览器类型与内核家族
 
-每个环境使用独立的浏览器数据目录，可选择以下两种基于 Chromium 的浏览器实现。
+每个环境拥有独立的数据目录。`browserEngine` 保留原有两个选项。具体使用哪个发行版和协议，由环境的内核绑定和受控清单共同决定。
 
 | 引擎 | 适用场景 | 核心机制 |
 | :--- | :--- | :--- |
-| **Google 官方 Chrome（`system-chrome`）** | 高安全要求的敏感业务与主账号 | 直接调用宿主机官方签名 Chrome，具备完整的官方安全更新链路；通过独立 `user-data-dir`、代理隔离与 CDP Emulation（时区/语言/地理位置）实现环境隔离 |
-| **C++ 指纹内核（`fingerprint-chromium`）** | 需要硬件与渲染层指纹隔离的多环境场景 | 为每个环境持久化独立 32-bit 确定性种子，在浏览器 C++ 原生层完成 Canvas / WebGL / Audio / Fonts / ClientRects / 硬件参数隔离；默认采用**纯原生零扩展模式**（不自动加载未打包扩展，不注入 JS 原型链 Hook），并自动将 Ungoogled Chromium 默认搜索引擎从 `No Search` 调整为 Google 搜索 |
+| **系统浏览器（`system-chrome`）** | 日常使用，敏感场景优先使用及时更新的官方 Chrome | 隔离 `user-data-dir` 和代理。Windows 在启动时校验 Google 签名的 `chrome.exe` 和版本目录下的 `chrome.dll`。macOS 检查 Chrome 应用包的签名与发布者标识。Linux 检查系统 Chrome 或 Chromium 的属主和目录写权限，不能据此证明发行者身份。 |
+| **托管浏览器（`fingerprint-chromium`）** | 需要按环境选择内核和版本 | 历史字段名兼容原客户端。支持 Chromium 和 Gecko 发行版，使用各自的原生配置、数据目录和已验收能力。 |
 
 ## 2. Fail-Closed 代理防泄露机制
 
@@ -30,9 +30,21 @@
 
 ## 4. 供应链安全与 SHA-256 校验
 
-- 首次打开引导用户安装托管代理和指纹内核，用户也可以选择稍后安装。
-- `sing-box` 与 `fingerprint-chromium` 均由用户在应用「设置 → 组件」内按需下载，仅允许通过 HTTPS 访问 GitHub 官方域名白名单，并在解压前强制比对 GitHub Release 官方 SHA-256 摘要；校验不通过将立即中止并清理临时文件。
-- 所有下载的内核统一存放于 `<数据目录>/kernels/`，与环境数据 `<数据目录>/environments/` 保持同一目录树，便于整体备份与迁移。
+- 首次引导只处理有明确推荐记录的组件。当前没有推荐指纹内核，手动选项包含历史兼容版 148 和[清单](../electron/domain/kernelManifest.json)中 Windows 与 Linux x64 的两款预览版。安装预览版不会将其设为默认。
+- [浏览器版本清单](browser-catalog_zh.md)单独签名发布。客户端内置允许的仓库、驱动和签名信任根。联网检查只请求一份公共清单，自动检查默认关闭。通过验签后，下载、启动和升级共用本机缓存。清单不包含环境数据，也不能更改系统 Chrome 或 sing-box。
+- 在「设置 → 组件」按需下载。归档须通过 GitHub 官方域名限制、大小和 SHA-256 核对。指纹内核安装在独立目录，成功时原子写入 `<数据目录>/kernels/manifest.json`。登记、选为新环境默认和更换已有环境是三个独立操作。
+- [版本策略](../electron/domain/kernelPolicy.js)按发行方、版本、修订、系统和架构选择具体包。源码公开、构建来源、实际文件、功能验收和安全审查分开记录。在「设置 → 组件」展开浏览器详情，可核对特定提交的源码补丁、构建证明和归档摘要。未核验来源的本地文件不允许启动，未匹配清单的压缩包不解压。
+- [环境绑定](../electron/services/environmentService.ts)保留 `browserEngine`，由 `kernelId` 固定指纹内核。旧行首次迁移时锁定当时的默认 ID。没有默认时仍保持未绑定。新环境可以指定 ID。运行中不能换核，回收站中的引用也会阻止移除。缺失版本需恢复原包或在详情中改选。组件页可以主动校验文件。发现文件异常后，关闭使用该版本的环境，重新安装相同发行版。新目录校验通过后更新登记，保留原目录和已有绑定。
+- [启动适配器](../electron/drivers/browserAdapter.js)复核受管浏览器的入口和安装文件树，使用当前可信清单的摘要，撤销优先于固定版本。每次启动重新检查，同一安装的并发检查共用一次读取。启动前再次确认版本、目录和代理与核验前一致。
+- [能力表](../electron/domain/browserControl.js)按发行方选择协议。[原生配置](../electron/domain/camouConfig.js)只传入该版本支持的参数。Camouwolf 通过现有 Guarded CDP 控制。Camoucat 仅允许无代理桌面使用，由[私有 Juggler 管道](../electron/drivers/camoucat.js)完成启动确认、打开链接和关闭，无调试端口。绑定手动、托管或全局代理，或请求 CDP 自动化，都会拦截启动。BiDi 留在隔离测试中。
+- 两个预览版分别使用环境下的 `.cabin-camouwolf` 和 `.cabin-camoucat`，拒绝将这些目录重定向到其他位置。切换发行方不迁移登录数据，回到原内核即可使用原目录。独立目录不构成系统级权限隔离。详见[核验证据与边界](kernel-evaluation_zh.md)。
+- 已配对的桌面 CLI 可用 `kernels` 查可选 ID。启用本机 API 后，授权客户端也可读取状态中的 `kernels`，通过 `manage_profile` 的 `create` 操作传入 `browserEngine: "fingerprint-chromium"` 和 `kernelId`。带 API 访问权限的 CLI 可用 `node cli/cabin.mjs create --name NAME --kernel ID`。配对权限不因此获得创建权限。独立无桌面服务仍只支持系统 Chrome。
+
+### 版本库与环境升级
+
+同一构建由所有环境共享，环境单独保存当前版本、[升级策略](../electron/domain/kernelUpdates.js)和待升级版本。默认策略只在新建时复制。原有环境迁移为提醒确认。自动跟随只选择同一发行版、同一平台下通过审核且保留所需能力的更新版本，修订号单独比较。
+
+[升级服务](../electron/services/kernelUpgradeService.js)在下次启动前复核占用和可用空间，创建同盘[冷备份](../electron/drivers/kernelSnapshot.js)。新内核进入就绪状态后，SQLite 一次写入版本绑定和恢复点。失败或中断时使用本机操作记录恢复。手动回滚需要确认，会同时恢复旧版本和旧数据，随后固定版本。可移植配置只传递实际绑定和策略。详见[环境升级与回滚](kernel-evaluation_zh.md#一个环境如何升级和回滚)。
 
 ## 5. 本地自动化与 Guarded CDP
 

@@ -1,3 +1,6 @@
+import { KernelUpdatePolicyField } from '../common/KernelUpdatePolicyField';
+import { KernelUpdateActions } from './KernelUpdateActions';
+import type { KernelStatus, KernelUpdatePolicy } from '../../types';
 import { useDraftField } from '../../hooks/useDraftField';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -32,7 +35,9 @@ import {
 import { environmentApi } from '../../services';
 import { useNotification } from '../../contexts/NotificationContext';
 import { useDetailsKeyboard } from '../../hooks/useDetailsKeyboard';
-import { tr, useI18n } from '../../i18n';
+import { useI18n } from '../../i18n';
+import { cleanIpcError } from '../settings/settingsShared';
+import { useSettings } from '../../contexts/SettingsContext';
 import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import TagEditor from '../common/TagEditor';
 import InfoTip from '../common/InfoTip';
@@ -59,31 +64,20 @@ interface EnvironmentDetailsPanelProps {
     groups: string[];
     overlay: boolean;
     hasFingerprintKernel?: boolean;
+    kernelStatus?: KernelStatus | null;
+    onRefresh: () => Promise<void>;
     onClose: () => void;
     onLaunch: (id: string) => Promise<void>;
     onStop: (id: string) => Promise<void>;
     onClone?: (id: string) => Promise<void>;
     onInspectHealth?: (env: ChromeEnvironment) => void;
     onDelete: (env: ChromeEnvironment) => void;
-    onSave: (id: string, data: Partial<ChromeEnvironment>) => Promise<void>;
+    onSave: (id: string, data: Partial<ChromeEnvironment>) => Promise<ChromeEnvironment | undefined>;
     onRegenerateFingerprint?: (id: string) => Promise<void>;
     onInspectProxyLogs?: (proxyId: string) => void;
     onInspectAuditLogs?: (profileId: string) => void;
     onOpenCookieTransfer?: (mode: 'import' | 'export') => void;
     onOpenHumanTyping?: () => void;
-}
-
-function cleanError(error: unknown): string {
-    if (error instanceof Error) {
-        return error.message.replace(
-            /^Error invoking remote method '[^']+': (?:Error: )?/,
-            '',
-        );
-    }
-    return tr(
-        '保存失败，请检查输入后重试。',
-        'Save failed. Please check your input and try again.',
-    );
 }
 
 const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
@@ -93,6 +87,8 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
     groups,
     overlay,
     hasFingerprintKernel = false,
+    kernelStatus,
+    onRefresh,
     onClose,
     onLaunch,
     onStop,
@@ -107,7 +103,8 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
     onOpenHumanTyping,
 }) => {
     const styles = useEnvironmentDetailsStyles();
-    const { isEn, t } = useI18n();
+    const { isEn, t, locale } = useI18n();
+    const cleanError = (error: unknown) => cleanIpcError(error, locale);
     const keyboardProps = useDetailsKeyboard(overlay, onClose);
     const { showNotification } = useNotification();
 
@@ -128,6 +125,8 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
         environment.browserEngine || 'system-chrome',
         environment.id,
     );
+    const [updatePolicy, setUpdatePolicy] = useDraftField<KernelUpdatePolicy>(environment.kernelUpdatePolicy || 'notify', environment.id);
+    const [kernelId, setKernelId] = useDraftField(environment.kernelId || '', environment.id);
     const [fingerprintConfig, setFingerprintConfig] = useDraftField<
         FingerprintConfig | undefined
     >(environment.fingerprintConfig, environment.id);
@@ -232,6 +231,8 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
         startupUrl.trim() !== (environment.startupUrl || '') ||
         notes.trim() !== (environment.notes || '') ||
         browserEngine !== (environment.browserEngine || 'system-chrome') ||
+        (browserEngine === 'fingerprint-chromium' && updatePolicy !== (environment.kernelUpdatePolicy || 'notify')) ||
+        (browserEngine === 'fingerprint-chromium' && kernelId !== (environment.kernelId || '')) ||
         JSON.stringify(fingerprintConfig || null) !==
             JSON.stringify(environment.fingerprintConfig || null);
 
@@ -247,6 +248,8 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
         setStartupUrl(environment.startupUrl || '');
         setNotes(environment.notes || '');
         setBrowserEngine(environment.browserEngine || 'system-chrome');
+        setUpdatePolicy(environment.kernelUpdatePolicy || 'notify');
+        setKernelId(environment.kernelId || '');
         setFingerprintConfig(environment.fingerprintConfig);
         setSaveError('');
     };
@@ -267,6 +270,11 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
             setRegenerating(false);
         }
     };
+
+    const { settings } = useSettings();
+    const selectedKernel = kernelStatus?.installedKernels.find(item => item.id === kernelId && item.selectable);
+    const proxyConflict = browserEngine === 'fingerprint-chromium' && selectedKernel?.supportsProxy === false &&
+        Boolean(proxyId || proxy.trim() || settings.globalProxy?.enabled);
 
     const handleSave = async (event: React.FormEvent) => {
         event.preventDefault();
@@ -289,6 +297,13 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
             return;
         }
 
+        if (browserEngine === 'fingerprint-chromium' &&
+            (environment.browserEngine !== browserEngine || kernelId !== (environment.kernelId || '')) &&
+            !selectedKernel) {
+            setSaveError(t('请选择已安装且通过核验的内核。', 'Choose an installed, verified browser build.'));
+            return;
+        }
+
         const payload: Partial<ChromeEnvironment> = {
             name: name.trim(),
             groupName: groupName.trim(),
@@ -301,6 +316,12 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
 
         if (browserEngine !== (environment.browserEngine || 'system-chrome')) {
             payload.browserEngine = browserEngine;
+        }
+        if (browserEngine === 'fingerprint-chromium' && updatePolicy !== (environment.kernelUpdatePolicy || 'notify')) {
+            payload.kernelUpdatePolicy = updatePolicy;
+        }
+        if (browserEngine === 'fingerprint-chromium' && kernelId && kernelId !== environment.kernelId) {
+            payload.kernelId = kernelId;
         }
         if (
             fingerprintConfig &&
@@ -315,6 +336,12 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
             (!proxyId &&
                 (proxy.trim() !== (environment.proxy || '') ||
                     proxyLabel.trim() !== (environment.proxyLabel || '')));
+        if (proxyConflict && (payload.kernelId || payload.browserEngine ||
+            proxyId !== (environment.proxyId || '') || proxy.trim() !== (environment.proxy || ''))) {
+            setSaveError(t('所选内核暂不支持代理，请保留代理并选择其他内核。',
+                'This browser cannot use a proxy yet. Keep the proxy and select another browser.'));
+            return;
+        }
         if (proxyChanged) {
             payload.proxyId = proxyId;
             if (!proxyId) {
@@ -326,7 +353,9 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
         try {
             setSaving(true);
             setSaveError('');
-            await onSave(environment.id, payload);
+            const saved = await onSave(environment.id, payload);
+            // During a staged upgrade the target is pending and the old build is still bound.
+            if (saved && payload.kernelId) setKernelId(saved.kernelId || '');
             showNotification(
                 'success',
                 isEn
@@ -683,7 +712,22 @@ const EnvironmentDetailsPanel: React.FC<EnvironmentDetailsPanelProps> = ({
                     isRunning={environment.isRunning}
                     hasFingerprintKernel={hasFingerprintKernel}
                     browserEngine={browserEngine}
-                    onBrowserEngineChange={setBrowserEngine}
+                    kernelStatus={kernelStatus}
+                    kernelId={kernelId}
+                    onKernelChange={setKernelId}
+                    updateControls={<>
+                        <KernelUpdatePolicyField value={updatePolicy} onChange={setUpdatePolicy}
+                            disabled={environment.isRunning || environment.recoveryRequired} />
+                        <KernelUpdateActions profile={environment} status={kernelStatus}
+                            dirty={isDirty || saving} onRefresh={onRefresh} />
+                    </>}
+                    proxyConflict={proxyConflict}
+                    onBrowserEngineChange={(engine) => {
+                        setBrowserEngine(engine);
+                        if (engine === 'fingerprint-chromium' && !kernelId) {
+                            setKernelId(kernelStatus?.activeKernelId || '');
+                        }
+                    }}
                     fingerprintConfig={fingerprintConfig}
                     onFingerprintConfigChange={setFingerprintConfig}
                     canRegenerate={Boolean(onRegenerateFingerprint)}

@@ -659,6 +659,7 @@ export function createAutomationBackend({
             return {
                 status: 'ok',
                 version: appVersion,
+                kernels: chromeManager.listKernelOptions?.() || [],
                 ...(runtimeInfo ? { runtime: runtimeInfo() } : {}),
                 cdpEndpoint: baseUrl,
                 mcpEndpoint: `${baseUrl}/mcp`,
@@ -1192,6 +1193,7 @@ export function createAutomationBackend({
                     input.notes || '',
                     {
                         browserEngine: input.browserEngine,
+                        ...(input.kernelId ? { kernelId: input.kernelId } : {}),
                         proxyId: input.proxyId,
                         tags: input.tags,
                     },

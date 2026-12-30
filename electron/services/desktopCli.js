@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CliAccess } from './cliAccess.js';
+import { connectGuardedBrowser } from '../drivers/browserAdapter.js';
 import { createDeviceKeyStore } from '../repositories/vaultRepository.js';
 
 function display(text) {
@@ -111,6 +112,7 @@ export function createDesktopCli({
     windows,
     assistance,
     getToken,
+    getRunningProvider,
     listenCli,
     home,
 }) {
@@ -138,18 +140,15 @@ export function createDesktopCli({
             return createClient({ base: 'http://127.0.0.1:' + port, token })(route, body);
         },
         connect: async (profileId, client) => {
-            const { chromium } = await (app.isPackaged
+            const playwright = await (app.isPackaged
                 ? import(pathToFileURL(path.join(resources, 'playwright-core', 'index.mjs')).href)
                 : import('playwright-core'));
             const { port, token } = endpoint();
-            return chromium.connectOverCDP(
-                'ws://127.0.0.1:' + port + '/devtools/browser/' + profileId,
-                {
-                    headers: { Authorization: 'Bearer ' + token, 'X-Cabin-Client': client },
-                    noDefaults: true,
-                    timeout: 10000,
-                },
-            );
+            return connectGuardedBrowser({
+                provider: getRunningProvider(profileId),
+                playwright, port, profileId,
+                headers: { Authorization: 'Bearer ' + token, 'X-Cabin-Client': client },
+            });
         },
         onChange: () => windows.send('cli-access-changed'),
     });

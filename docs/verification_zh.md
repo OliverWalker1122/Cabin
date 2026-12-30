@@ -18,11 +18,46 @@ Cabin 使用五层验证，分别覆盖单元与集成、离线浏览器安全�
 
 构建后可运行 `npm run test:settings` 验证首次引导更改统一数据目录、组件安装与失败重试、默认安全开关、默认仅改指向切换（不复制数据）、无覆盖切换到已有 Cabin 目录，以及可选全量复制迁移（含浏览器环境与内核自动重定位及加密密钥恢复）。该测试使用临时目录和模拟组件下载，不会下载真实组件或修改现有用户配置。
 
+### 环境升级与回滚
+
+- `node --test tests/kernelUpdates.test.js tests/kernelUpdateStorage.test.js` 使用模拟发行包、普通文本目录和内存 SQLite，验证策略选择、修订号、旧数据库迁移、回收站引用、并发清理、快照完整性、就绪失败、恢复中断和手动回滚。不会启动浏览器。
+- `npm run test:settings` 通过桌面设置页切换新环境的升级策略，重用目录迁移测试的同一条环境记录，检查已有策略、私有状态保护与迁移后的持久化。
+- 下面的预览验收验证真实包启动、复用数据、运行中跳过批量修改和预览版不会自动升级。实际同源升级仍需两个通过准入的同源构建。单版本重启、跨品牌切换和模拟文件测试都不能替代这一项。
+
+### 按具体内核复核
+
+同一发行方有多个可用版本时，`--preview` 必须传完整 ID，例如 `npm run test:e2e -- --no-build --preview=camouwolf-158.0.8127.36-2-win32-x64`。已有核验缓存时，可用 `npm run test:settings -- --reuse-preview=camouwolf` 原地读取安装目录，验证新建、详情和批量升级策略，不重复解压或启动内核。
+
+经授权进行 L4 外网验收时，`npm run audit:live -- --kernel-id=<完整构建ID> --proxy="<已授权的代理名>"` 只使用上述预览目录的同一环境。它必须已绑定该版本、处于关闭状态且无待办升级。命令核验构建并要求代理和 Guarded CDP 均受支持，拒绝切换到默认内核、用户环境、多代理或直接调试模式。检测站会在此测试环境写入站点数据。外网结果须与本地模拟测试分别记录。
+
+在完成构建后，`npm run test:settings -- --browser-archive="<受控归档绝对路径>"` 可进一步验证真实包的本地导入、默认项保持、界面选版、补丁及构建证明链接和删除保护。测试还向隔离目录写入额外文件，检查手动校验能否发现异常、重新导入同版本后能否保留环境绑定和旧目录。使用上游原文件名。只模拟系统文件选择框，不启动导入的程序。导入 Camoucat 时，还会启用测试用全局代理，检查新建环境的按钮是否禁用，以及原代理设置是否保留。Windows 双引擎 L2 还会清空临时默认设置，确认两个环境都能使用各自绑定的同一版本。
+
+验证桌面预览版时，先按项目流程完成构建，再运行 `npm run test:e2e -- --no-build --preview-archive="<受控 ZIP 绝对路径>"`。Windows 必须从此监督入口启动。每个 Windows x64 版本首次导入一次。重测用 `npm run test:e2e -- --no-build --preview=camouwolf` 或 `--preview=camoucat`。两者共用一个固定的 Cabin 测试环境，按发行方分开原生数据。复用时重新校验内核文件，若再次指定 ZIP 也会校验原包。测试连续启动两次，核对本机测试页的语言、时区、核心数及本轮唯一的存储值。Camouwolf 使用本机模拟 HTTP 代理，随后保持目标服务器在线并切断代理，要求导航失败且目标直连次数为零。Camoucat 在进程创建前分别拒绝手动代理、全局代理和 CDP 请求，只在无代理时通过私有管道操作。未指定测试盘时，预览安装和环境放在项目的 `.tmp/browser-tests` 中。测试不会使用个人浏览器配置。
+
+以下是维护者对具体版本的独立检查。先核对[受控清单](../electron/domain/kernelManifest.json)中的文件名、大小、SHA-256 与来源，再在隔离目录中解压。`ARCHIVE` 和 `ENTRY` 分别指向上游归档和已解压的入口。第一条命令调用已配置的 GitHub CLI（`gh attestation verify`）核验候选包，随后复核文件树，不会启动浏览器。按目标平台选择 `--platform`、`--arch`，历史 148 会明确报告没有取得构建来源证明。
+
+```sh
+node scripts/verify-kernel-package.mjs --platform linux --arch x64 --archive "$ARCHIVE" --executable "$ENTRY"
+node scripts/verify-linux-kernel.mjs --provider camouwolf --root "$WOLF_ROOT" --inspect-dns
+node scripts/verify-linux-kernel.mjs --provider camoucat --root "$CAT_ROOT" --inspect-dns
+node scripts/verify-linux-kernel.mjs --provider camoucat --root "$CAT_ROOT" --inspect-dns --bidi
+```
+
+后三条仅适用于支持非特权用户命名空间的原生 Linux x64。以普通用户运行，需要 Node.js 22 或更高版本、项目依赖、Bubblewrap、util-linux 和 iproute2。`WOLF_ROOT` 与 `CAT_ROOT` 各自指向与相应主程序同级的目录。浏览器在无外网的独立沙箱内，工作进程会检查回环网络及权限。未通过时终止测试，不回退到宿主网络。DNS 接收器只存在于临时网络空间内。
+
+Camoucat 命令可加 `--desktop`，用实际桌面管道在无代理阶段验证两次启动和存储。代理阶段仍用实验驱动，不能由这项测试推断桌面可以使用代理。不要与 `--bidi` 同用。
+
+Camouwolf 命令可加 `--guarded`，在同一隔离网络中另测真实 Guarded CDP 中继。要求拒绝未授权和并发连接、拦截隐身上下文、支持框架内操作、接管后恢复同一标签页，并在收到模拟代理故障通知后撤销连接和阻止重连。
+
+验收依次验证页面操作、无代理对照、模拟代理和切断代理后的行为。`--inspect-dns` 按类别报告本地解析，省略时只检查 UDP 计数。Camoucat 当前在本机名未映射时应报失败。为验证原因，可另加 `--map-hostname` 对比，映射只写入沙箱。两次结果均须保留，不能用后者覆盖原始失败。详见[分平台记录](kernel-evaluation_zh.md#linux-断网实验)。
+
 ## 验收与发布要求
 
 ### Windows 本机浏览器测试
 
-用 `npm run test:probe -- --slot=1 --repeat=2` 在真实 Chrome 里连续验证两次页面交互。诊断配置固定在 `~/.cache/cabin-browser-tests/<平台>/slot-1` 和 `slot-2`。每次测试使用独立的浏览器上下文，结束时关闭自己启动的浏览器。需要验证全新配置时使用受监督的 L2 套件。不要删除已有用户配置或把个人数据放入测试目录。
+可在仓库根目录的 `.cabin-test-drive.local` 写一个盘符，例如 `E:`。该文件仅在本机使用，不纳入 Git。Windows 监督器将临时文件放到 `E:\CabinBrowserTests\session`，固定预览环境与安装位于同级的 `preview-win32-x64`。检测不到指定盘、目录被重定向、上次清理未完成或空间不足时中止，不切换磁盘。带原包的验收预留 12 GiB，普通测试预留 2 GiB。父进程等测试退出后清理临时目录，保留固定配置和已校验的安装。首次运行、隔离与篡改修复等需要空白数据的用例仍使用受保护的独立目录。
+
+用 `npm run test:probe -- --slot=1 --repeat=2` 在真实 Chrome 里连续验证两次页面交互。固定诊断槽是 `probes\slot-1` 和 `probes\slot-2`。未指定测试盘时沿用 `~/.cache/cabin-browser-tests/<平台>/`。`--repeat` 在同一进程和诊断槽内逐轮创建、关闭隔离的浏览器上下文，全部结束后再关闭浏览器。需要验证全新配置时使用受监督的 L2 套件。不要删除已有用户配置或把个人数据放入测试目录。
 
 本机无法读取 Security 审计时，监督器会在运行测试前、每次许可前后和结束时只读检查账户。发现账户已锁定、错误密码计数非零或状态无法确认时，会阻断浏览器测试。可运行 `powershell.exe -NoProfile -File scripts/windows-browser-audit.ps1 -Mode Account` 查看状态。计数采样无法确定失败来源，不能当作零事件审计报告。
 
@@ -47,6 +82,12 @@ Windows 的 L2、L3 和 L4 直接通过表中的 npm 命令在本机或 GitHub �
 | PixelScan | 站点报告 inconsistent（`masking=detected, automation=none, proxy=none`） | 站点报告 consistent（`masking=none, automation=none, proxy=none`） |
 
 表中八组观测均来自同一台 Windows 机器和一条代理。掩蔽判定来自 PixelScan，每个站点报告的指标以表格为准。其他系统、代理与浏览器版本需分别验证；遇到人机验证单列为 CAPTCHA/Challenge。
+
+## 浏览器签名清单验收
+
+- `node --test tests/browserCatalog.test.js tests/kernelUpdates.test.js` 用隔离信任根检验签名、工作流、准入、旧序号、缓存丢失、撤销和试启动恢复。样本使用合成文件哈希，生产信任根必须拒绝它。
+- `npm run catalog -- check` 离线检查待发布计划和逐包记录。联网运行 `npm run catalog -- audit --bundled` 复核已纳入清单且有证明的公开构建，无需重新下载归档。来源核验与系统实机验收分别记录。
+- 在受监督的 `npm run test:settings -- --reuse-preview=camouwolf` 验证初始内置清单和联网开关。使用已有测试安装时，按[独立发布说明](browser-catalog_zh.md)复用同一环境。生产签名及发布后的首次在线刷新另行验收。
 
 ## 3. 自动化构建与发布
 

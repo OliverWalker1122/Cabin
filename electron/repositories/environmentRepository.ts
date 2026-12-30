@@ -14,7 +14,8 @@ import {
     normalizeEnvironmentTags,
     parseStoredEnvironmentTags,
 } from '../domain/environmentTags.js';
-import { resolveProfileDataDir } from '../domain/storagePathPolicy.js';
+import { kernelUpdatePolicy, publicKernelState, readKernelState } from '../domain/kernelUpdates.js';
+import { isSameDirectory, resolveProfileDataDir } from '../domain/storagePathPolicy.js';
 import {
     executeDeleteGroup,
     executeRenameGroup,
@@ -54,6 +55,17 @@ export interface ChromeEnvironment {
     language?: string;
     startupUrl?: string;
     browserEngine?: BrowserEngineType;
+    kernelId?: string;
+    kernelUpdatePolicy?: 'auto' | 'notify' | 'pinned';
+    pendingKernelId?: string;
+    failedKernelId?: string;
+    deferredKernelId?: string;
+    rollbackForKernelId?: string;
+    rollbackBytes?: number;
+    cleanupPending?: boolean;
+    rollbackKernelId?: string;
+    rollbackAt?: string;
+    recoveryRequired?: boolean;
     fingerprintConfig?: FingerprintConfig;
     createdAt: string;
     lastUsed: string;
@@ -78,6 +90,9 @@ export interface DBEnvironment {
     language?: string;
     startupUrl?: string;
     browserEngine?: string;
+    kernelId?: string;
+    kernelUpdatePolicy?: 'auto' | 'notify' | 'pinned';
+    kernelState?: string | null;
     fingerprintConfig?: string;
     createdAt: string;
     lastUsed: string;
@@ -115,6 +130,8 @@ const ALLOWED_UPDATE_COLUMNS = new Set([
     'language',
     'startupUrl',
     'browserEngine',
+    'kernelId',
+    'kernelUpdatePolicy',
     'fingerprintConfig',
 ]);
 
@@ -124,6 +141,7 @@ const ALLOWED_UPDATE_COLUMNS = new Set([
  */
 export class EnvironmentRepository {
     private readonly db: Database.Database;
+    private readonly profilesRoot: string;
     private readonly binaryStore: Store<{ chromeExecutablePath: unknown }>;
 
     private readonly proxyAddresses: import('./settingsRepository.js').SettingsManager['proxyAddresses'];
@@ -133,6 +151,7 @@ export class EnvironmentRepository {
         proxyAddresses: import('./settingsRepository.js').SettingsManager['proxyAddresses'];
         defaultChromeExecutable?: string;
     }) {
+        this.profilesRoot = path.resolve(options.appDataPath, 'environments');
         this.proxyAddresses = options.proxyAddresses;
         const dbPath = path.join(options.appDataPath, 'chrome-environments.db');
         this.db = new Database(dbPath);
@@ -289,6 +308,15 @@ export class EnvironmentRepository {
             if (!hasCol('browserEngine')) {
                 this.db.exec('ALTER TABLE environments ADD COLUMN browserEngine TEXT');
             }
+            if (!hasCol('kernelId')) {
+                this.db.exec('ALTER TABLE environments ADD COLUMN kernelId TEXT');
+            }
+            if (!hasCol('kernelUpdatePolicy')) {
+                this.db.exec("ALTER TABLE environments ADD COLUMN kernelUpdatePolicy TEXT NOT NULL DEFAULT 'notify'");
+            }
+            if (!hasCol('kernelState')) {
+                this.db.exec('ALTER TABLE environments ADD COLUMN kernelState TEXT');
+            }
             if (!hasCol('fingerprintConfig')) {
                 this.db.exec('ALTER TABLE environments ADD COLUMN fingerprintConfig TEXT');
             }
@@ -300,6 +328,44 @@ export class EnvironmentRepository {
         }
     }
 
+    // NULL identifies old rows only. An empty ID means there was no default
+    // when this profile was created or migrated. Never bind it on a later boot.
+    public pinLegacyKernels(activeId: string | null): void {
+        this.db.prepare(
+            "UPDATE environments SET kernelId = ? WHERE browserEngine = 'fingerprint-chromium' AND kernelId IS NULL",
+        ).run(activeId ?? '');
+    }
+
+    // Include the recycle bin. Restoring an environment also restores its version.
+    public countKernelReferences(kernelId: string): number {
+        const row = this.db.prepare(`
+            SELECT COUNT(*) AS n FROM environments WHERE
+                (browserEngine = 'fingerprint-chromium' AND kernelId = ?) OR
+                (kernelState IS NOT NULL AND CASE WHEN json_valid(kernelState) THEN
+                    ? IN (json_extract(kernelState, '$.pending'), json_extract(kernelState, '$.rollback.from'),
+                          json_extract(kernelState, '$.operation.from'), json_extract(kernelState, '$.operation.to'))
+                    ELSE 1 END)
+        `).get(kernelId, kernelId) as { n: number };
+        return row.n;
+    }
+
+    public getKernelState(id: string) {
+        const row = this.db.prepare('SELECT kernelState FROM environments WHERE id = ? AND deletedAt IS NULL')
+            .get(id) as Pick<DBEnvironment, 'kernelState'> | undefined;
+        if (!row) throw new Error('环境不存在或已移入回收站');
+        return readKernelState(row.kernelState);
+    }
+
+    public commitKernelState(id: string, expectedId: string, state: object, nextId = expectedId,
+        policy?: ChromeEnvironment['kernelUpdatePolicy']): void {
+        const result = this.db.prepare(`
+            UPDATE environments SET kernelId = ?, kernelState = ?,
+                kernelUpdatePolicy = COALESCE(?, kernelUpdatePolicy)
+            WHERE id = ? AND kernelId = ? AND deletedAt IS NULL AND browserEngine = 'fingerprint-chromium'
+        `).run(nextId, JSON.stringify(state), policy ? kernelUpdatePolicy(policy) : null, id, expectedId);
+        if (result.changes !== 1) throw new Error('升级期间环境绑定发生变化，请重新检查');
+    }
+
     public hydrateEnvironment(
         dbEnv: DBEnvironment,
         isRunning: boolean,
@@ -307,17 +373,22 @@ export class EnvironmentRepository {
         const {
             // Backward compatibility: strip legacy column if present in older local SQLite files
             walletAddress: _legacyWalletAddress,
+            kernelState,
             ...rest
         } = dbEnv as DBEnvironment & { walletAddress?: string };
         void _legacyWalletAddress;
         const addresses = this.proxyAddresses;
         return {
             ...rest,
+            ...publicKernelState(kernelState), // private paths and snapshot IDs stay in SQLite
+            kernelUpdatePolicy: dbEnv.kernelUpdatePolicy === 'auto' || dbEnv.kernelUpdatePolicy === 'pinned'
+                ? dbEnv.kernelUpdatePolicy : 'notify',
             get proxy() { return dbEnv.proxy ? addresses.open(dbEnv.id, dbEnv.proxy) : undefined; },
             tags: parseStoredEnvironmentTags(dbEnv.tags),
-            browserEngine: normalizeBrowserEngine(
-                dbEnv.browserEngine,
-            ) as BrowserEngineType,
+            // Preserve unknown non-empty engines for repair. The launch
+            // adapter must reject them instead of opening this data in Chrome.
+            browserEngine: (dbEnv.browserEngine || 'system-chrome') as BrowserEngineType,
+            kernelId: dbEnv.browserEngine === 'fingerprint-chromium' ? dbEnv.kernelId || undefined : undefined,
             fingerprintConfig: parseFingerprintConfigJson(
                 dbEnv.fingerprintConfig,
             ) as FingerprintConfig | undefined,
@@ -373,8 +444,8 @@ export class EnvironmentRepository {
         this.db
             .prepare(
                 `INSERT INTO environments
-                (id, name, groupName, notes, dataDir, tags, proxy, proxyId, proxyLabel, userAgent, timezone, language, startupUrl, browserEngine, fingerprintConfig, createdAt, lastUsed)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                (id, name, groupName, notes, dataDir, tags, proxy, proxyId, proxyLabel, userAgent, timezone, language, startupUrl, browserEngine, kernelId, kernelUpdatePolicy, fingerprintConfig, createdAt, lastUsed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
                 env.id,
@@ -391,6 +462,8 @@ export class EnvironmentRepository {
                 env.language ?? null,
                 env.startupUrl ?? null,
                 env.browserEngine,
+                env.browserEngine === 'fingerprint-chromium' ? env.kernelId ?? '' : null,
+                kernelUpdatePolicy(env.kernelUpdatePolicy),
                 JSON.stringify(env.fingerprintConfig),
                 env.createdAt,
                 env.lastUsed,
@@ -416,6 +489,7 @@ export class EnvironmentRepository {
         data: Partial<ChromeEnvironment>,
         fpDefaults: ReturnType<typeof normalizeDefaultFingerprintSettings>,
         isRunning: boolean,
+        nextState?: object,
     ): ChromeEnvironment {
         const env = this.db
             .prepare('SELECT * FROM environments WHERE id = ?')
@@ -445,6 +519,12 @@ export class EnvironmentRepository {
             } else if (key === 'browserEngine') {
                 updates.push(`${key} = ?`);
                 params.push(normalizeBrowserEngine(value));
+            } else if (key === 'kernelUpdatePolicy') {
+                updates.push('kernelUpdatePolicy = ?');
+                params.push(kernelUpdatePolicy(value));
+            } else if (key === 'kernelId') {
+                updates.push('kernelId = ?');
+                params.push(value || '');
             } else if (key === 'fingerprintConfig') {
                 updates.push(`${key} = ?`);
                 params.push(
@@ -469,6 +549,10 @@ export class EnvironmentRepository {
             params.push(JSON.stringify(generateFingerprintConfig(fpDefaults)));
         }
 
+        if (nextState !== undefined) {
+            updates.push('kernelState = ?');
+            params.push(JSON.stringify(nextState));
+        }
         if (updates.length === 0) {
             return this.hydrateEnvironment(env, isRunning);
         }
@@ -543,6 +627,16 @@ export class EnvironmentRepository {
                 .run(cutoffIso);
         }
         return envs;
+    }
+
+    public assertKernelDataOwner(profile: ChromeEnvironment): void {
+        const expected = path.join(this.profilesRoot, profile.id.slice(0, 8));
+        if (!/^[a-f0-9]{8}$/i.test(path.basename(expected)) || !isSameDirectory(expected, profile.dataDir) ||
+            !fs.lstatSync(this.profilesRoot).isDirectory() ||
+            this.db.prepare('SELECT 1 FROM environments WHERE id <> ? AND dataDir = ? COLLATE NOCASE LIMIT 1')
+                .get(profile.id, profile.dataDir)) {
+            throw new Error('无法确认环境目录独占归属，已阻止升级');
+        }
     }
 
     public hasDataDir(directory: string): boolean {

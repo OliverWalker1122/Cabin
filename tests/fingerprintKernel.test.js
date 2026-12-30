@@ -109,78 +109,26 @@ test('normalizers safely fall back on invalid or legacy values', () => {
     assert.equal(defaults.spoofing.canvas, true);
 });
 
-test('normalizeGitHubReleases supports Windows, macOS (.dmg) and Linux (.tar.xz) assets with SHA-256', () => {
-    const shaWin = 'a'.repeat(64);
-    const shaMac = 'b'.repeat(64);
-    const shaLinux = 'c'.repeat(64);
-    const mockApi = [
-        {
-            tag_name: '150.0.7871.186',
-            published_at: '2026-10-02T14:02:29Z',
-            assets: [
-                {
-                    name: 'ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip',
-                    browser_download_url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/150/win.zip',
-                    digest: `sha256:${shaWin}`,
-                    size: 193000000,
-                },
-                {
-                    name: 'ungoogled-chromium-150.0.7871.186-1-x86_64_linux.tar.xz',
-                    browser_download_url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/150/linux.tar.xz',
-                    digest: `sha256:${shaLinux}`,
-                    size: 145000000,
-                },
-            ],
-        },
-        {
-            tag_name: '148.0.7778.215',
-            published_at: '2026-06-21T04:34:00Z',
-            assets: [
-                {
-                    name: 'ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip',
-                    browser_download_url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/148/win.zip',
-                    digest: `sha256:${shaWin}`,
-                    size: 189000000,
-                },
-                {
-                    name: 'ungoogled-chromium_148.0.7778.215-1.1_macos.dmg',
-                    browser_download_url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/148/mac.dmg',
-                    digest: `sha256:${shaMac}`,
-                    size: 140000000,
-                },
-                {
-                    name: 'ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz',
-                    browser_download_url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/148/linux.tar.xz',
-                    digest: `sha256:${shaLinux}`,
-                    size: 141000000,
-                },
-            ],
-        },
-    ];
-
-    const winList = normalizeGitHubReleases(mockApi, 'win32');
-    assert.equal(winList.length, 2);
-    assert.equal(winList[0].sourceAuditable, false);
-    assert.equal(winList[1].sourceAuditable, true);
-    assert.equal(winList[1].recommended, true);
-
-    // macOS only shows releases that actually ship a macos.dmg asset
-    const macList = normalizeGitHubReleases(mockApi, 'darwin');
-    assert.equal(macList.length, 1);
-    assert.equal(macList[0].version, '148.0.7778.215');
-    assert.equal(macList[0].sha256, shaMac);
-    assert.equal(macList[0].sourceAuditable, true);
-    assert.equal(macList[0].recommended, true);
-
-    const linuxList = normalizeGitHubReleases(mockApi, 'linux');
-    assert.equal(linuxList.length, 2);
-    assert.match(linuxList[0].assetName, /linux\.tar\.xz$/);
-    assert.equal(linuxList[1].recommended, true);
-
-    // Curated manifest covers all three platforms
-    assert.ok(getCuratedFingerprintReleases('win32').length >= 1);
-    assert.ok(getCuratedFingerprintReleases('darwin').length >= 1);
-    assert.ok(getCuratedFingerprintReleases('linux').length >= 1);
+test('GitHub cannot promote a delayed-source, unsigned or substituted release by list position', () => {
+    for (const [platform, arch] of [['win32', 'x64'], ['linux', 'x64'], ['darwin', 'arm64']]) {
+        const [pinned] = getCuratedFingerprintReleases(platform, arch);
+        assert.ok(pinned.sourceAuditable);
+        const asset = {
+            name: pinned.assetName, browser_download_url: pinned.downloadUrl,
+            digest: 'sha256:' + pinned.sha256, size: pinned.sizeBytes,
+        };
+        const upstream = { tag_name: pinned.tag, assets: [asset] };
+        assert.deepEqual(normalizeGitHubReleases([
+            { ...upstream, tag_name: '150.0.7871.186' }, upstream,
+        ], platform, arch), [pinned]);
+        for (const change of [{ digest: 'sha256:' + 'a'.repeat(64) }, { size: 1 },
+            { name: 'different.zip' }, { browser_download_url: 'https://github.com/other/project' }]) {
+            assert.deepEqual(normalizeGitHubReleases([
+                { ...upstream, assets: [{ ...asset, ...change }] },
+            ], platform, arch), []);
+        }
+        assert.equal(pinned.recommended, false);
+    }
 
     // Host OS auto default platform
     assert.equal(getHostFingerprintPlatform('win32'), 'windows');
@@ -305,7 +253,11 @@ test('KernelManager stores manifest under <dataPath>/kernels and manages importe
         assert.equal(imported.executableSha256.length, 64);
 
         const active = manager.getActiveKernel();
-        assert.equal(active?.id, imported.id);
+        assert.equal(active, null);
+        assert.equal(imported.sourceAuditable, false);
+        assert.equal(manager.getStatus().installedKernels[0].selectable, false);
+        await assert.rejects(manager.setActiveKernel(imported.id), /未核验/);
+        await assert.rejects(manager.verifyForLaunch(imported.id), /未核验/);
         assert.ok(fs.existsSync(path.join(dataPath, 'kernels', 'manifest.json')));
 
         // Removing an externally imported kernel must NOT delete the user's external folder

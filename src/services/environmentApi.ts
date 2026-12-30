@@ -65,6 +65,8 @@ export const environmentApi = {
         notes: string,
         options?: {
             browserEngine?: BrowserEngineType;
+            kernelId?: string;
+            kernelUpdatePolicy?: ChromeEnvironment['kernelUpdatePolicy'];
             fingerprintConfig?: Partial<FingerprintConfig>;
             proxyId?: string;
             proxy?: string;

@@ -12,16 +12,24 @@ import {
     getAllowedFingerprintReleases,
     getAllowedSingboxReleases,
     getKernelUpdateSummary,
+    matchInstalledRelease,
+    getKernelCatalog,
 } from '../domain/kernelPolicy.js';
 import {
+    isPathInsideOrSame,
     resolveKernelEntryPaths,
     toRelativeKernelSubpath,
 } from '../domain/storagePathPolicy.js';
 
-export { assertOfficialGitHubUrl };
+import { computeFileSha256, getKernelRoot, inspectKernelTree, verifyKernelTree } from '../drivers/kernelIntegrity.js';
+import { BrowserCatalogStore } from '../drivers/browserCatalogStore.js';
+import { isKernelId } from '../domain/browserControl.js';
+import { recommendedUpgrade } from '../domain/kernelUpdates.js';
 
-export function getCuratedFingerprintReleases(platform = process.platform) {
-    return getAllowedFingerprintReleases(platform);
+export { assertOfficialGitHubUrl, computeFileSha256 };
+
+export function getCuratedFingerprintReleases(platform = process.platform, arch = process.arch) {
+    return getAllowedFingerprintReleases(platform, undefined, 'zh-CN', arch);
 }
 
 export const CURATED_FINGERPRINT_RELEASES = getCuratedFingerprintReleases();
@@ -80,50 +88,16 @@ export function findChromeExecutableInDir(rootDir, maxDepth = 5) {
     return findExecutableInDir(rootDir, targetNames, maxDepth);
 }
 
+function browserEntryNames(releases) {
+    const historical = process.platform === 'win32' ? ['chrome.exe']
+        : process.platform === 'darwin' ? ['Chromium', 'Google Chrome'] : ['chrome', 'chromium'];
+    return [...new Set([...historical, ...releases.map(item => path.basename(item.entry))])];
+}
+
 export function findSingboxExecutableInDir(rootDir, maxDepth = 3) {
     const targetNames =
         process.platform === 'win32' ? ['sing-box.exe'] : ['sing-box'];
     return findExecutableInDir(rootDir, targetNames, maxDepth);
-}
-
-export function computeFileSha256(filePath) {
-    return new Promise((resolve, reject) => {
-        const hash = crypto.createHash('sha256');
-        const stream = fs.createReadStream(filePath);
-        stream.on('data', (chunk) => hash.update(chunk));
-        stream.on('end', () => resolve(hash.digest('hex')));
-        stream.on('error', reject);
-    });
-}
-
-async function getDirectorySizeBytes(dirPath) {
-    let total = 0;
-    const stack = [dirPath];
-    while (stack.length > 0) {
-        const current = stack.pop();
-        let entries;
-        try {
-            entries = await fs.promises.readdir(current, {
-                withFileTypes: true,
-            });
-        } catch {
-            continue;
-        }
-        for (const entry of entries) {
-            const fullPath = path.join(current, entry.name);
-            try {
-                if (entry.isDirectory()) {
-                    stack.push(fullPath);
-                } else if (entry.isFile()) {
-                    const stat = await fs.promises.stat(fullPath);
-                    total += stat.size;
-                }
-            } catch {
-                // ignore unreadable entries
-            }
-        }
-    }
-    return total;
 }
 
 function execFileAsync(command, args, options = {}) {
@@ -161,16 +135,7 @@ async function extractMacDmg(dmgPath, targetDir) {
         const sourceApp = path.join(mountDir, appBundle.name);
         const destApp = path.join(targetDir, appBundle.name);
         await execFileAsync('ditto', [sourceApp, destApp], { timeout: 180000 });
-        // 清理 macOS 下载隔离标记，避免 Gatekeeper 阻止已校验内核启动
-        try {
-            await execFileAsync(
-                'xattr',
-                ['-dr', 'com.apple.quarantine', destApp],
-                { timeout: 30000 },
-            );
-        } catch {
-            // ignore if xattr absent or attribute unset
-        }
+
     } finally {
         try {
             await execFileAsync('hdiutil', ['detach', mountDir, '-force'], {
@@ -263,77 +228,17 @@ export function extractArchive(archivePath, targetDir) {
     });
 }
 
-function getFingerprintAssetPattern(platform = process.platform) {
-    if (platform === 'darwin') return /macos\.dmg$/i;
-    if (platform === 'linux') return /linux\.tar\.xz$/i;
-    return /windows_x64\.zip$/i;
-}
-
-export function normalizeGitHubReleases(
-    rawReleases,
-    platform = process.platform,
-) {
-    const fallback = getCuratedFingerprintReleases(platform);
-    if (!Array.isArray(rawReleases) || rawReleases.length === 0) {
-        return fallback;
-    }
-
-    const pattern = getFingerprintAssetPattern(platform);
-    const parsed = [];
-    for (let i = 0; i < rawReleases.length; i++) {
-        const rel = rawReleases[i];
-        if (!rel || rel.draft || !rel.tag_name || !Array.isArray(rel.assets)) continue;
-        const matchedAsset = rel.assets.find(
-            (asset) =>
-                typeof asset?.name === 'string' &&
-                pattern.test(asset.name) &&
-                typeof asset?.browser_download_url === 'string',
-        );
-        if (!matchedAsset) continue;
-
-        const version = String(rel.tag_name).trim();
-        const chromeMajor = parseMajorVersion(version);
-        const apiSha256 = parseGitHubSha256Digest(matchedAsset.digest);
-        const curated = fallback.find((item) => item.version === version);
-        const sha256 = apiSha256 || curated?.sha256 || '';
-        if (!sha256) continue; // 安全策略：仅展示含官方 SHA-256 指纹的发行版
-
-        parsed.push({
-            version,
-            chromeMajor,
-            publishedAt: rel.published_at || '',
-            assetName: matchedAsset.name,
-            downloadUrl: matchedAsset.browser_download_url,
-            sha256,
-            sizeBytes: Number(matchedAsset.size) || undefined,
-            sourceTagUrl: `https://github.com/adryfish/fingerprint-chromium/tree/${encodeURIComponent(version)}`,
-            // 最新上游 release（rawReleases[0]）处于延迟开源窗口，其余历史 tag 源码均已公开
-            sourceAuditable: i > 0,
-        });
-    }
-
-    if (parsed.length === 0) {
-        return fallback;
-    }
-
-    const firstAuditableIdx = parsed.findIndex((item) => item.sourceAuditable);
-    const recommendedIdx = firstAuditableIdx >= 0 ? firstAuditableIdx : 0;
-
-    return parsed.slice(0, 6).map((item, index) => {
-        const recommended = index === recommendedIdx;
-        const suffix = recommended
-            ? item.sourceAuditable
-                ? '源码已公开 · 推荐'
-                : '推荐'
-            : item.sourceAuditable
-              ? '源码已公开'
-              : '最新版 · 延迟开源';
-        return {
-            ...item,
-            recommended,
-            name: `Chrome ${item.chromeMajor || item.version} (${suffix})`,
-        };
-    });
+// An API response may confirm a pinned asset. Its order, digest and description
+// can never grant trust, overwrite a download URL or promote a recommendation.
+export function normalizeGitHubReleases(rawReleases, platform = process.platform, arch = process.arch) {
+    const known = getAllowedFingerprintReleases(platform, undefined, 'zh-CN', arch);
+    if (!Array.isArray(rawReleases) || !rawReleases.length) return known;
+    return known.filter(release => rawReleases.some(remote =>
+        remote?.tag_name === release.tag && !remote.draft && Array.isArray(remote.assets) &&
+        remote.assets.some(asset => asset?.name === release.assetName &&
+            asset.browser_download_url === release.downloadUrl &&
+            parseGitHubSha256Digest(asset.digest) === release.sha256 &&
+            asset.size === release.sizeBytes)));
 }
 
 function getSingboxAssetPattern(platform = process.platform, arch = process.arch) {
@@ -409,16 +314,49 @@ export function normalizeSingboxReleases(
     }));
 }
 
+// Only Cabin-owned installations are candidates for reclaiming disk space.
+// Local folders are registrations. Their contents always belong to the user.
+function ownedInstallation(root, target, release, manifest) {
+    if (!release || target.id !== release.id || !target.installDir || !target.executablePath) return false;
+    const dir = path.resolve(target.installDir);
+    const folder = path.basename(dir);
+    if (!(folder === release.id || (folder.startsWith(release.id + '-') &&
+        /^[0-9a-f-]{36}$/.test(folder.slice(release.id.length + 1)))) ||
+        path.dirname(dir) !== path.resolve(root) || !isPathInsideOrSame(dir, target.executablePath) ||
+        [...manifest.kernels, ...(manifest.singboxKernels || [])].some(other =>
+            other !== target && isPathInsideOrSame(dir, other.executablePath))) return false;
+    try {
+        return fs.lstatSync(root).isDirectory() && fs.lstatSync(dir).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
 export class KernelManager {
     /**
-     * @param {{ getDataPath: () => string, logger?: { info?: (...args: unknown[]) => void, warn?: (...args: unknown[]) => void, error?: (...args: unknown[]) => void } }} options
+     * @param {{ getDataPath: () => string, catalogDirectory?: string, logger?: { info?: (...args: unknown[]) => void, warn?: (...args: unknown[]) => void, error?: (...args: unknown[]) => void } }} options
      */
-    constructor({ getDataPath, logger = console }) {
+    constructor({ getDataPath, catalogDirectory, logger = console }) {
         this.getDataPath = getDataPath;
         this.logger = logger;
         this.activeDownloads = new Map();
-        this.cachedReleases = null;
+        this.integrityChecks = new Map();
+        this.upgradeDownloads = new Map();
+        // A failure makes repair available. Success is never cached for launch.
+        this.integrityFailures = new Set();
+        /** @type {(kernelId: string) => number} */
+        this.kernelReferences = () => 0;
+        /** @type {(kernelId: string) => boolean} */
+        this.kernelInUse = () => false;
+        this.catalogDirectory = catalogDirectory;
+        this.catalogCheckFailed = false;
         this.cachedSingboxReleases = null;
+    }
+
+    get browserCatalog() {
+        const dir = this.catalogDirectory || path.join(this.getDataPath(), 'browser-catalog');
+        if (this.catalogStore?.directory !== dir) this.catalogStore = new BrowserCatalogStore(dir);
+        return this.catalogStore;
     }
 
     getKernelsDir() {
@@ -447,19 +385,27 @@ export class KernelManager {
         try {
             const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
             const kernelsDir = this.getKernelsDir();
-            const kernels = Array.isArray(raw.kernels) ? raw.kernels : [];
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+                (raw.kernels !== undefined && !Array.isArray(raw.kernels)) ||
+                (raw.singboxKernels !== undefined && !Array.isArray(raw.singboxKernels))) {
+                throw new Error('Invalid installation manifest');
+            }
+            const kernels = raw.kernels || [];
+            // Resolve managed paths relative to this copy even if a file is
+            // missing. Do not silently reuse an older copy on a different disk.
             const validKernels = kernels
-                .map((item) =>
-                    resolveKernelEntryPaths(item, kernelsDir, (target) =>
-                        fs.existsSync(target),
-                    ),
-                )
+                .map(item => resolveKernelEntryPaths(item, kernelsDir, target =>
+                    item?.source !== 'local-import' || item.relativeExecutablePath ||
+                    target === item.executablePath || fs.existsSync(target),
+                ))
                 .filter(Boolean);
-            const activeKernelId = validKernels.some(
-                (k) => k.id === raw.activeKernelId,
-            )
-                ? raw.activeKernelId
-                : validKernels[0]?.id || null;
+            if (validKernels.length !== kernels.length ||
+                new Set(validKernels.map(item => item.id)).size !== kernels.length) {
+                throw new Error('Invalid or ambiguous kernel records');
+            }
+            // Keep a missing default recoverable. Never pick a different binary.
+            const activeKernelId = typeof raw.activeKernelId === 'string'
+                ? raw.activeKernelId : null;
 
             const singboxKernels = Array.isArray(raw.singboxKernels)
                 ? raw.singboxKernels
@@ -485,6 +431,7 @@ export class KernelManager {
             };
         } catch {
             return {
+                unreadable: true,
                 activeKernelId: null,
                 kernels: [],
                 activeSingboxId: null,
@@ -494,6 +441,7 @@ export class KernelManager {
     }
 
     writeManifest(manifest) {
+        if (manifest?.unreadable) throw new Error('本地内核清单损坏，已停止写入，请先恢复清单');
         const dir = this.getKernelsDir();
         fs.mkdirSync(dir, { recursive: true });
         const annotate = (items) =>
@@ -525,22 +473,30 @@ export class KernelManager {
             kernels: annotate(manifest?.kernels),
             singboxKernels: annotate(manifest?.singboxKernels),
         };
-        fs.writeFileSync(
-            this.getManifestPath(),
-            JSON.stringify(payload, null, 2),
-            'utf8',
-        );
+        const target = this.getManifestPath();
+        const temp = target + '.' + crypto.randomUUID() + '.tmp';
+        try {
+            fs.writeFileSync(temp, JSON.stringify(payload, null, 2), { flag: 'wx', mode: 0o600 });
+            fs.renameSync(temp, target);
+        } finally {
+            fs.rmSync(temp, { force: true });
+        }
     }
 
     getStatus(systemChromePath = '', locale = 'zh-CN') {
         const manifest = this.readManifest();
         const fpDl = this.activeDownloads.get('fingerprint-chromium');
         const sbDl = this.activeDownloads.get('sing-box');
-        const availableReleases = getAllowedFingerprintReleases(
-            process.platform,
-            undefined,
-            locale,
-        );
+        const catalog = this.browserCatalog.snapshot();
+        const releases = getKernelCatalog(process.platform, process.arch, catalog.manifest, locale);
+        const launchable = releases.filter(release => release.installable);
+        const availableReleases = catalog.canInstall ? launchable : [];
+        const installed = manifest.kernels.map(item => this.getReleaseForKernel(item, launchable));
+        const replacements = installed.filter((release, index) => {
+            const item = manifest.kernels[index];
+            return release?.recommended && release.id === item.id && !this.integrityFailures.has(item.executablePath) &&
+                fs.existsSync(item.executablePath) && ownedInstallation(this.getKernelsDir(), item, release, manifest);
+        });
         const availableSingboxReleases = getAllowedSingboxReleases(
             process.platform,
             process.arch,
@@ -550,15 +506,55 @@ export class KernelManager {
         const updateSummary = getKernelUpdateSummary({
             installedKernels: manifest.kernels,
             activeKernelId: manifest.activeKernelId,
+            manifest: catalog.manifest,
             installedSingbox: manifest.singboxKernels,
             activeSingboxId: manifest.activeSingboxId,
             locale,
         });
         return {
             kernelsDir: this.getKernelsDir(),
+            manifestUnreadable: Boolean(manifest.unreadable),
+            catalog: { ...catalog.status, checkFailed: this.catalogCheckFailed },
             activeKernelId: manifest.activeKernelId,
-            installedKernels: manifest.kernels,
+            installedKernels: manifest.kernels.map((record, index) => {
+                const present = fs.existsSync(record.executablePath);
+                const integrityFailed = this.integrityFailures.has(record.executablePath);
+                const release = installed[index];
+                const references = this.kernelReferences(record.id);
+                const replacementId = present && !integrityFailed && !references &&
+                    record.source === 'github-release' && record.id !== manifest.activeKernelId &&
+                    ownedInstallation(this.getKernelsDir(), record, release, manifest) &&
+                    !this.kernelInUse(record.id) && !this.upgradeDownloads.has(record.id)
+                    ? recommendedUpgrade(release, replacements)?.id : undefined;
+                return {
+                    ...record,
+                    version: release?.version || record.version,
+                    revision: release?.revision,
+                    repository: release?.repository,
+                    tag: release?.tag,
+                    family: release?.family,
+                    supportsCores: release?.supportsCores === true,
+                    supportsProxy: release?.supportsProxy === true,
+                    supportsCdp: release?.supportsCdp === true,
+                    separateProfile: release?.separateProfile === true,
+                    protocol: release?.protocol,
+                    chromeMajor: release?.chromeMajor,
+                    provider: release?.provider, name: release?.name || record.name,
+                    sourceAuditable: Boolean(release),
+                    checksumVerified: Boolean(release && record.archiveSha256 === release.sha256),
+                    provenanceVerified: Boolean(release?.provenanceVerified),
+                    revoked: !release && Boolean(matchInstalledRelease(record, releases)?.revoked),
+                    review: release?.review || 'unverified',
+                    selectable: Boolean(release && present && !integrityFailed),
+                    integrityFailed,
+                    missing: !present,
+                    references,
+                    replacementId,
+                    upgradeId: recommendedUpgrade(release, availableReleases)?.id,
+                };
+            }),
             availableReleases,
+            candidates: releases.filter(release => !release.installable),
             systemChromePath: systemChromePath || '',
             systemChromeAvailable: Boolean(
                 systemChromePath && fs.existsSync(systemChromePath),
@@ -585,14 +581,142 @@ export class KernelManager {
         };
     }
 
+    listKernelOptions() {
+        const { kernels, activeKernelId } = this.readManifest();
+        const releases = this.getLaunchableReleases();
+        return kernels.flatMap(record => {
+            const release = this.getReleaseForKernel(record, releases);
+            if (!release || !fs.existsSync(record.executablePath) ||
+                this.integrityFailures.has(record.executablePath)) return [];
+            return [{
+                id: record.id, provider: release.provider, version: release.version,
+                revision: release.revision, family: release.family, protocol: release.protocol,
+                supportsCdp: release.supportsCdp, supportsProxy: release.supportsProxy,
+                supportsCores: release.supportsCores,
+                review: release.review, isDefault: activeKernelId === record.id,
+            }];
+        });
+    }
+
+    getKernel(kernelId) {
+        if (!isKernelId(kernelId)) return null;
+        const matches = this.readManifest().kernels.filter(item => item.id === kernelId);
+        return matches.length === 1 && fs.existsSync(matches[0].executablePath) ? matches[0] : null;
+    }
+
     getActiveKernel() {
-        const manifest = this.readManifest();
-        if (!manifest.activeKernelId) return null;
-        const found = manifest.kernels.find(
-            (item) => item.id === manifest.activeKernelId,
-        );
-        if (!found || !fs.existsSync(found.executablePath)) return null;
-        return found;
+        return this.getKernel(this.readManifest().activeKernelId);
+    }
+
+    getLaunchableReleases() {
+        return getAllowedFingerprintReleases(process.platform, this.browserCatalog.snapshot().manifest);
+    }
+
+    getReleaseForKernel(record, releases = this.getLaunchableReleases()) {
+        return matchInstalledRelease(record, releases);
+    }
+
+    // Version history is needed to protect profile data even when the old
+    // executable is missing or revoked. This grants no permission to run it.
+    describeBinding(id) {
+        if (!isKernelId(id)) return null;
+        const { manifest } = this.browserCatalog.snapshot();
+        const releases = getKernelCatalog(process.platform, process.arch, manifest);
+        const record = this.readManifest().kernels.find(item => item.id === id);
+        return matchInstalledRelease(record, releases) ||
+            releases.find(item => item.id === id || 'local-' + item.id === id) || null;
+    }
+
+    // A verified local folder may already contain the exact catalog payload.
+    // Prefer a managed record if present. Never hide a damaged registration
+    // by silently substituting a different installation.
+    preferredInstallation(release, records = this.readManifest().kernels) {
+        if (records.some(item => item.id === release.id)) return release.id;
+        const local = records.find(item => item.source === 'local-import' &&
+            this.getReleaseForKernel(item, [release]) && fs.existsSync(item.executablePath) &&
+            !this.integrityFailures.has(item.executablePath));
+        return local?.id || release.id;
+    }
+
+    getBoundKernel(kernelId) {
+        const record = this.getKernel(kernelId);
+        if (this.integrityFailures.has(record?.executablePath)) return null;
+        const release = this.getReleaseForKernel(record);
+        return release ? { ...record, provider: release.provider, version: release.version,
+            revision: release.revision, supportsProxy: release.supportsProxy, supportsCdp: release.supportsCdp } : null;
+    }
+
+    async verifyForLaunch(kernelId) {
+        const record = this.getKernel(kernelId);
+        const release = this.getReleaseForKernel(record);
+        if (!release && this.describeBinding(kernelId)?.revoked) {
+            throw new Error('此内核已撤销，请手动选择同品牌的新版或其他内核');
+        }
+        if (!release) throw new Error(record
+            ? '此内核来源未核验或尚未获准启动，请选择已核验版本'
+            : '当前环境绑定的内核不存在，请恢复原版本或明确选择其他内核');
+        const directory = this.getKernelsDir();
+        const key = JSON.stringify([record.executablePath, release.treeSha256]);
+        let check = this.integrityChecks.get(key);
+        if (!check) {
+            check = verifyKernelTree(record.executablePath, release)
+                .finally(() => this.integrityChecks.delete(key));
+            this.integrityChecks.set(key, check);
+        }
+        let evidence;
+        try {
+            evidence = await check;
+        } catch (error) {
+            this.integrityFailures.add(record.executablePath);
+            if (error?.code) throw new Error('无法读取内核文件，请检查权限或恢复原版本');
+            throw error;
+        }
+        const live = this.getKernel(kernelId);
+        if (directory !== this.getKernelsDir() ||
+            live?.executablePath !== record.executablePath ||
+            this.getReleaseForKernel(live)?.id !== release.id) {
+            throw new Error('校验期间内核发生变化，请重试');
+        }
+        this.integrityFailures.delete(record.executablePath);
+        return { ...record, ...evidence, provider: release.provider, version: release.version,
+            supportsProxy: release.supportsProxy, supportsCdp: release.supportsCdp };
+    }
+
+    getManagedReleases() {
+        const { manifest, canInstall } = this.browserCatalog.snapshot();
+        return canInstall ? getAllowedFingerprintReleases(process.platform, manifest) : [];
+    }
+
+    requireInstallable(id) {
+        const { manifest, canInstall } = this.browserCatalog.snapshot();
+        if (!canInstall) throw new Error('请先更新有效的浏览器版本清单');
+        return assertAllowedFingerprintRelease(id, process.platform, manifest);
+    }
+
+    // Share a single verified installation across profiles. Each caller must
+    // still verify it before launch. An existing broken copy requires repair.
+    async ensureUpgradeInstalled(target, resolveProxy) {
+        const release = this.requireInstallable(target.id);
+        const existing = this.readManifest().kernels.find(item => item.id === release.id);
+        if (existing) {
+            if (!this.getBoundKernel(release.id)) throw new Error('升级包需要修复，请先在组件设置中重新安装');
+            return;
+        }
+        let task = this.upgradeDownloads.get(release.id);
+        if (!task) {
+            task = (async () => {
+                const dir = this.getKernelsDir();
+                await fs.promises.mkdir(dir, { recursive: true });
+                const stats = await fs.promises.statfs(dir);
+                if (stats.bavail * stats.bsize < release.sizeBytes * 4 + 256 * 1024 ** 2)
+                    throw new Error('内核安装磁盘可用空间不足，已暂停升级');
+                const proxyAddress = await resolveProxy();
+                if (dir !== this.getKernelsDir()) throw new Error('升级期间数据目录发生变化');
+                await this.downloadAndInstall(release.id, { proxyAddress });
+            })().finally(() => this.upgradeDownloads.delete(release.id));
+            this.upgradeDownloads.set(release.id, task);
+        }
+        await task;
     }
 
     getActiveSingbox() {
@@ -605,11 +729,15 @@ export class KernelManager {
         return found;
     }
 
-    async fetchAvailableReleases(_proxyAddress) {
-        void _proxyAddress;
-        // 严格只返回受控白名单清单中已验证兼容的版本，避免用户误装未验证上游版本
-        this.cachedReleases = getAllowedFingerprintReleases();
-        return this.cachedReleases;
+    async fetchAvailableReleases(proxyAddress) {
+        try {
+            await this.browserCatalog.refresh(proxyAddress);
+            this.catalogCheckFailed = false;
+            return this.getManagedReleases();
+        } catch (error) {
+            this.catalogCheckFailed = true;
+            throw error;
+        }
     }
 
     async fetchAvailableSingboxReleases(_proxyAddress) {
@@ -641,7 +769,7 @@ export class KernelManager {
         assertOfficialGitHubUrl(downloadUrl);
 
         fs.mkdirSync(downloadsDir, { recursive: true });
-        const archivePath = path.join(downloadsDir, assetName);
+        const archivePath = path.join(downloadsDir, crypto.randomUUID() + '-' + assetName);
         const partPath = `${archivePath}.part`;
 
         const controller = new AbortController();
@@ -673,7 +801,8 @@ export class KernelManager {
             const res = await openOfficialGitHubStream(downloadUrl, {
                 proxyAddress,
                 signal: controller.signal,
-                timeoutMs: 60000,
+                // Multi-GB release assets can stall while GitHub prepares the stream.
+                timeoutMs: expectedSizeBytes >= 1024 ** 3 ? 300000 : 60000,
             });
 
             const totalBytes =
@@ -681,7 +810,7 @@ export class KernelManager {
             let receivedBytes = 0;
             let lastEmitAt = 0;
             const hash = crypto.createHash('sha256');
-            const out = fs.createWriteStream(partPath);
+            const out = fs.createWriteStream(partPath, { flags: 'wx', mode: 0o600 });
 
             await new Promise((resolve, reject) => {
                 const cleanupError = (err) => {
@@ -690,6 +819,10 @@ export class KernelManager {
                 };
                 res.on('data', (chunk) => {
                     receivedBytes += chunk.length;
+                    if (expectedSizeBytes && receivedBytes > expectedSizeBytes) {
+                        res.destroy(new Error('下载大小超过受控清单记录'));
+                        return;
+                    }
                     hash.update(chunk);
                     const now = Date.now();
                     if (now - lastEmitAt >= 200) {
@@ -727,7 +860,8 @@ export class KernelManager {
             });
 
             const actualSha256 = hash.digest('hex').toLowerCase();
-            if (actualSha256 !== expectedSha256.toLowerCase()) {
+            if (actualSha256 !== expectedSha256.toLowerCase() ||
+                (expectedSizeBytes && expectedSizeBytes !== receivedBytes)) {
                 try {
                     fs.unlinkSync(partPath);
                 } catch {
@@ -738,7 +872,6 @@ export class KernelManager {
                 );
             }
 
-            if (fs.existsSync(archivePath)) fs.unlinkSync(archivePath);
             fs.renameSync(partPath, archivePath);
             return { archivePath, archiveSha256: actualSha256, receivedBytes, totalBytes, emit };
         } catch (error) {
@@ -757,17 +890,69 @@ export class KernelManager {
         }
     }
 
+    #registerKernel(record, kernelsDir) {
+        if (kernelsDir !== this.getKernelsDir()) throw new Error('安装期间数据目录发生变化');
+        if (record.sourceAuditable && !this.getReleaseForKernel(record, this.getManagedReleases())) {
+            throw new Error('安装期间内核准入状态已变更，请重新检查版本');
+        }
+        const manifest = this.readManifest();
+        const previous = manifest.kernels.find(item => item.id === record.id);
+        if (previous && previous.executablePath !== record.executablePath) {
+            const release = this.getReleaseForKernel(record);
+            const repair = release && this.getReleaseForKernel(previous)?.id === release.id &&
+                (!fs.existsSync(previous.executablePath) || this.integrityFailures.has(previous.executablePath));
+            if (!repair) throw new Error('此内核已经登记，原安装和绑定保持不变');
+            if (this.kernelInUse(record.id)) throw new Error('请先关闭使用该内核的环境，再修复此版本');
+        }
+        manifest.kernels = [record, ...manifest.kernels.filter(item => item.id !== record.id)];
+        this.writeManifest(manifest);
+        this.integrityFailures.delete(record.executablePath);
+        if (previous && !manifest.kernels.some(item => item.executablePath === previous.executablePath)) {
+            this.integrityFailures.delete(previous.executablePath);
+        }
+        return record;
+    }
+
+    async #installArchive(archivePath, release, source, kernelsDir) {
+        // A unique staging directory becomes visible only after the full
+        // payload is checked and the manifest is atomically replaced.
+        const installDir = path.join(kernelsDir, release.id + '-' + crypto.randomUUID());
+        await fs.promises.mkdir(installDir);
+        try {
+            if ((await fs.promises.stat(archivePath)).size !== release.sizeBytes ||
+                await computeFileSha256(archivePath) !== release.sha256) {
+                throw new Error('内核压缩包与受控清单不符');
+            }
+            this.requireInstallable(release.id);
+            await extractArchive(archivePath, installDir);
+            const executablePath = findExecutableInDir(installDir, [path.basename(release.entry)], 5);
+            if (!executablePath) throw new Error('安装包中未找到预期的可执行文件');
+            const evidence = await verifyKernelTree(executablePath, release);
+            if (process.platform !== 'win32') await fs.promises.chmod(executablePath, 0o755);
+            return this.#registerKernel({
+                id: release.id, kind: 'fingerprint-chromium',
+                provider: release.provider, name: release.name,
+                version: release.version, revision: release.revision, chromeMajor: release.chromeMajor,
+                installDir, executablePath, source,
+                sourceUrl: release.downloadUrl, sourceTagUrl: release.sourceTagUrl,
+                sourceAuditable: true, checksumVerified: true, archiveSha256: release.sha256,
+                ...evidence, installedAt: new Date().toISOString(),
+            }, kernelsDir);
+        } catch (error) {
+            await fs.promises.rm(installDir, { recursive: true, force: true });
+            throw error;
+        }
+    }
+
     async downloadAndInstall(version, { proxyAddress, onProgress } = {}) {
-        const release = assertAllowedFingerprintRelease(version);
-
+        const release = this.requireInstallable(version);
         const kernelsDir = this.getKernelsDir();
+        const existing = this.getKernel(release.id);
+        if (existing && !this.integrityFailures.has(existing.executablePath)) {
+            throw new Error('此版本已安装，请直接选择');
+        }
         const downloadsDir = path.join(kernelsDir, '.downloads');
-        const installDir = path.join(
-            kernelsDir,
-            `fingerprint-chromium-${release.version}`,
-        );
-
-        const { archivePath, archiveSha256, receivedBytes, totalBytes, emit } =
+        const { archivePath, receivedBytes, totalBytes, emit } =
             await this._downloadVerifiedArchive({
                 targetKey: 'fingerprint-chromium',
                 version: release.version,
@@ -775,91 +960,21 @@ export class KernelManager {
                 downloadUrl: release.downloadUrl,
                 expectedSha256: release.sha256,
                 expectedSizeBytes: release.sizeBytes,
-                downloadsDir,
-                proxyAddress,
-                onProgress,
+                downloadsDir, proxyAddress, onProgress,
             });
-
         try {
-            emit({
-                stage: 'extracting',
-                percent: 100,
-                receivedBytes,
-                totalBytes,
-                message: 'SHA-256 校验通过，正在解压到数据目录…',
-            });
-
-            if (fs.existsSync(installDir)) {
-                fs.rmSync(installDir, { recursive: true, force: true });
-            }
-            await extractArchive(archivePath, installDir);
-
-            const executablePath = findChromeExecutableInDir(installDir, 5);
-            if (!executablePath) {
-                throw new Error(
-                    '解压后未找到浏览器可执行文件（chrome.exe、Chromium 或 chrome），压缩包结构可能不兼容',
-                );
-            }
-            if (process.platform !== 'win32') {
-                fs.chmodSync(executablePath, 0o755);
-            }
-
-            const executableSha256 = await computeFileSha256(executablePath);
-            const sizeBytes = await getDirectorySizeBytes(installDir);
-
-            try {
-                fs.unlinkSync(archivePath);
-            } catch {
-                // ignore
-            }
-
-            const kernelId = `fingerprint-chromium-${release.version}`;
-            const record = {
-                id: kernelId,
-                kind: 'fingerprint-chromium',
-                name: `Fingerprint Chromium ${release.version}`,
-                version: release.version,
-                chromeMajor:
-                    release.chromeMajor || parseMajorVersion(release.version),
-                installDir,
-                executablePath,
-                source: 'github-release',
-                sourceUrl: release.downloadUrl,
-                sourceTagUrl: release.sourceTagUrl,
-                sourceAuditable: Boolean(release.sourceAuditable),
-                checksumVerified: true,
-                archiveSha256,
-                executableSha256,
-                sizeBytes,
-                installedAt: new Date().toISOString(),
-            };
-
-            const manifest = this.readManifest();
-            manifest.kernels = manifest.kernels.filter(
-                (item) => item.id !== kernelId,
-            );
-            manifest.kernels.unshift(record);
-            manifest.activeKernelId = kernelId;
-            this.writeManifest(manifest);
-
-            emit({
-                stage: 'done',
-                percent: 100,
-                receivedBytes,
-                totalBytes,
-                message: `指纹内核 ${release.version} 校验并安装完成`,
-            });
-
+            emit({ stage: 'extracting', percent: 100, receivedBytes, totalBytes,
+                message: '正在解压并校验内核文件…' });
+            const record = await this.#installArchive(archivePath, release, 'github-release', kernelsDir);
+            emit({ stage: 'done', percent: 100, receivedBytes, totalBytes,
+                message: '内核安装完成，未更改环境或默认内核' });
             return record;
         } catch (error) {
-            emit({
-                stage: 'error',
-                percent: 0,
-                message: error?.message || '内核解压安装失败',
-            });
+            emit({ stage: 'error', percent: 0, message: error?.message || '内核安装失败' });
             throw error;
         } finally {
             this.activeDownloads.delete('fingerprint-chromium');
+            await fs.promises.rm(archivePath, { force: true }).catch(() => {});
         }
     }
 
@@ -993,89 +1108,60 @@ export class KernelManager {
     }
 
     async importLocalKernel(selectedPath) {
-        if (!selectedPath || !fs.existsSync(selectedPath)) {
-            throw new Error('所选路径不存在');
-        }
-
-        const stat = fs.statSync(selectedPath);
-        let installDir;
-        let executablePath;
-        let version = 'custom';
-        let archiveSha256;
-
+        if (!this.browserCatalog.snapshot().canInstall) throw new Error('请先更新有效的浏览器版本清单');
+        const kernelsDir = this.getKernelsDir();
+        if (!selectedPath || !path.isAbsolute(selectedPath)) throw new Error('内核路径无效');
+        const stat = await fs.promises.lstat(selectedPath);
+        const releases = this.getManagedReleases();
         if (stat.isFile() && /\.(?:zip|tar\.xz|tar\.gz|dmg)$/i.test(selectedPath)) {
-            const versionMatch = path
-                .basename(selectedPath)
-                .match(/(\d+\.\d+\.\d+\.\d+)/);
-            version = versionMatch ? versionMatch[1] : `local-${Date.now()}`;
-            installDir = path.join(
-                this.getKernelsDir(),
-                `fingerprint-chromium-${version}`,
-            );
-            archiveSha256 = await computeFileSha256(selectedPath);
-            if (fs.existsSync(installDir)) {
-                fs.rmSync(installDir, { recursive: true, force: true });
+            const archiveSha256 = await computeFileSha256(selectedPath);
+            const release = releases.find(item => item.sha256 === archiveSha256);
+            if (!release) throw new Error('压缩包未匹配受控清单，已拒绝解压');
+            await fs.promises.mkdir(kernelsDir, { recursive: true });
+            // Do not extract a mutable external file after checking a different read.
+            const copy = path.join(kernelsDir, crypto.randomUUID() + '-' + release.assetName);
+            await fs.promises.copyFile(selectedPath, copy, fs.constants.COPYFILE_EXCL);
+            try {
+                return await this.#installArchive(copy, release, 'local-import', kernelsDir);
+            } finally {
+                await fs.promises.rm(copy, { force: true });
             }
-            await extractArchive(selectedPath, installDir);
-            executablePath = findChromeExecutableInDir(installDir, 5);
-            if (!executablePath) {
-                throw new Error('安装包中未找到浏览器可执行文件');
-            }
-        } else if (stat.isFile()) {
-            const base = path.basename(selectedPath).toLowerCase();
-            if (process.platform === 'win32' && base !== 'chrome.exe') {
-                throw new Error('请选择 chrome.exe、内核目录或内核 .zip 压缩包');
-            }
-            executablePath = selectedPath;
-            installDir = path.dirname(selectedPath);
-            const versionMatch = installDir.match(/(\d+\.\d+\.\d+\.\d+)/);
-            if (versionMatch) version = versionMatch[1];
-        } else if (stat.isDirectory()) {
-            executablePath = findChromeExecutableInDir(selectedPath, 5);
-            if (!executablePath) {
-                throw new Error('所选目录中未找到浏览器可执行文件');
-            }
-            installDir = selectedPath;
-            const versionMatch = selectedPath.match(/(\d+\.\d+\.\d+\.\d+)/);
-            if (versionMatch) version = versionMatch[1];
-        } else {
-            throw new Error('不支持的文件类型');
         }
-
-        if (process.platform !== 'win32') {
-            fs.chmodSync(executablePath, 0o755);
+        const entryNames = browserEntryNames(releases);
+        const executablePath = stat.isDirectory()
+            ? findExecutableInDir(selectedPath, entryNames, 5)
+            : stat.isFile() ? selectedPath : undefined;
+        if (!executablePath || !entryNames.some(name => name.toLowerCase() === path.basename(executablePath).toLowerCase())) {
+            throw new Error('请选择浏览器程序、内核目录或已核验的压缩包');
         }
-
         const executableSha256 = await computeFileSha256(executablePath);
-        const sizeBytes = await getDirectorySizeBytes(installDir);
-        const kernelId = `local-${version}-${executableSha256.slice(0, 8)}`;
-
-        const record = {
-            id: kernelId,
-            kind: 'fingerprint-chromium',
-            name:
-                version === 'custom'
-                    ? `本地指纹内核 (${path.basename(installDir)})`
-                    : `Fingerprint Chromium ${version} (本地导入)`,
-            version,
-            chromeMajor: parseMajorVersion(version),
-            installDir,
-            executablePath,
-            source: 'local-import',
-            sourceAuditable: true,
-            checksumVerified: false,
-            archiveSha256,
-            executableSha256,
-            sizeBytes,
-            installedAt: new Date().toISOString(),
-        };
-
-        const manifest = this.readManifest();
-        manifest.kernels = manifest.kernels.filter((item) => item.id !== kernelId);
-        manifest.kernels.unshift(record);
-        manifest.activeKernelId = kernelId;
-        this.writeManifest(manifest);
-        return record;
+        const matches = releases.filter(item => item.executableSha256 === executableSha256);
+        let [release] = matches;
+        let evidence;
+        if (matches.length > 1) {
+            // A package revision can change only libraries or resources.
+            // Never infer the revision from the first matching executable.
+            const ambiguous = '本地目录无法唯一匹配内核版本，请导入对应的受控归档';
+            if (new Set(matches.map(item => item.entry)).size !== 1) throw new Error(ambiguous);
+            evidence = await inspectKernelTree(getKernelRoot(executablePath, release.entry), release.entry);
+            const exact = matches.filter(item => item.treeSha256 === evidence.treeSha256 &&
+                item.executableSha256 === evidence.executableSha256);
+            if (exact.length !== 1) throw new Error(ambiguous);
+            [release] = exact;
+        } else if (release) {
+            evidence = await verifyKernelTree(executablePath, release);
+        }
+        const installDir = path.dirname(executablePath);
+        const version = release?.version || installDir.match(/\d+\.\d+\.\d+\.\d+/)?.[0] || 'custom';
+        return this.#registerKernel({
+            id: 'local-' + (release?.id || executableSha256),
+            kind: 'fingerprint-chromium', provider: release?.provider,
+            name: release?.name || 'Local browser', version, revision: release?.revision,
+            chromeMajor: release ? release.chromeMajor : parseMajorVersion(version), installDir, executablePath,
+            source: 'local-import', sourceAuditable: Boolean(release),
+            checksumVerified: false, executableSha256,
+            ...evidence, installedAt: new Date().toISOString(),
+        }, kernelsDir);
     }
 
     async importLocalSingbox(selectedPath) {
@@ -1160,12 +1246,9 @@ export class KernelManager {
         return record;
     }
 
-    setActiveKernel(kernelId) {
+    async setActiveKernel(kernelId) {
+        await this.verifyForLaunch(kernelId);
         const manifest = this.readManifest();
-        const exists = manifest.kernels.some((item) => item.id === kernelId);
-        if (!exists) {
-            throw new Error('指定的指纹内核不存在或文件已丢失');
-        }
         manifest.activeKernelId = kernelId;
         this.writeManifest(manifest);
         return manifest;
@@ -1184,28 +1267,46 @@ export class KernelManager {
         return manifest;
     }
 
+    async removeSuperseded(ids) {
+        if (!Array.isArray(ids) || !ids.length || ids.some(id => !isKernelId(id))) throw new Error('内核 ID 无效');
+        const selected = new Set(ids);
+        const candidates = this.getStatus().installedKernels.filter(item => selected.has(item.id) && item.replacementId);
+        if (candidates.length !== selected.size) throw new Error('待清理版本已变更，请刷新后重试');
+        const verified = new Map();
+        for (const item of candidates) {
+            for (const id of [item.id, item.replacementId]) {
+                if (!verified.has(id)) verified.set(id, (await this.verifyForLaunch(id)).executablePath);
+            }
+        }
+        // Re-check after asynchronous verification. Do not delete the only
+        // remaining copy, a newly pinned version or an installation in use.
+        for (const item of candidates) {
+            const fresh = this.getStatus().installedKernels;
+            const current = fresh.find(entry => entry.id === item.id);
+            const replacement = fresh.find(entry => entry.id === item.replacementId);
+            if (current?.replacementId !== item.replacementId || current.executablePath !== verified.get(item.id) ||
+                replacement?.executablePath !== verified.get(item.replacementId)) {
+                throw new Error('待清理版本已变更，请刷新后重试');
+            }
+            this.removeKernel(item.id);
+        }
+    }
+
     removeKernel(kernelId) {
         const manifest = this.readManifest();
-        const target = manifest.kernels.find((item) => item.id === kernelId);
-        if (!target) {
-            return false;
+        const target = manifest.kernels.find(item => item.id === kernelId);
+        if (!target) return false;
+        if (this.kernelReferences(kernelId) || this.kernelInUse(kernelId)) {
+            throw new Error('此内核仍有环境引用，请先切换相关环境（含回收站）');
         }
-
-        manifest.kernels = manifest.kernels.filter((item) => item.id !== kernelId);
-        if (manifest.activeKernelId === kernelId) {
-            manifest.activeKernelId = manifest.kernels[0]?.id || null;
+        const release = this.getReleaseForKernel(target);
+        if (ownedInstallation(this.getKernelsDir(), target, release, manifest)) {
+            // Keep a recoverable manifest record if the OS refuses deletion.
+            fs.rmSync(path.resolve(target.installDir), { recursive: true, force: true });
         }
+        manifest.kernels = manifest.kernels.filter(item => item.id !== kernelId);
+        if (manifest.activeKernelId === kernelId) manifest.activeKernelId = null;
         this.writeManifest(manifest);
-
-        const kernelsDir = path.resolve(this.getKernelsDir());
-        const targetDir = path.resolve(target.installDir || '');
-        if (
-            targetDir &&
-            targetDir.startsWith(`${kernelsDir}${path.sep}`) &&
-            fs.existsSync(targetDir)
-        ) {
-            fs.rmSync(targetDir, { recursive: true, force: true });
-        }
         return true;
     }
 

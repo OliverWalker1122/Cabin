@@ -10,6 +10,9 @@ import { evaluateLaunchConsistency } from './launchGuard.js';
  *   exitInfo?: any,
  *   fpDefaults?: any,
  *   hasFingerprintKernel?: boolean,
+ *   provider?: string,
+ *   supportsProxy?: boolean,
+ *   globalProxyEnabled?: boolean,
  *   prefsSnapshot?: any,
  *   locale?: string,
  * }} params
@@ -21,6 +24,9 @@ export function evaluateEnvironmentHealth({
     exitInfo = null,
     fpDefaults = {},
     hasFingerprintKernel = false,
+    provider = '',
+    supportsProxy,
+    globalProxyEnabled = false,
     prefsSnapshot = null,
     locale = 'zh-CN',
 }) {
@@ -31,6 +37,9 @@ export function evaluateEnvironmentHealth({
         proxy,
         exitInfo,
         hasFingerprintKernel,
+        provider,
+        supportsProxy,
+        globalProxyEnabled: globalProxyEnabled || Boolean(proxyAddress),
         locale,
     });
     const issueById = new Map(consistency.issues.map((i) => [i.id, i]));
@@ -236,7 +245,17 @@ export function evaluateEnvironmentHealth({
     // 4. WebRTC & DNS Fail-Closed
     const webrtcLabel = isEn ? 'WebRTC & DNS Anti-Leak' : 'WebRTC & DNS 防泄露';
     const prefsWebRTC = prefsSnapshot?.webrtc?.ip_handling_policy;
-    if (proxyMode === 'direct') {
+    const blocked = issueById.get('unsupported-kernel-proxy');
+    if (blocked) {
+        items.push({ id: 'webrtc', label: webrtcLabel, status: 'fail', value: blocked.title, detail: blocked.detail });
+    } else if (provider === 'camoucat') {
+        items.push({
+            id: 'webrtc', label: webrtcLabel, status: 'warn',
+            value: isEn ? 'No proxy' : '未绑定代理',
+            detail: isEn ? 'No proxy isolation. WebRTC and HTTP/3 are disabled at launch.'
+                : '未启用代理隔离。启动时关闭 WebRTC 和 HTTP/3。',
+        });
+    } else if (proxyMode === 'direct') {
         items.push({
             id: 'webrtc',
             label: webrtcLabel,
@@ -276,8 +295,19 @@ export function evaluateEnvironmentHealth({
                 status: 'fail',
                 value: isEn ? 'Kernel Missing' : '缺少指纹内核',
                 detail: isEn
-                    ? 'Install and activate fingerprint-chromium in "Settings → Components".'
-                    : '请前往「设置 → 组件」安装并激活 fingerprint-chromium。',
+                    ? 'Restore the pinned browser in Settings → Components or select an installed build in profile details.'
+                    : '请在「设置 → 组件」恢复原版本，或在环境详情中绑定已安装的内核。',
+            });
+        } else if (provider === 'camoucat' || provider === 'camouwolf') {
+            const gecko = provider === 'camoucat';
+            items.push({
+                id: 'fingerprint', label: engineLabel, status: blocked ? 'fail' : 'pass',
+                value: gecko ? 'Camoucat · Gecko' : 'Camouwolf · Chromium',
+                detail: gecko
+                    ? (isEn ? 'Separate local profile. Desktop only, without a proxy or CDP.'
+                        : '使用独立资料目录。仅支持无代理的桌面交互，不提供 CDP。')
+                    : (isEn ? 'Separate local profile. Native settings and Guarded CDP.'
+                        : '使用独立资料目录、原生配置和受保护的 CDP。'),
             });
         } else {
             const fp = env?.fingerprintConfig;

@@ -3,6 +3,7 @@ import fs from 'fs';
 import Store from 'electron-store';
 import log from 'electron-log';
 import { app, safeStorage } from 'electron';
+import { kernelUpdatePolicy } from '../domain/kernelUpdates.js';
 import { normalizeThemePalette } from '../domain/themePalette.js';
 import { createProxyAddressStorage } from './proxyAddressStorage.js';
 import {
@@ -69,6 +70,8 @@ export interface AppSettings {
     bookmarkTemplates?: BookmarkTemplate[];
     extensionTemplates?: ExtensionTemplate[];
     inlineVaultFill?: boolean;
+    autoCheckKernelCatalog?: boolean;
+    defaultKernelUpdatePolicy?: 'auto' | 'notify' | 'pinned';
     allowExtensionsOnFingerprintKernel?: boolean;
     requireHealthCheckOnLaunch?: boolean;
     initialSetupCompleted?: boolean;
@@ -148,6 +151,12 @@ export class SettingsManager {
                     type: 'boolean',
                     default: false,
                 },
+                autoCheckKernelCatalog: { type: 'boolean', default: false },
+                defaultKernelUpdatePolicy: {
+                    type: 'string',
+                    enum: ['notify', 'auto', 'pinned'],
+                    default: 'notify',
+                },
                 allowExtensionsOnFingerprintKernel: {
                     type: 'boolean',
                     default: false,
@@ -210,6 +219,8 @@ export class SettingsManager {
                     this.store.get('extensionTemplates'),
                 ) as ExtensionTemplate[],
                 inlineVaultFill: Boolean(this.store.get('inlineVaultFill')),
+                autoCheckKernelCatalog: this.store.get('autoCheckKernelCatalog') === true,
+                defaultKernelUpdatePolicy: kernelUpdatePolicy(this.store.get('defaultKernelUpdatePolicy')),
                 allowExtensionsOnFingerprintKernel: Boolean(
                     this.store.get('allowExtensionsOnFingerprintKernel'),
                 ),
@@ -269,6 +280,12 @@ export class SettingsManager {
                     enabled: settings.globalProxy.enabled,
                     address: this.proxyAddresses.seal('global', settings.globalProxy.address),
                 };
+            }
+            if (typeof settings.autoCheckKernelCatalog === 'boolean') {
+                next.autoCheckKernelCatalog = settings.autoCheckKernelCatalog;
+            }
+            if (settings.defaultKernelUpdatePolicy !== undefined) {
+                next.defaultKernelUpdatePolicy = kernelUpdatePolicy(settings.defaultKernelUpdatePolicy);
             }
             if (settings.startupUrl !== undefined) next.startupUrl = settings.startupUrl;
             if (['system', 'light', 'dark'].includes(settings.theme || '')) next.theme = settings.theme;

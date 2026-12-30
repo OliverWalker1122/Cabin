@@ -14,6 +14,7 @@ import {
     sanitizeBatchCreatePayload,
     sanitizeCreateEnvironmentOptions,
     sanitizeHumanTypingPayload,
+    sanitizeKernelAction,
     sanitizeUpdateEnvironmentPayload,
     validateId,
     validateString,
@@ -592,6 +593,11 @@ export function registerEnvironmentIpc({
             }
         },
     );
+
+    ipcMain.handle('kernels:manage-profiles', (_, payload: unknown) => {
+        const input = sanitizeKernelAction(payload);
+        return proxyIntegration.run(() => chromeManager.manageKernelUpdates(input));
+    });
 
     ipcMain.handle(
         'batch-action-environments',

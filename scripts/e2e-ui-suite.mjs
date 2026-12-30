@@ -1126,7 +1126,18 @@ async function main() {
         );
         const initialSetup = desktopPage.getByTestId('initial-setup-dialog');
         await initialSetup.waitFor();
-        const onboardingReady = await initialSetup.getByRole('button', { name: 'Install Recommended Components' }).isVisible();
+        const initialComponents = await desktopPage.evaluate(async () => {
+            const status = await window.electronAPI.kernels.getStatus();
+            return {
+                proxyReady: Boolean(status.activeSingboxId ||
+                    (await window.electronAPI.proxies.getCoreInfo()).available),
+                recommended: status.availableReleases.some(item => item.recommended),
+            };
+        });
+        const primary = initialComponents.proxyReady && !initialComponents.recommended
+            ? 'Get Started' : 'Install Recommended Components';
+        const onboardingReady = await initialSetup.getByRole('button', { name: primary }).isVisible() &&
+            (initialComponents.recommended || await initialSetup.getByText('Optional', { exact: true }).isVisible());
         const initialSafetyEnabled = await cdp.eval(`window.electronAPI.settings.getSettings().then(s => s.requireHealthCheckOnLaunch === true)`);
         await desktopPage.getByTestId('initial-setup-skip').click();
         await initialSetup.waitFor({ state: 'hidden' });
@@ -1157,7 +1168,7 @@ async function main() {
                     switchedToZh &&
                     savedZhLocale === 'zh-CN',
             ),
-            `defaultLocale=${initialLocale}, switchedLocale=${savedZhLocale}`,
+            `defaultLocale=${initialLocale}, switchedLocale=${savedZhLocale}, onboarding=${onboardingReady}, primary=${primary}`,
         );
 
         // Helper functions injected into page for reliable React UI interactions

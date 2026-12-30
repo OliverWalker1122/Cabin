@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 import { findSystemChromeExecutable } from '../electron/drivers/chromeDiscovery.js';
 import { reserveWindowsTestLaunch } from '../electron/drivers/windowsTestBrowser.js';
 import './require-browser-supervisor.cjs';
+import testStorage from './browser-test-storage.cjs';
 
 // Two dedicated, reusable profiles. Callers cannot pass arbitrary directories,
 // switches or executables. All test pages run in a separate disposable context.
@@ -18,7 +19,9 @@ export async function openTestBrowser(slot = 1) {
     if (process.platform === 'linux' && /\.exe$/i.test(fs.realpathSync(executable))) {
         throw new Error('Linux browser tests require a native Linux browser');
     }
-    const root = path.join(os.homedir(), '.cache', 'cabin-browser-tests', process.platform);
+    const storage = testStorage.configuredRoot();
+    const root = storage ? testStorage.ownedDir(path.join(storage, 'probes')) :
+        path.join(os.homedir(), '.cache', 'cabin-browser-tests', process.platform);
     const profile = path.join(root, 'slot-' + slot);
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     if (!fs.lstatSync(root).isDirectory()) throw new Error('Invalid browser test root');

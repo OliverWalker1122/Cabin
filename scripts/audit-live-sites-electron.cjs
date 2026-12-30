@@ -739,7 +739,7 @@ async function runAuditGroup({
 
         if (!useParallel) {
             for (const target of targets) {
-                const engineLabel = getEngineLabel(target.env.browserEngine);
+                const engineLabel = target.engineLabel || getEngineLabel(target.env.browserEngine);
                 const report = {
                     label: target.label,
                     engine: target.env.browserEngine,
@@ -821,7 +821,7 @@ async function runAuditGroup({
             // 1) Launch ALL target browser windows simultaneously!
             const launchOutcomes = await Promise.all(
                 targets.map(async (target, idx) => {
-                    const engineLabel = getEngineLabel(target.env.browserEngine);
+                    const engineLabel = target.engineLabel || getEngineLabel(target.env.browserEngine);
                     const report = {
                         label: target.label,
                         engine: target.env.browserEngine,
@@ -987,6 +987,8 @@ app.whenReady().then(async () => {
     let realChromeManager;
     let tempChromeManager;
     let tempAuditRoot = '';
+    let preview;
+    let restorePreview;
     const reports = [];
     const mcpSummaries = [];
     try {
@@ -1012,6 +1014,8 @@ app.whenReady().then(async () => {
             return;
         }
 
+        const { parseLiveBuild, requireLiveBuild, requireIdleFixture } = await import('./live-kernel-selection.mjs');
+        const requestedId = parseLiveBuild(process.argv.slice(2), OPTS);
         const { SettingsManager } = await import(
             pathToFileURL(path.join(distElectron, 'repositories', 'settingsRepository.js')).href
         );
@@ -1025,6 +1029,23 @@ app.whenReady().then(async () => {
             pathToFileURL(path.join(distElectron, 'services', 'environmentService.js')).href
         );
 
+        if (requestedId) {
+            const storage = require('./browser-test-storage.cjs');
+            const root = storage.previewRoot();
+            const data = storage.ownedDir(storage.checkedDir(path.join(root, 'data')));
+            const directory = storage.ownedDir(storage.checkedDir(path.join(root, 'userData')));
+            const builds = new KernelManager({ getDataPath: () => data });
+            const build = requireLiveBuild(builds, requestedId);
+            const settings = new SettingsManager({ directory });
+            if (path.relative(data, settings.getSettings().dataPath) ||
+                !fs.lstatSync(path.join(data, 'chrome-environments.db')).isFile()) {
+                throw new Error('预览环境目录不匹配');
+            }
+            const { previewInstall } = await import('./preview-fixture.mjs');
+            const release = builds.getReleaseForKernel(build);
+            await previewInstall(builds, release);
+            preview = { root, data, settings, builds, build };
+        }
         const settingsManager = new SettingsManager();
         const configuredDataPath =
             settingsManager.getSettings().dataPath || app.getPath('userData');
@@ -1159,7 +1180,7 @@ app.whenReady().then(async () => {
                                     .includes(compact),
                             ) ||
                             allProxies.find(matchesTokens);
-                        if (!found) return null;
+                        if (!found || (preview && (found.isBuiltin || found.name !== name))) return null;
                         return {
                             id: found.id,
                             protocol: found.protocol || 'proxy',
@@ -1174,7 +1195,38 @@ app.whenReady().then(async () => {
                 }
             }
 
-            if (selectedProxySpecs.length > 0) {
+            if (preview && selectedProxySpecs.length) {
+                const [route] = selectedProxySpecs;
+                if (selectedProxySpecs.length !== 1 || !route?.id ||
+                    !proxyManager.list().some(item => item.id === route.id && !item.isBuiltin)) {
+                    throw new Error('需要唯一的非直连代理');
+                }
+                process.env.MULTICHROME_TEST_PROFILE_ROOT = preview.root;
+                tempChromeManager = new ChromeManager(proxyManager, preview.settings, preview.builds);
+                const previous = requireIdleFixture(await tempChromeManager.getAllEnvironments(), preview.build);
+                const { previewEnvironment } = await import('./preview-fixture.mjs');
+                const { profile, reused } = await previewEnvironment(
+                    tempChromeManager, preview.data, preview.build.id, previous.proxy || '', true,
+                );
+                if (!reused || profile.id !== previous.id) throw new Error('预览测试环境已变更');
+                restorePreview = async () => {
+                    if (tempChromeManager.runningProcesses.has(profile.id)) await tempChromeManager.closeEnvironment(profile.id);
+                    await tempChromeManager.updateEnvironment(profile.id, {
+                        proxy: previous.proxy || '', proxyId: '', startupUrl: previous.startupUrl || '',
+                        kernelUpdatePolicy: previous.kernelUpdatePolicy,
+                    });
+                };
+                const env = await tempChromeManager.updateEnvironment(profile.id, {
+                    proxyId: route.id, proxy: '', startupUrl: 'about:blank', kernelUpdatePolicy: 'pinned',
+                });
+                if (env.kernelId !== preview.build.id || env.proxyId !== route.id) throw new Error('验收目标发生变化');
+                const res = await runAuditGroup({
+                    chromeManager: tempChromeManager, proxyManager, reports, parallel: false, viaMcp: true,
+                    targets: [{ env, label: 'Preview ' + preview.build.id, engineLabel: preview.build.id }],
+                });
+                auditedCount += res.auditedCount;
+                if (res.mcpSummary) mcpSummaries.push(res.mcpSummary);
+            } else if (!preview && selectedProxySpecs.length > 0) {
                 tempAuditRoot = fs.mkdtempSync(
                     path.join(os.tmpdir(), 'multichrome-live-audit-'),
                 );
@@ -1316,6 +1368,13 @@ app.whenReady().then(async () => {
         );
         process.exitCode = 1;
     } finally {
+        if (restorePreview) {
+            try { await restorePreview(); }
+            catch {
+                console.error('[audit:live] 无法恢复预览测试环境设置，请先检查测试窗口是否已关闭');
+                process.exitCode = 1;
+            }
+        }
         disposeChromeManager(tempChromeManager);
         disposeChromeManager(realChromeManager);
         if (proxyManager) {
@@ -1325,7 +1384,8 @@ app.whenReady().then(async () => {
             try {
                 fs.rmSync(tempAuditRoot, { recursive: true, force: true });
             } catch {
-                // ignore best-effort cleanup
+                console.error('[audit:live] 临时目录清理失败，已报告监督器');
+                process.exitCode = 1;
             }
         }
         app.exit(process.exitCode || 0);

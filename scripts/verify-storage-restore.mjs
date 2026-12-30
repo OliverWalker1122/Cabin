@@ -38,8 +38,14 @@ export async function verifyStorageRestore(directory) {
     }
     assert.equal(await settings.saveSettings({ dataPath: directory, palette: 'cabin' }), true);
     assert.equal(makeSettings().getSettings().palette, 'cabin');
-    const options = { appDataPath: directory, launchService: { getRunningIds: () => [] } };
-    const profiles = new EnvironmentService({}, settings, {}, options);
+    const options = {
+        appDataPath: directory,
+        launchService: {
+            getRunningIds: () => [], isRunning: () => false,
+            isRunningOrLaunching: () => false,
+        },
+    };
+    const profiles = new EnvironmentService({}, settings, undefined, options);
     const db = new Database(path.join(directory, 'chrome-environments.db'));
     const id = 'a0000001-0000-4000-8000-000000000001';
     const first = 'a0000002-0000-4000-8000-000000000002';
@@ -62,7 +68,7 @@ export async function verifyStorageRestore(directory) {
         assert.ok(rawGlobal() !== legacy && rawProfile() !== legacy);
         assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes(legacy));
         const coldSettings = makeSettings();
-        const coldProfiles = new EnvironmentService({}, coldSettings, {}, options);
+        const coldProfiles = new EnvironmentService({}, coldSettings, undefined, options);
         try {
             available = false;
             assert.equal(coldSettings.getSettings().dataPath, directory);
@@ -102,6 +108,31 @@ export async function verifyStorageRestore(directory) {
         assert.equal(retry.skippedEnvironments, 2);
         assert.equal(settings.getSettings().theme, 'light');
         console.log('[PASS] Isolated legacy storage, encryption, restore rollback and retry');
+
+        // Simulate rows from before kernelId existed, including a recycled profile.
+        db.prepare("UPDATE environments SET browserEngine = 'fingerprint-chromium', kernelId = NULL WHERE id IN (?, ?)").run(first, second);
+        db.prepare("UPDATE environments SET deletedAt = '2026-01-01' WHERE id = ?").run(second);
+        profiles.repository.pinLegacyKernels('original-release');
+        profiles.repository.pinLegacyKernels('different-default');
+        assert.equal(profiles.repository.countKernelReferences('original-release'), 2);
+        assert.equal(profiles.repository.findAnyById(first).kernelId, 'original-release');
+        assert.equal(profiles.repository.findAnyById(second).kernelId, 'original-release');
+        const clone = await profiles.cloneEnvironment(first, 'Pinned copy');
+        assert.equal(clone.kernelId, 'original-release');
+        assert.equal(profiles.repository.countKernelReferences('original-release'), 3);
+        await assert.rejects(profiles.updateEnvironment(first, { kernelId: 'missing' }), /内核/);
+        options.launchService.isRunningOrLaunching = () => true;
+        await assert.rejects(profiles.updateEnvironment(first, { browserEngine: 'system-chrome' }), /关闭/);
+        options.launchService.isRunningOrLaunching = () => false;
+        const changed = await profiles.updateEnvironment(first, { browserEngine: 'system-chrome' });
+        assert.equal(changed.kernelId, undefined);
+        assert.equal(profiles.repository.countKernelReferences('original-release'), 2);
+        const restoredId = 'a0000004-0000-4000-8000-000000000004';
+        profiles.importEnvironmentsFromBackup([{
+            id: restoredId, browserEngine: 'fingerprint-chromium', kernelId: 'restored-release',
+        }]);
+        assert.equal(profiles.repository.findAnyById(restoredId).kernelId, 'restored-release');
+        console.log('[PASS] Pinned browser migration, clone, recycled references, blocked switches and restore');
     } finally {
         db.close();
         profiles.repository.close();

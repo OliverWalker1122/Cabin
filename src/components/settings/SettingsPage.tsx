@@ -27,6 +27,7 @@ import type {
     DefaultFingerprintSettings,
     ExtensionTemplate,
     KernelStatus,
+    KernelUpdatePolicy,
     ManagedProxy,
     ProxyCoreInfo,
     ThemeMode,
@@ -105,6 +106,12 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const [theme, setTheme] = useDraftField<ThemeMode>(
         currentSettings.theme || 'system',
     );
+    const [autoCheckCatalog, setAutoCheckCatalog] = useDraftField(
+        Boolean(currentSettings.autoCheckKernelCatalog),
+    );
+    const [defaultPolicy, setDefaultPolicy] = useDraftField<KernelUpdatePolicy>(
+        currentSettings.defaultKernelUpdatePolicy || 'notify',
+    );
     const [memorySaverMode, setMemorySaverMode] = useDraftField(
         Boolean(currentSettings.memorySaverMode),
     );
@@ -136,6 +143,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         proxyAddress.trim() !== (currentSettings.globalProxy?.address || '') ||
         startupUrl.trim() !== (currentSettings.startupUrl || '') ||
         theme !== (currentSettings.theme || 'system') ||
+        autoCheckCatalog !== Boolean(currentSettings.autoCheckKernelCatalog) ||
+        defaultPolicy !== (currentSettings.defaultKernelUpdatePolicy || 'notify') ||
         memorySaverMode !== Boolean(currentSettings.memorySaverMode) ||
         inlineVaultFill !== Boolean(currentSettings.inlineVaultFill) ||
         allowExtensionsOnFingerprintKernel !==
@@ -156,7 +165,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
     const hasActiveKernel = Boolean(
         (kernelStatus?.installedKernels || []).find(
-            (k) => k.id === kernelStatus?.activeKernelId,
+            (k) => k.selectable && k.id === kernelStatus?.activeKernelId,
         ),
     );
 
@@ -165,6 +174,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         setProxyAddress(currentSettings.globalProxy?.address || '');
         setStartupUrl(currentSettings.startupUrl || '');
         setTheme(currentSettings.theme || 'system');
+        setAutoCheckCatalog(Boolean(currentSettings.autoCheckKernelCatalog));
+        setDefaultPolicy(currentSettings.defaultKernelUpdatePolicy || 'notify');
         setMemorySaverMode(Boolean(currentSettings.memorySaverMode));
         setBookmarkTemplates(currentSettings.bookmarkTemplates || []);
         setExtensionTemplates(currentSettings.extensionTemplates || []);
@@ -211,6 +222,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                 startupUrl: startupUrl.trim(),
                 theme,
                 locale,
+                autoCheckKernelCatalog: autoCheckCatalog,
+                defaultKernelUpdatePolicy: defaultPolicy,
                 memorySaverMode,
                 bookmarkTemplates,
                 extensionTemplates,
@@ -429,6 +442,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
                     {activeTab === 'components' && (
                         <ComponentsSettingsPanel
+                            autoCheckCatalog={autoCheckCatalog}
+                            onAutoCheckCatalogChange={setAutoCheckCatalog}
+                            defaultPolicy={defaultPolicy}
+                            onDefaultPolicyChange={setDefaultPolicy}
                             coreInfo={coreInfo}
                             kernelStatus={kernelStatus}
                             onKernelStatusChange={onKernelStatusChange}

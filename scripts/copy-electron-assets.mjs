@@ -13,6 +13,7 @@ const projectRoot = path.resolve(__dirname, '..');
 
 const ASSETS = [
     ['electron/preload.cjs', 'dist/electron/preload.cjs'],
+    ['electron/drivers/sigstoreRoot.json', 'dist/electron/drivers/sigstoreRoot.json'],
     [
         'electron/domain/kernelManifest.json',
         'dist/electron/domain/kernelManifest.json',

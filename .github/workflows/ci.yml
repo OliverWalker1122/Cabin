@@ -15,6 +15,28 @@ permissions:
   contents: read
 
 jobs:
+  browser-candidates:
+    name: Scan browser releases
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.23.4'
+      - run: npm ci --ignore-scripts --omit=dev
+      - run: node scripts/browser-catalog.mjs discover > browser-candidates.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: browser-candidates
+          path: browser-candidates.json
+          retention-days: 14
+      - run: node scripts/browser-catalog.mjs audit
+
   verify:
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -40,6 +62,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check browser admission evidence
+        run: node scripts/browser-catalog.mjs check
 
       - name: Type check
         run: npm run check

@@ -5,14 +5,15 @@ import {
     assertAllowedSingboxRelease,
     compareDotVersions,
     getAllowedFingerprintReleases,
+    getKernelCatalog,
     getAllowedSingboxReleases,
     getKernelUpdateSummary,
     loadKernelManifest,
 } from '../electron/domain/kernelPolicy.js';
 
-test('kernelManifest.json contains valid SHA-256 entries and exactly one recommended version per core', () => {
+test('kernelManifest.json uses explicit per-platform trust and permits no recommended browser', () => {
     const manifest = loadKernelManifest();
-    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.schemaVersion, 2);
 
     const fpEntries = Object.entries(manifest.fingerprintChromium);
     assert.ok(fpEntries.length > 0);
@@ -33,9 +34,24 @@ test('kernelManifest.json contains valid SHA-256 entries and exactly one recomme
         }
     }
 
-    const winFp = getAllowedFingerprintReleases('win32', manifest);
-    assert.equal(winFp.length, 1);
-    assert.equal(winFp[0].recommended, true);
+    const winFp = getAllowedFingerprintReleases('win32', manifest, 'zh-CN', 'x64');
+    assert.ok(winFp.some(item => item.id === 'fingerprint-chromium-148.0.7778.215'));
+    assert.ok(winFp.every(item => !item.recommended && ['legacy', 'preview'].includes(item.review)));
+    assert.deepEqual(winFp.map(item => item.provider), ['adryfish', 'camouwolf', 'camoucat']);
+    assert.ok(winFp.every(item => !/moltskin/i.test(item.repository)));
+    assert.deepEqual(getKernelCatalog('win32', 'arm64'), []);
+    assert.deepEqual(getKernelCatalog('darwin', 'x64'), []);
+    assert.deepEqual(getKernelCatalog('freebsd', 'x64'), []);
+    const previews = winFp.filter(item => item.review === 'preview');
+    assert.deepEqual(previews.map(item => item.protocol), ['cdp', 'juggler']);
+    for (const item of previews) {
+        assert.equal(item.provenanceVerified, true);
+        assert.equal(item.recommended, false);
+        assert.equal(item.supportsCdp, item.provider === 'camouwolf');
+        assert.equal(item.supportsProxy, item.provider === 'camouwolf');
+        assert.equal(assertAllowedFingerprintRelease(item.id, 'win32', manifest, 'x64').id, item.id);
+        assert.throws(() => assertAllowedFingerprintRelease(item.version, 'win32', manifest, 'x64'));
+    }
 
     const winSb = getAllowedSingboxReleases('win32', 'x64', manifest);
     assert.equal(winSb.length, 1);
@@ -51,7 +67,7 @@ test('compareDotVersions handles multi-segment versions and optional v prefix', 
 });
 
 test('assertAllowedFingerprintRelease and assertAllowedSingboxRelease block unapproved versions', () => {
-    const allowedFp = assertAllowedFingerprintRelease('148.0.7778.215', 'win32');
+    const allowedFp = assertAllowedFingerprintRelease('148.0.7778.215', 'win32', undefined, 'x64');
     assert.equal(allowedFp.version, '148.0.7778.215');
     assert.match(allowedFp.sha256, /^[a-f0-9]{64}$/);
 
@@ -97,10 +113,10 @@ test('getKernelUpdateSummary suppresses badge when uninstalled and flags outdate
         arch: 'x64',
     });
     assert.equal(outdated.hasAnyUpdate, true);
-    assert.equal(outdated.updateCount, 2);
-    assert.equal(outdated.fingerprint.hasUpdate, true);
+    assert.equal(outdated.updateCount, 1);
+    assert.equal(outdated.fingerprint.hasUpdate, false);
     assert.equal(outdated.fingerprint.currentVersion, '144.0.7559.132');
-    assert.equal(outdated.fingerprint.recommendedVersion, '148.0.7778.215');
+    assert.equal(outdated.fingerprint.recommendedVersion, null);
     assert.equal(outdated.singbox.hasUpdate, true);
     assert.equal(outdated.singbox.currentVersion, '1.14.2');
     assert.equal(outdated.singbox.recommendedVersion, '1.14.4');
@@ -140,14 +156,14 @@ test('getAllowedFingerprintReleases, getAllowedSingboxReleases, and getKernelUpd
     const manifest = loadKernelManifest();
 
     // Default zh-CN backward compatibility
-    const defaultFp = getAllowedFingerprintReleases('win32', manifest);
-    assert.equal(defaultFp[0].name, 'Chrome 148 (源码已公开 · 推荐)');
+    const defaultFp = getAllowedFingerprintReleases('win32', manifest, 'zh-CN', 'x64');
+    assert.match(defaultFp[0].name, /历史兼容/);
     const defaultSb = getAllowedSingboxReleases('win32', 'x64', manifest);
     assert.equal(defaultSb[0].name, 'sing-box v1.14.4 (官方稳定版 · 推荐)');
 
     // en-US formatting on real manifest
-    const enFp = getAllowedFingerprintReleases('win32', manifest, 'en-US');
-    assert.equal(enFp[0].name, 'Chrome 148 (Source Auditable · Recommended)');
+    const enFp = getAllowedFingerprintReleases('win32', manifest, 'en-US', 'x64');
+    assert.match(enFp[0].name, /Legacy/);
     const enSb = getAllowedSingboxReleases('win32', 'x64', manifest, 'en-US');
     assert.equal(enSb[0].name, 'sing-box v1.14.4 (Official Stable · Recommended)');
 
@@ -191,14 +207,8 @@ test('getAllowedFingerprintReleases, getAllowedSingboxReleases, and getKernelUpd
         syntheticManifest,
         'en-US',
     );
-    assert.deepEqual(
-        syntheticFpEn.map((item) => item.name),
-        [
-            'Chrome 150 (Latest · Delayed Source)',
-            'Chrome 149 (Source Auditable)',
-            'Chrome 148 (Source Auditable · Recommended)',
-        ],
-    );
+    // A historical schema or sourceAuditable flag without evidence is insufficient.
+    assert.deepEqual(syntheticFpEn, []);
 
     const syntheticSbEn = getAllowedSingboxReleases(
         'win32',
@@ -221,7 +231,7 @@ test('getAllowedFingerprintReleases, getAllowedSingboxReleases, and getKernelUpd
     });
     assert.equal(
         summaryZh.fingerprint.recommendedName,
-        'Chrome 148 (源码已公开 · 推荐)',
+        null,
     );
     assert.equal(
         summaryZh.singbox.recommendedName,
@@ -236,7 +246,7 @@ test('getAllowedFingerprintReleases, getAllowedSingboxReleases, and getKernelUpd
     });
     assert.equal(
         summaryEn.fingerprint.recommendedName,
-        'Chrome 148 (Source Auditable · Recommended)',
+        null,
     );
     assert.equal(
         summaryEn.singbox.recommendedName,

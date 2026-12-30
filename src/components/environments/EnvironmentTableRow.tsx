@@ -43,6 +43,7 @@ import type { EnvironmentsStyles } from './environmentsStyles';
 export interface EnvironmentTableRowProps {
     styles: EnvironmentsStyles;
     env: ChromeEnvironment;
+    updateAvailable?: boolean;
     selected: boolean;
     favorite: boolean;
     onToggleFavorite: () => void;
@@ -75,6 +76,7 @@ export interface EnvironmentTableRowProps {
 const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
     styles,
     env,
+    updateAvailable,
     selected,
     checked,
     favorite,
@@ -104,6 +106,11 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
     onDelete,
 }) => {
     const { isEn, t } = useI18n();
+    const updateHint = env.recoveryRequired ? t('升级处理中', 'Update pending')
+        : env.pendingKernelId ? t('待升级', 'Scheduled')
+        : env.failedKernelId ? t('升级失败', 'Update failed')
+        : updateAvailable && (env.kernelUpdatePolicy || 'notify') === 'notify'
+            ? t('可升级', 'Update available') : '';
 
     const proxyDisplay = env.proxyId
         ? boundProxy
@@ -167,6 +174,8 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
                         <FavoriteButton name={env.name} checked={favorite} onToggle={onToggleFavorite} />
                         <span className={styles.clippedLabel}>{env.name}</span>
                         <PrivacyBadge engine={env.browserEngine} />
+                        {updateHint && <Badge appearance="tint" size="small"
+                            color={env.failedKernelId ? 'warning' : 'brand'}>{updateHint}</Badge>}
                     </span>
                     {Array.isArray(env.tags) && env.tags.length > 0 && (
                         <div className={styles.rowTagsWrap}>

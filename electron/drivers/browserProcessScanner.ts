@@ -63,7 +63,7 @@ export class BrowserProcessScanner {
                       '-NoProfile',
                       '-NonInteractive',
                       '-Command',
-                      "$ErrorActionPreference = 'Stop'; Get-CimInstance -ClassName Win32_Process -Filter \"Name='chrome.exe'\" | ForEach-Object { $_.CommandLine }",
+                      "$ErrorActionPreference = 'Stop'; Get-CimInstance -ClassName Win32_Process -Filter \"Name='chrome.exe' OR Name='camouwolf.exe'\" | ForEach-Object { $_.CommandLine }",
                   ]
                 : ['-ax', '-o', 'command='];
 
@@ -132,7 +132,7 @@ export class BrowserProcessScanner {
                         '-NoProfile',
                         '-NonInteractive',
                         '-Command',
-                        "Get-CimInstance Win32_Process -Filter \"Name like '%chrome%'\" | Select-Object WorkingSetSize,CommandLine | ConvertTo-Json -Compress",
+                        "Get-CimInstance Win32_Process -Filter \"Name like '%chrome%' OR Name='camouwolf.exe' OR Name='camoucat.exe'\" | Select-Object WorkingSetSize,CommandLine | ConvertTo-Json -Compress",
                     ],
                     { timeout: 4000, maxBuffer: 4 * 1024 * 1024 },
                     (error, stdout) => {

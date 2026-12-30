@@ -15,6 +15,7 @@
  *   npm run audit:live -- --env="Profile-1,Profile-2"                # MCP 并行拉起多个本地环境同时实测
  *   npm run audit:live -- --proxy="MyProxy" --engine=fingerprint-chromium
  *   npm run audit:live -- --proxy="MyProxy" --engine=system-chrome
+ *   npm run audit:live -- --proxy="MyProxy" --kernel-id=BUILD_ID     # 仅复用已有预览测试环境，按完整 ID 验收
  *   npm run audit:live -- --proxy="MyProxy" --serial                 # 可选串行逐窗口模式
  */
 

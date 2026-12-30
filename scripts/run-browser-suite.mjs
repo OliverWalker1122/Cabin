@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import testStorage from './browser-test-storage.cjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const exec = promisify(execFile);
@@ -12,13 +13,17 @@ const scripts = path.dirname(fileURLToPath(import.meta.url));
 const entries = new Map([
     ['e2e', 'e2e-verify.mjs'], ['ui', 'e2e-ui-suite.mjs'], ['live', 'audit-live-sites.mjs'],
     ['probe', 'browser-probe.mjs'], ['frames', 'verify-checkout-frames.mjs'],
+    ['settings', 'verify-configuration-settings.mjs'],
 ]);
-function run(directory) {
+function run(directory, scratch) {
     const entry = entries.get(process.argv[2]);
     if (!entry) throw new Error('Unknown browser test suite');
     const child = spawn(process.execPath, [path.join(scripts, entry), ...process.argv.slice(3)], {
         stdio: 'inherit',
-        env: directory ? { ...process.env, MULTICHROME_TEST_AUDIT_DIR: directory } : process.env,
+        env: directory ? {
+            ...process.env, MULTICHROME_TEST_AUDIT_DIR: directory,
+            ...(scratch ? { TEMP: scratch, TMP: scratch, TMPDIR: scratch } : {}),
+        } : process.env,
     });
     return { child, done: new Promise((resolve, reject) => {
         child.once('error', reject);
@@ -54,7 +59,8 @@ async function checkAccount() {
 }
 
 async function runWindows() {
-    const desktopOnly = process.argv[2] === 'ui' && process.argv.includes('--desktop-only');
+    const desktopOnly = process.argv[2] === 'settings' ||
+        (process.argv[2] === 'ui' && process.argv.includes('--desktop-only'));
     const hostedRunner = process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted';
     const baseline = await audit('-Mode', 'Start');
     const hasSecurityAudit = /^\d+$/.test(baseline);
@@ -66,7 +72,10 @@ async function runWindows() {
         lock.once('error', reject);
         lock.listen('\\\\.\\pipe\\MultiChrome-WindowsBrowserTests', resolve);
     }).catch(() => { throw new Error('Another Windows browser test suite is running or the test lock is unavailable'); });
+    let session;
     try {
+        const root = testStorage.configuredRoot();
+        if (root) session = testStorage.beginSession(root, process.argv.slice(3));
         // Without Security log access, sample the account before starting the
         // suite, on both sides of every launch and once more before reporting.
         const check = hasSecurityAudit
@@ -78,7 +87,7 @@ async function runWindows() {
             if (process.argv[2] === 'live' && process.argv.slice(3).some(arg => /^--env=.+/.test(arg))) {
                 fs.writeFileSync(path.join(directory, 'named-environment'), '', { flag: 'wx' });
             }
-            return run(directory);
+            return run(directory, session?.scratch);
         };
         const observationMs = hasSecurityAudit ? 2000 : 400;
         const code = await supervise(start, check, observationMs, (engine, count) => {
@@ -87,7 +96,7 @@ async function runWindows() {
             } else {
                 console.log(`[Windows guard] ${engine}: ${count} protected starts, account checks passed (no Security log audit)`);
             }
-        }, desktopOnly);
+        }, desktopOnly, session?.scratch);
         if (!hostedRunner) {
             return code;
         }
@@ -95,12 +104,16 @@ async function runWindows() {
         // completed its Windows Security audit so CI can collect independent UI results.
         return code === 0 ? 0 : 10;
     } finally {
-        lock.close();
+        try {
+            session?.finish();
+        } finally {
+            lock.close();
+        }
     }
 }
 
-export async function supervise(startSuite, checkEvents, observationMs, report = () => {}, desktopOnly = false) {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'multichrome-browser-audit-'));
+export async function supervise(startSuite, checkEvents, observationMs, report = () => {}, desktopOnly = false, scratch = os.tmpdir()) {
+    const directory = fs.mkdtempSync(path.join(scratch, 'multichrome-browser-audit-'));
     const check = () => checkEvents(directory);
     const permitted = new Map();
     let active;

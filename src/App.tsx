@@ -295,6 +295,8 @@ const AppShell: React.FC = () => {
         notes: string,
         options?: {
             browserEngine?: BrowserEngineType;
+            kernelId?: string;
+            kernelUpdatePolicy?: ChromeEnvironment['kernelUpdatePolicy'];
             proxyId?: string;
             tags?: string[];
         },
@@ -421,10 +423,7 @@ const AppShell: React.FC = () => {
     };
 
     const hasFingerprintKernel = Boolean(
-        lifecycle.kernelStatus?.activeKernelId &&
-            lifecycle.kernelStatus.installedKernels.some(
-                (k) => k.id === lifecycle.kernelStatus?.activeKernelId,
-            ),
+        lifecycle.kernelStatus?.installedKernels.some((kernel) => kernel.selectable),
     );
     const hasAnyBrowserEngine = Boolean(
         lifecycle.kernelStatus?.systemChromeAvailable || hasFingerprintKernel,
@@ -434,7 +433,7 @@ const AppShell: React.FC = () => {
         id: string,
         data: Partial<ChromeEnvironment>,
     ) => {
-        await actions.updateEnvironment(id, data, { throwOnError: true });
+        return actions.updateEnvironment(id, data, { throwOnError: true });
     };
 
     const selectionLabel = useMemo(() => {
@@ -628,6 +627,7 @@ const AppShell: React.FC = () => {
                                     handleRegenerateFingerprint
                                 }
                                 hasFingerprintKernel={hasFingerprintKernel}
+                                kernelStatus={lifecycle.kernelStatus}
                                 hasAnyBrowserEngine={hasAnyBrowserEngine}
                                 onInspectProxyLogs={
                                     lifecycle.handleInspectProxyLogs
@@ -791,8 +791,10 @@ const AppShell: React.FC = () => {
                 groups={groupsForModal}
                 defaultGroup={state.currentGroup}
                 defaultEngine={settings.fingerprint?.defaultEngine}
+                defaultPolicy={settings.defaultKernelUpdatePolicy}
                 defaultNetwork={settingsLoading || !settings.dataPath ? 'unknown' : settings.globalProxy?.enabled && settings.globalProxy.address ? 'proxy' : 'direct'}
                 hasFingerprintKernel={hasFingerprintKernel}
+                kernelStatus={lifecycle.kernelStatus}
                 managedProxies={lifecycle.managedProxies}
                 allEnvironments={state.environments}
             />

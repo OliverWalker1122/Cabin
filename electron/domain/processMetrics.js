@@ -17,7 +17,7 @@ export function filterBrowserProcessLines(stdout, platform = process.platform) {
                 return /google chrome|chromium/i.test(line);
             }
             // Linux: match google-chrome, chrome, chromium, chromium-browser
-            return /chrom(?:e|ium)/i.test(line);
+            return /chrom(?:e|ium)|camouwolf|camoucat/i.test(line);
         })
         .join('\n');
 }
@@ -40,7 +40,7 @@ export function buildForceKillProcessSpec(
                 '-NoProfile',
                 '-NonInteractive',
                 '-Command',
-                `Get-CimInstance -ClassName Win32_Process -Filter "Name like '%chrome%'" | Where-Object { $_.CommandLine -match 'environments[/\\\\]${normalized}\\b' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
+                `Get-CimInstance -ClassName Win32_Process -Filter "Name like '%chrome%' OR Name='camouwolf.exe'" | Where-Object { $_.CommandLine -match 'environments[/\\\\]${normalized}\\b' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
             ],
         };
     }
@@ -57,6 +57,10 @@ export function buildForceKillProcessSpec(
 
 export function extractEnvIdShortFromCommandLine(commandLine) {
     if (typeof commandLine !== 'string' || !commandLine) return null;
+    const gecko = commandLine.match(
+        /(?:^|\s)-profile\s+(?:"[^"]*|'[^']*|\S*)[/\\]environments[/\\]([a-f0-9]{8})[/\\]\.cabin-camoucat(?=["'\s]|$)/i,
+    );
+    if (gecko) return gecko[1].toLowerCase();
     const match = commandLine.match(
         /--user-data-dir=(?:"[^"]*|'[^']*|\S*)[/\\]environments[/\\]([a-f0-9]{8})\b/i,
     );

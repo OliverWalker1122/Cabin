@@ -1,6 +1,7 @@
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
+import { CATALOG_URL } from '../domain/browserCatalog.js';
 
 export const ALLOWED_GITHUB_HOSTS = new Set([
     'github.com',
@@ -27,7 +28,7 @@ export function assertOfficialGitHubUrl(urlStr) {
     if (parsed.protocol !== 'https:') {
         throw new Error('仅允许通过 HTTPS 从 GitHub 官方下载');
     }
-    if (!ALLOWED_GITHUB_HOSTS.has(parsed.hostname.toLowerCase())) {
+    if (parsed.href !== CATALOG_URL && !ALLOWED_GITHUB_HOSTS.has(parsed.hostname.toLowerCase())) {
         throw new Error(
             `已拦截非 GitHub 官方域名下载：${parsed.hostname}`,
         );
@@ -463,6 +464,10 @@ export function openOfficialGitHubStream(
             ) {
                 res.resume();
                 cleanupAgent();
+                if (parsed.href === CATALOG_URL) {
+                    reject(new Error('浏览器版本清单不接受重定向'));
+                    return;
+                }
                 const nextUrl = new URL(res.headers.location, urlStr).toString();
                 openOfficialGitHubStream(
                     nextUrl,

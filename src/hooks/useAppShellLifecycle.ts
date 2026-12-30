@@ -186,6 +186,36 @@ export function useAppShellLifecycle({
             .catch(() => {});
     }, []);
 
+    // Catalog lookup is explicitly opt-in and independent of browser launches.
+    // No profile ID, browser selection or local inventory leaves the device.
+    useEffect(() => {
+        if (!settings.autoCheckKernelCatalog || !kernelApi.isAvailable()) return;
+        let cancelled = false;
+        const check = async () => {
+            try {
+                const status = await kernelApi.refreshReleases();
+                if (!cancelled) setKernelStatus(status);
+            } catch {
+                const status = await kernelApi.getStatus().catch(() => null);
+                if (!cancelled && status?.catalog) {
+                    setKernelStatus({ ...status, catalog: { ...status.catalog, checkFailed: true } });
+                }
+            }
+        };
+        const startup = window.setTimeout(check, 0);
+        const interval = window.setInterval(check, 12 * 60 * 60 * 1000);
+        return () => {
+            cancelled = true;
+            window.clearTimeout(startup);
+            window.clearInterval(interval);
+        };
+    }, [settings.autoCheckKernelCatalog]);
+
+    const viewingSettings = activeSection === 'settings';
+    // Refresh installed builds and reference counts after a staged upgrade
+    // without rereading the catalog on every browser status poll.
+    const kernelBindings = useMemo(() => JSON.stringify(environments.map(item =>
+        [item.kernelId, item.pendingKernelId, item.rollbackKernelId, item.failedKernelId])), [environments]);
     useEffect(() => {
         let cancelled = false;
         trashApi
@@ -205,7 +235,7 @@ export function useAppShellLifecycle({
         return () => {
             cancelled = true;
         };
-    }, [environments.length, settings.dataPath]);
+    }, [environments.length, kernelBindings, settings.dataPath, viewingSettings]);
 
     const selectedEnv =
         environments.find(

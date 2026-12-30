@@ -9,6 +9,7 @@ import { cleanIpcError } from './settingsShared';
 interface ComponentReleaseLinkProps {
     component: 'sing-box' | 'fingerprint-chromium';
     version?: string;
+    repository?: string;
     label?: string;
     testId?: string;
 }
@@ -16,20 +17,30 @@ interface ComponentReleaseLinkProps {
 const ComponentReleaseLink: React.FC<ComponentReleaseLinkProps> = ({
     component,
     version,
+    repository,
     label,
     testId,
 }) => {
-    const { locale, t } = useI18n();
-    const { showNotification } = useNotification();
+    const { t } = useI18n();
     const repo =
         component === 'sing-box'
             ? 'SagerNet/sing-box'
-            : 'adryfish/fingerprint-chromium';
+            : repository || 'adryfish/fingerprint-chromium';
     const tag =
         version &&
         (component === 'sing-box' ? `v${version.replace(/^v/, '')}` : version);
     const url = `https://github.com/${repo}/releases${tag ? `/tag/${encodeURIComponent(tag)}` : ''}`;
+    return (
+        <ComponentEvidenceLink url={url} testId={testId}
+            label={label || `${t('官方 GitHub', 'Official GitHub')}: ${repo}`} />
+    );
+};
 
+export function ComponentEvidenceLink({
+    url, label, testId,
+}: { url: string; label: string; testId?: string }) {
+    const { locale } = useI18n();
+    const { showNotification } = useNotification();
     const openRelease = async () => {
         try {
             await systemApi.openExternal(url);
@@ -48,10 +59,10 @@ const ComponentReleaseLink: React.FC<ComponentReleaseLinkProps> = ({
                 void openRelease();
             }}
         >
-            {label || `${t('官方 GitHub', 'Official GitHub')}: ${repo}`}{' '}
+            {label}{' '}
             <OpenRegular aria-hidden="true" />
         </Link>
     );
-};
+}
 
 export default ComponentReleaseLink;

@@ -60,7 +60,8 @@ Pi / Codex / Claude Code
   ```bash
   git clone https://github.com/OliverWalker1122/Cabin.git && cd Cabin && npm ci && npm run dev
   ```
-- **首次启动引导**：确认**数据目录**（可先改为非系统盘如 `D:\CabinData`），再点击**安装推荐组件**下载经 SHA-256 校验的 `sing-box` 与 `fingerprint-chromium`（也可稍后在**设置 → 组件**管理）。
+- **首次启动引导**可设置数据目录并准备 `sing-box`。当前没有推荐的指纹内核。在 **设置 → 组件** 手动安装后，按环境绑定版本。Windows 和 Linux x64 可预览 Camouwolf（代理和 Guarded CDP）及 Camoucat（仅限无代理桌面使用，无 CDP）。两者各自保存浏览数据。历史版 148 保留兼容。修改默认版本只影响新建环境。详见[内核评估与验证结果](docs/kernel-evaluation_zh.md)。
+- **[按环境升级](docs/kernel-evaluation_zh.md#一个环境如何升级和回滚)** 支持提醒确认、自动跟随推荐版、固定版本。安装或修改默认版本不会更换已有环境。升级成功后保留一个本地恢复点，回滚时同时还原旧版和当时的浏览器数据。
 
 ## 手动使用
 

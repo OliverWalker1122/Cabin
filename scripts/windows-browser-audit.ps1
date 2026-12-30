@@ -93,7 +93,7 @@ public static class BrowserAuditPolicy {
 
 $pids = @{}
 foreach ($entry in [IO.Directory]::GetFiles($Directory, '*.started')) {
-    if ([IO.Path]::GetFileName($entry) -match '^([\da-f-]+)\.(\d+)\.(system-chrome|fingerprint-chromium)\.started$') {
+    if ([IO.Path]::GetFileName($entry) -match '^([\da-f-]+)\.(\d+)\.(system-chrome|fingerprint-chromium|camouwolf|camoucat)\.started$') {
         $number = [long]$Matches[2]
         $since = [IO.File]::GetLastWriteTimeUtc((Join-Path $Directory ($Matches[1] + '.go')))
         if (-not $pids.ContainsKey($number) -or $pids[$number] -gt $since) { $pids[$number] = $since }

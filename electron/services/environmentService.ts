@@ -1,4 +1,6 @@
 import fs from 'fs';
+import { changeUpdatePolicy, kernelUpdatePolicy, planKernelBinding, scheduleRecommended } from '../domain/kernelUpdates.js';
+import { profileProxyBlocked, requireBrowserEngine, validateKernelId } from '../domain/browserControl.js';
 import {
     initializeReservedProfile,
     reserveProfileDirectory,
@@ -19,13 +21,13 @@ import {
     type BrowserEngineType,
 } from '../repositories/settingsRepository.js';
 import { clearProfileCache, inspectProfileStorage } from '../drivers/profileStorage.js';
+import { browserProfilePath } from '../drivers/browserAdapter.js';
 import { isProfileRunningLocally } from '../drivers/profileLock.js';
 import { findSystemChromeExecutable } from '../drivers/chromeDiscovery.js';
 import { validateSystemChromePath } from '../drivers/systemChromePath.js';
 import { parseProxyAddress } from '../drivers/proxyProbeClient.js';
 import {
     generateFingerprintConfig,
-    normalizeBrowserEngine,
     normalizeDefaultFingerprintSettings,
     normalizeFingerprintConfig,
 } from '../domain/fingerprintProfile.js';
@@ -123,6 +125,11 @@ export class EnvironmentService {
                 defaultChromeExecutable: findSystemChromeExecutable(),
             });
 
+        const manifest = this.kernelManager.readManifest();
+        if (!manifest.unreadable) this.repository.pinLegacyKernels(manifest.activeKernelId);
+        this.kernelManager.kernelReferences = (kernelId: string) =>
+            this.repository.countKernelReferences(kernelId);
+
         this.launchService =
             options?.launchService ||
             new BrowserLaunchService({
@@ -132,6 +139,7 @@ export class EnvironmentService {
                 kernelService: this.kernelManager,
             });
 
+        this.kernelManager.kernelInUse = (id: string) => this.launchService.isKernelInUse(id);
         log.info('EnvironmentService initialized');
     }
 
@@ -155,6 +163,10 @@ export class EnvironmentService {
         return this.launchService.getSystemChromePath();
     }
 
+    public listKernelOptions() {
+        return this.kernelManager.listKernelOptions();
+    }
+
     public setSystemChromePath(executablePath: unknown): void {
         const selectedPath = executablePath === ''
             ? findSystemChromeExecutable()
@@ -162,6 +174,23 @@ export class EnvironmentService {
                 locale: this.settingsManager.getSettings().locale || 'en-US',
             });
         this.repository.setCachedChromePath(selectedPath);
+    }
+
+    private selectKernel(engine: BrowserEngineType, kernelId?: string): string | undefined {
+        if (engine !== 'fingerprint-chromium') {
+            if (kernelId !== undefined) throw new Error('系统浏览器不能绑定第三方内核');
+            return undefined;
+        }
+        const selected = kernelId === undefined
+            ? this.kernelManager.readManifest().activeKernelId
+            : validateKernelId(kernelId);
+        // Legacy clients can prepare a profile before installing a browser.
+        // The repository stores an explicit unbound value and launch stays blocked.
+        if (!selected && kernelId === undefined) return undefined;
+        if (!this.kernelManager.getBoundKernel(selected)) {
+            throw new Error('请先选择可用的指纹内核，或在组件设置中完成安装和核验');
+        }
+        return selected;
     }
 
     private reserveDirectory(importedId?: string) {
@@ -217,6 +246,8 @@ export class EnvironmentService {
         notes = '',
         options?: {
             browserEngine?: BrowserEngineType;
+            kernelId?: string;
+            kernelUpdatePolicy?: ChromeEnvironment['kernelUpdatePolicy'];
             fingerprintConfig?: Partial<FingerprintConfig>;
             proxyId?: string;
             proxy?: string;
@@ -226,23 +257,15 @@ export class EnvironmentService {
         initializeDirectory?: (directory: string) => Promise<void>,
     ): Promise<ChromeEnvironment> {
         try {
-            const { id, dataDir } = this.reserveDirectory();
-
             const now = new Date().toISOString();
             const fpDefaults = normalizeDefaultFingerprintSettings(
                 this.settingsManager.getSettings().fingerprint,
             );
-            const hasActiveKernel = Boolean(
-                this.kernelManager.getActiveKernel(),
-            );
-            const requestedEngine = options?.browserEngine
-                ? (normalizeBrowserEngine(
-                      options.browserEngine,
-                  ) as BrowserEngineType)
-                : fpDefaults.defaultEngine === 'fingerprint-chromium' &&
-                    hasActiveKernel
-                  ? 'fingerprint-chromium'
-                  : 'system-chrome';
+            const requestedEngine = requireBrowserEngine(
+                options?.browserEngine ?? fpDefaults.defaultEngine,
+            ) as BrowserEngineType;
+            const kernelId = this.selectKernel(requestedEngine, options?.kernelId);
+            const { id, dataDir } = this.reserveDirectory();
 
             const fingerprintConfig = options?.fingerprintConfig
                 ? (normalizeFingerprintConfig(
@@ -270,6 +293,8 @@ export class EnvironmentService {
                 proxyId,
                 proxyLabel,
                 browserEngine: requestedEngine,
+                kernelId,
+                kernelUpdatePolicy: kernelUpdatePolicy(options?.kernelUpdatePolicy ?? this.settingsManager.getSettings().defaultKernelUpdatePolicy),
                 fingerprintConfig,
                 createdAt: now,
                 lastUsed: now,
@@ -341,6 +366,8 @@ export class EnvironmentService {
                 language: source.language,
                 startupUrl: source.startupUrl,
                 browserEngine: source.browserEngine || 'system-chrome',
+                kernelId: source.kernelId,
+                kernelUpdatePolicy: source.kernelUpdatePolicy,
                 fingerprintConfig: freshFp,
                 createdAt: now,
                 lastUsed: now,
@@ -369,9 +396,10 @@ export class EnvironmentService {
             throw new Error('环境不存在');
         }
         const settings = this.settingsManager.getSettings();
-        const hasFingerprintKernel = Boolean(
-            this.kernelManager?.getActiveKernel(),
-        );
+        const boundKernel = this.kernelManager.getBoundKernel(env.kernelId);
+        const provider = boundKernel?.provider;
+        const blockedProxy = profileProxyBlocked(boundKernel, env, settings.globalProxy?.enabled);
+        const hasFingerprintKernel = Boolean(boundKernel);
 
         let managedProxy: ManagedProxyRecord | null = null;
         if (env.proxyId && this.proxyManager) {
@@ -411,7 +439,7 @@ export class EnvironmentService {
             };
         }
 
-        if (proxyAddress) {
+        if (proxyAddress && !blockedProxy) {
             const parsed = parseProxyAddress(proxyAddress);
             if (parsed) {
                 const cacheKey = `${parsed.protocol}//${parsed.host}:${parsed.port}`;
@@ -461,6 +489,9 @@ export class EnvironmentService {
             proxy: managedProxy,
             exitInfo,
             hasFingerprintKernel,
+            provider,
+            supportsProxy: boundKernel?.supportsProxy,
+            globalProxyEnabled: Boolean(settings.globalProxy?.enabled),
             locale: settings.locale || 'en-US',
         });
     }
@@ -479,9 +510,10 @@ export class EnvironmentService {
         const fpDefaults = normalizeDefaultFingerprintSettings(
             settings.fingerprint,
         );
-        const hasFingerprintKernel = Boolean(
-            this.kernelManager?.getActiveKernel(),
-        );
+        const boundKernel = this.kernelManager.getBoundKernel(env.kernelId);
+        const provider = boundKernel?.provider;
+        const blockedProxy = profileProxyBlocked(boundKernel, env, settings.globalProxy?.enabled);
+        const hasFingerprintKernel = Boolean(boundKernel);
 
         let managedProxy: ManagedProxyRecord | null = null;
         let proxyAddress = '';
@@ -490,7 +522,7 @@ export class EnvironmentService {
                 (this.proxyManager.list() as ManagedProxyRecord[]).find(
                     (item) => item.id === env.proxyId,
                 ) || null;
-            if (managedProxy) {
+            if (managedProxy && !blockedProxy) {
                 try {
                     // 健康自检可能在环境已运行时触发：绝不排除当前环境 ID，避免误判代理空闲而重建端口、切断运行中浏览器网络
                     proxyAddress =
@@ -539,7 +571,7 @@ export class EnvironmentService {
             };
         }
 
-        if (proxyAddress && (!exitInfo?.ip || !exitInfo?.timezone)) {
+        if (proxyAddress && !blockedProxy && (!exitInfo?.ip || !exitInfo?.timezone)) {
             try {
                 const probed = await Promise.race([
                     env.proxyId
@@ -569,8 +601,11 @@ export class EnvironmentService {
 
         let prefsSnapshot: Record<string, unknown> | null = null;
         try {
-            const prefPath = path.join(env.dataDir, 'Default', 'Preferences');
-            if (fs.existsSync(prefPath)) {
+            const profileDir = provider ? browserProfilePath(env.dataDir, provider) : env.dataDir;
+            const prefPath = path.join(profileDir, 'Default', 'Preferences');
+            if (provider !== 'camoucat' &&
+                (profileDir === env.dataDir || fs.lstatSync(profileDir, { throwIfNoEntry: false })?.isDirectory()) &&
+                fs.existsSync(prefPath)) {
                 prefsSnapshot = JSON.parse(
                     fs.readFileSync(prefPath, 'utf-8'),
                 ) as Record<string, unknown>;
@@ -586,6 +621,9 @@ export class EnvironmentService {
             exitInfo,
             fpDefaults,
             hasFingerprintKernel,
+            provider,
+            supportsProxy: boundKernel?.supportsProxy,
+            globalProxyEnabled: Boolean(settings.globalProxy?.enabled),
             prefsSnapshot,
             locale: settings.locale || 'en-US',
         });
@@ -709,6 +747,8 @@ export class EnvironmentService {
         startNumber?: number;
         notes?: string;
         browserEngine?: BrowserEngineType;
+        kernelId?: string;
+        kernelUpdatePolicy?: ChromeEnvironment['kernelUpdatePolicy'];
         proxyMode?: 'none' | 'single' | 'sequential';
         proxyIds?: string[];
         tags?: string[];
@@ -716,13 +756,11 @@ export class EnvironmentService {
         const fpDefaults = normalizeDefaultFingerprintSettings(
             this.settingsManager.getSettings().fingerprint,
         );
-        const hasActiveKernel = Boolean(this.kernelManager.getActiveKernel());
-        const requestedEngine = input.browserEngine
-            ? (normalizeBrowserEngine(input.browserEngine) as BrowserEngineType)
-            : fpDefaults.defaultEngine === 'fingerprint-chromium' &&
-                hasActiveKernel
-              ? 'fingerprint-chromium'
-              : 'system-chrome';
+        const requestedEngine = requireBrowserEngine(
+            input.browserEngine ?? fpDefaults.defaultEngine,
+        ) as BrowserEngineType;
+        const kernelId = this.selectKernel(requestedEngine, input.kernelId);
+        const policy = kernelUpdatePolicy(input.kernelUpdatePolicy ?? this.settingsManager.getSettings().defaultKernelUpdatePolicy);
 
         const specs = buildBulkEnvironmentSpecs(
             { ...input, browserEngine: requestedEngine },
@@ -743,6 +781,8 @@ export class EnvironmentService {
                 tags: spec.tags,
                 proxyId: spec.proxyId,
                 browserEngine: spec.browserEngine as BrowserEngineType,
+                kernelId,
+                kernelUpdatePolicy: policy,
                 fingerprintConfig: spec.fingerprintConfig as FingerprintConfig,
                 createdAt: iso,
                 lastUsed: iso,
@@ -807,7 +847,7 @@ export class EnvironmentService {
             }
 
             if (input.action === 'bindProxy') {
-                if (this.launchService.isRunning(id)) {
+                if (this.launchService.isRunningOrLaunching(id)) {
                     skippedRunningCount += 1;
                     continue;
                 }
@@ -908,9 +948,12 @@ export class EnvironmentService {
                             typeof raw?.startupUrl === 'string'
                                 ? raw.startupUrl
                                 : undefined,
-                        browserEngine: normalizeBrowserEngine(
+                        browserEngine: requireBrowserEngine(
                             raw?.browserEngine || fpDefaults.defaultEngine,
                         ) as BrowserEngineType,
+                        // Missing packages stay pinned on restore. Backup data cannot grant trust.
+                        kernelId: raw.kernelId ? validateKernelId(raw.kernelId) : undefined,
+                        kernelUpdatePolicy: kernelUpdatePolicy(raw.kernelUpdatePolicy),
                         fingerprintConfig: normalizeFingerprintConfig(
                             raw?.fingerprintConfig,
                             fpDefaults,
@@ -973,8 +1016,8 @@ export class EnvironmentService {
         afterCacheBytes: number;
     }> {
         const dataDir = this.getEnvironmentDataDir(id);
-        if (this.launchService.isRunning(id)) {
-            throw new Error('环境正在运行，请先关闭浏览器后再清理缓存');
+        if (this.launchService.isRunningOrLaunching(id) || this.repository.getKernelState(id).operation) {
+            throw new Error('环境正在启动、恢复或运行，请先关闭浏览器并完成恢复后再清理缓存');
         }
         const local = await isProfileRunningLocally(dataDir);
         if (local.running) {
@@ -989,9 +1032,11 @@ export class EnvironmentService {
 
     public async deleteEnvironment(id: string): Promise<boolean> {
         try {
+            if (this.launchService.isTransitioning(id)) throw new Error('环境正在启动或恢复中，请稍后删除');
             if (this.launchService.isRunning(id)) {
                 await this.closeEnvironment(id);
             }
+            if (this.launchService.isTransitioning(id)) throw new Error('环境正在启动或恢复中，请稍后删除');
             const res = this.repository.softDelete(id);
             if (!res.deleted) {
                 log.error(`尝试删除不存在或已删除的环境: ${id}`);
@@ -1084,6 +1129,52 @@ export class EnvironmentService {
         }
     }
 
+    public async manageKernelUpdates(input: {
+        ids: string[];
+        action: 'policy' | 'schedule' | 'cancel' | 'rollback' | 'discard';
+        policy?: ChromeEnvironment['kernelUpdatePolicy'];
+        expected?: { from: string; to: string; at: string };
+    }): Promise<{ changed: number; skipped: number }> {
+        const { ids, action, expected } = input;
+        if (action === 'rollback' || action === 'discard') {
+            if (ids.length !== 1 || !expected) throw new Error('请单独确认恢复点');
+            await this.launchService.manageKernelSnapshot(ids[0], action, expected);
+            return { changed: 1, skipped: 0 };
+        }
+        const releases = action === 'schedule' ? this.kernelManager.getManagedReleases() : [];
+        const installed = action === 'schedule' ? this.kernelManager.readManifest().kernels : [];
+        return this.repository.transaction(() => {
+            let changed = 0;
+            for (const id of ids) {
+                const profile = this.repository.findActiveById(id);
+                if (!profile?.kernelId || profile.recoveryRequired || this.launchService.isRunningOrLaunching(id)) continue;
+                const state = this.repository.getKernelState(id);
+                let next;
+                if (action === 'policy' && input.policy) {
+                    next = changeUpdatePolicy(state, input.policy);
+                } else if (action === 'cancel' && state.pending) {
+                    const target = this.kernelManager.getReleaseForKernel(this.kernelManager.getKernel(state.pending));
+                    next = { ...state, deferred: target?.id || state.pending, pending: undefined };
+                } else if (action === 'schedule') {
+                    const record = installed.find((item: { id: string }) => item.id === profile.kernelId);
+                    const current = this.kernelManager.getReleaseForKernel(record, releases);
+                    next = scheduleRecommended(state, current, releases);
+                    if (next) {
+                        const targetId = next.pending;
+                        const target = releases.find((item: { id: string }) => item.id === targetId);
+                        if (!target) continue;
+                        next.pending = this.kernelManager.preferredInstallation(target, installed);
+                    }
+                }
+                if (!next) continue;
+                this.repository.commitKernelState(id, profile.kernelId, next, profile.kernelId,
+                    action === 'policy' ? input.policy : undefined);
+                changed++;
+            }
+            return { changed, skipped: ids.length - changed };
+        });
+    }
+
     public async updateEnvironment(
         id: string,
         data: Partial<ChromeEnvironment>,
@@ -1092,11 +1183,44 @@ export class EnvironmentService {
             const fpDefaults = normalizeDefaultFingerprintSettings(
                 this.settingsManager.getSettings().fingerprint,
             );
+            if (this.launchService.isTransitioning(id)) throw new Error('环境正在启动或恢复中，请稍后再编辑');
+            if (('proxyId' in data || 'proxy' in data) && this.launchService.isRunningOrLaunching(id)) {
+                const current = this.repository.findActiveById(id, true);
+                const bound = current && this.kernelManager.getBoundKernel(current.kernelId);
+                if (bound && profileProxyBlocked(bound, data)) {
+                    throw new Error('运行中的内核不支持代理，请先关闭环境并切换内核');
+                }
+            }
+            let nextState;
+            if ('browserEngine' in data || 'kernelId' in data || 'kernelUpdatePolicy' in data) {
+                const current = this.repository.findActiveById(id, this.launchService.isRunning(id));
+                if (!current) throw new Error('环境不存在');
+                if (data.kernelUpdatePolicy !== undefined && data.kernelUpdatePolicy !== current.kernelUpdatePolicy) {
+                    nextState = changeUpdatePolicy(this.repository.getKernelState(id), data.kernelUpdatePolicy);
+                }
+                const engine = data.browserEngine ?? current.browserEngine ?? 'system-chrome';
+                if (engine !== current.browserEngine ||
+                    ('kernelId' in data && data.kernelId !== current.kernelId)) {
+                    if (this.launchService.isRunningOrLaunching(id)) {
+                        throw new Error('请先关闭正在运行或启动中的环境，再切换内核');
+                    }
+                    const selected = this.selectKernel(engine, data.kernelId);
+                    const plan = planKernelBinding(nextState || this.repository.getKernelState(id),
+                        this.kernelManager.describeBinding(current.kernelId),
+                        this.kernelManager.describeBinding(selected), selected);
+                    if (plan.staged && !this.kernelManager.browserCatalog.snapshot().canInstall) {
+                        throw new Error('请先更新有效的浏览器版本清单');
+                    }
+                    nextState = plan.state;
+                    data = { ...data, kernelId: plan.staged ? current.kernelId : selected };
+                }
+            }
             const updated = this.repository.update(
                 id,
                 data,
                 fpDefaults,
                 this.launchService.isRunning(id),
+                nextState,
             );
             log.info(`更新Chrome环境: ${updated.name} (${id})`);
             return updated;
@@ -1168,6 +1292,7 @@ export class EnvironmentService {
                 groupName,
                 options,
                 async (envId: string) => {
+                    if (this.launchService.isTransitioning(envId)) throw new Error('分组内有环境正在启动或恢复');
                     if (this.launchService.isRunning(envId)) {
                         await this.closeEnvironment(envId);
                     }

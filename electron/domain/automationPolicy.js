@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { normalizeOrigin } from './identityGrants.js';
 import { normalizeCardHints } from './cardHints.js';
 import { placeholderRole } from './cardPlaceholders.js';
+import { isKernelId } from './browserControl.js';
 
 export const DEFAULT_AUTOMATION_PORT = 18922;
 export const MIN_AUTOMATION_PORT = 1024;
@@ -384,6 +385,7 @@ export function sanitizeProfileForAutomation(
         language: env.language || undefined,
         startupUrl: env.startupUrl || undefined,
         browserEngine: env.browserEngine || 'system-chrome',
+        ...(env.browserEngine === 'fingerprint-chromium' && env.kernelId ? { kernelId: env.kernelId } : {}),
         fingerprintConfig: env.fingerprintConfig
             ? structuredClone(env.fingerprintConfig)
             : undefined,
@@ -710,6 +712,9 @@ export function validateManageProfileArgs(raw = {}) {
         );
     }
     const action = typeof raw.action === 'string' ? raw.action.trim() : '';
+    if (action !== 'create' && raw.kernelId !== undefined) {
+        throw createValidationError('kernelId is only valid for create', 'INVALID_INPUT', 400);
+    }
     if (action === 'card_mode') {
         if (Object.keys(raw).some((key) => key !== 'action' && key !== 'profileId'))
             throw createValidationError('Card mode is read-only. Pass just the profileId.', 'INVALID_INPUT');
@@ -830,6 +835,7 @@ export function validateManageProfileArgs(raw = {}) {
         'groupName',
         'notes',
         'browserEngine',
+        'kernelId',
         'proxyId',
         'tags',
         'startupUrl',
@@ -877,6 +883,10 @@ export function validateManageProfileArgs(raw = {}) {
                 );
             }
             browserEngine = raw.browserEngine;
+        }
+        if (raw.kernelId !== undefined &&
+            (browserEngine !== 'fingerprint-chromium' || !isKernelId(raw.kernelId))) {
+            throw createValidationError('Invalid kernelId for browserEngine', 'INVALID_INPUT', 400);
         }
         const proxyId =
             raw.proxyId === undefined || raw.proxyId === null || raw.proxyId === ''
@@ -928,6 +938,7 @@ export function validateManageProfileArgs(raw = {}) {
             groupName,
             notes,
             ...(browserEngine ? { browserEngine } : {}),
+            ...(raw.kernelId ? { kernelId: raw.kernelId } : {}),
             ...(proxyId ? { proxyId } : {}),
             ...(tags ? { tags } : {}),
             ...(startupUrl ? { startupUrl } : {}),

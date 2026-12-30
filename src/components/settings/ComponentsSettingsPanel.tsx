@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
     Badge,
     Button,
+    Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
     Field,
     Input,
     Menu,
@@ -13,6 +14,7 @@ import {
     MessageBarBody,
     ProgressBar,
     Select,
+    Switch,
     Tooltip,
     mergeClasses,
 } from '@fluentui/react-components';
@@ -35,6 +37,7 @@ import type {
     KernelDownloadProgress,
     KernelOpenDirTarget,
     KernelStatus,
+    KernelUpdatePolicy,
     ManagedProxy,
     ProxyCoreInfo,
 } from '../../types';
@@ -43,8 +46,9 @@ import { getToneStyle } from '../../theme/semanticColors';
 import { translateBackendMessage, useI18n } from '../../i18n';
 import { kernelApi } from '../../services';
 import { formatProxyDisplayName } from '../../utils/proxyEditor';
+import { KernelUpdatePolicyField } from '../common/KernelUpdatePolicyField';
 import InfoTip from '../common/InfoTip';
-import ComponentReleaseLink from './ComponentReleaseLink';
+import ComponentReleaseLink, { ComponentEvidenceLink } from './ComponentReleaseLink';
 import {
     cleanIpcError,
     formatBytes,
@@ -54,6 +58,10 @@ import {
 import { useSettingsStyles } from './settingsStyles';
 
 export interface ComponentsSettingsPanelProps {
+    defaultPolicy: KernelUpdatePolicy;
+    onDefaultPolicyChange: (policy: KernelUpdatePolicy) => void;
+    autoCheckCatalog: boolean;
+    onAutoCheckCatalogChange: (enabled: boolean) => void;
     coreInfo: ProxyCoreInfo | null;
     kernelStatus: KernelStatus | null;
     onKernelStatusChange: (status: KernelStatus) => void;
@@ -152,6 +160,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
     coreInfo,
     kernelStatus,
     onKernelStatusChange,
+    defaultPolicy,
+    onDefaultPolicyChange,
+    autoCheckCatalog,
+    onAutoCheckCatalogChange,
     managedProxies,
     fallbackProxyEnabled,
     fallbackProxyAddress,
@@ -164,6 +176,7 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
     const [fpExpanded, setFpExpanded] = useState(false);
     const [chromeExpanded, setChromeExpanded] = useState(false);
 
+    const [removal, setRemoval] = useState<{ items: { id: string; name: string }[]; obsolete: boolean } | null>(null);
     const [selectedRelease, setSelectedRelease] = useState('');
     const [downloadProxyChoice, setDownloadProxyChoice] =
         useState('__direct__');
@@ -202,10 +215,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
 
     useEffect(() => {
         const releases = kernelStatus?.availableReleases || [];
-        if (releases.length > 0 && !selectedRelease) {
-            const preferred =
-                releases.find((r) => r.recommended) || releases[0];
-            setSelectedRelease(preferred.version);
+        if (selectedRelease && !releases.some((release) => release.id === selectedRelease)) {
+            setSelectedRelease('');
         }
         const sbReleases = kernelStatus?.availableSingboxReleases || [];
         if (sbReleases.length > 0 && !selectedSingboxVersion) {
@@ -231,11 +242,12 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
         });
     }, []);
 
-    const installedFpList = kernelStatus?.installedKernels || [];
+    const installedFpList = [...(kernelStatus?.installedKernels || [])].sort((a, b) =>
+        (a.provider || '').localeCompare(b.provider || '') || b.name.localeCompare(a.name, 'en', { numeric: true }));
+    const obsolete = installedFpList.filter(item => item.replacementId);
     const activeFpKernel = installedFpList.find(
-        (k) => k.id === kernelStatus?.activeKernelId,
+        (k) => k.selectable && k.id === kernelStatus?.activeKernelId,
     );
-    const hasActiveKernel = Boolean(activeFpKernel);
     const installedSingbox = kernelStatus?.installedSingbox || [];
     const activeSingboxCore = installedSingbox.find(
         (item) => item.id === kernelStatus?.activeSingboxId,
@@ -243,21 +255,45 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
     const singboxReady = Boolean(coreInfo?.available);
     const singboxSummary = kernelStatus?.updateSummary?.singbox;
     const fpSummary = kernelStatus?.updateSummary?.fingerprint;
+    const catalog = kernelStatus?.catalog;
+    const catalogBlocked = catalog?.source === 'invalid' || catalog?.source === 'expired';
+    const revoked = installedFpList.filter(item => item.revoked);
 
     const recommendedSingboxRelease =
         (kernelStatus?.availableSingboxReleases || []).find(
             (r) => r.recommended,
         ) || kernelStatus?.availableSingboxReleases?.[0];
-    const recommendedFpRelease =
-        (kernelStatus?.availableReleases || []).find((r) => r.recommended) ||
-        kernelStatus?.availableReleases?.[0];
+    const releases = [...(kernelStatus?.availableReleases || [])].sort((a, b) =>
+        Number(b.recommended) - Number(a.recommended) ||
+        Number(b.review === 'preview') - Number(a.review === 'preview') ||
+        Number(b.supportsProxy) - Number(a.supportsProxy));
+    const recommendedFpRelease = releases.find(r => r.id === activeFpKernel?.upgradeId) ||
+        releases.find(r => r.recommended && (!activeFpKernel || r.provider === activeFpKernel.provider));
+    const hasRecommendation = releases.some(r => r.recommended);
+    const selectedFpRelease = selectedRelease
+        ? releases.find((r) => r.id === selectedRelease)
+        : recommendedFpRelease;
 
+    const visibleSource = selectedFpRelease || activeFpKernel;
+    const sources = visibleSource ? [visibleSource] : releases.filter((item, index) =>
+        releases.findIndex(other => other.repository === item.repository) === index);
+    const describeBuild = (item: { review: string; family?: string; supportsProxy?: boolean; supportsCdp?: boolean }) => {
+        if (item.review === 'legacy') return t('历史兼容版', 'Legacy build');
+        if (!item.family) return '';
+        const family = item.family === 'gecko' ? 'Gecko' : 'Chromium';
+        if (!item.supportsProxy && !item.supportsCdp) {
+            return family + t(' · 仅限无代理桌面使用，不提供 CDP', ' · Desktop without a proxy or CDP');
+        }
+        return [family, item.supportsProxy ? t('支持代理', 'Proxy') : t('不支持代理', 'No proxy'),
+            item.supportsCdp ? t('受保护的 CDP', 'Guarded CDP') : t('无 CDP', 'No CDP')].join(' · ');
+    };
     const singboxNeedsAction = Boolean(
         !singboxReady || singboxSummary?.hasUpdate || downloadingSingbox,
     );
-    const fpNeedsAction = Boolean(
-        !hasActiveKernel || fpSummary?.hasUpdate || downloadingFp,
+    const isFpInstalled = (id: string) => installedFpList.some(
+        kernel => kernel.id === id && !kernel.missing && !kernel.integrityFailed,
     );
+    const fpNeedsAction = releases.some(release => !isFpInstalled(release.id)) || downloadingFp;
 
     const buildFpDownloadProxyOptions = useCallback(() => {
         if (downloadProxyChoice === '__global__') {
@@ -354,14 +390,20 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                 buildFpDownloadProxyOptions(),
             );
             onKernelStatusChange(next);
+            if (next.installedKernels.some(item => item.revoked)) {
+                showNotification('error', t('有已安装的内核被撤销，已阻止再次启动。', 'A revoked browser can no longer be launched.'));
+                return;
+            }
             const fpInfo = next.updateSummary?.fingerprint;
-            if (fpInfo?.hasUpdate && fpInfo.recommendedChromeMajor) {
+            if (fpInfo?.hasUpdate && fpInfo.recommendedVersion) {
                 showNotification(
                     'info',
                     isEn
-                        ? `Recommended update Core ${fpInfo.recommendedChromeMajor} is available`
-                        : `发现可升级版本：内核 ${fpInfo.recommendedChromeMajor}`,
+                        ? `Recommended update ${fpInfo.recommendedVersion} is available`
+                        : `发现可升级版本 ${fpInfo.recommendedVersion}`,
                 );
+            } else if (!fpInfo?.recommendedVersion) {
+                showNotification('info', t('暂无推荐版本，已安装的内核保持不变。', 'No recommended build. Installed browsers are unchanged.'));
             } else {
                 const ver =
                     fpInfo?.currentVersion ||
@@ -545,7 +587,7 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
     };
 
     const handleDownloadKernel = async () => {
-        const targetVersion = fpSummary?.recommendedVersion || selectedRelease;
+        const targetVersion = selectedFpRelease?.id;
         if (!kernelApi.isAvailable() || !targetVersion) return;
         try {
             setDownloadingFp(true);
@@ -565,11 +607,12 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                 buildFpDownloadProxyOptions(),
             );
             onKernelStatusChange(result.status);
+            setSelectedRelease('');
             showNotification(
                 'success',
                 isEn
-                    ? `Privacy browser ${result.installed.version} is ready`
-                    : `防关联浏览器 ${result.installed.version} 已安装就绪`,
+                    ? `Installed ${result.installed.name}. The default is unchanged.`
+                    : `已安装 ${result.installed.name}，默认项未更改`,
             );
         } catch (err) {
             setKernelError(cleanIpcError(err, locale));
@@ -606,6 +649,32 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
         }
     };
 
+    const refreshKernelFailure = async (error: unknown) => {
+        setKernelError(cleanIpcError(error, locale));
+        const next = await kernelApi.getStatus().catch(() => null);
+        if (next) onKernelStatusChange(next);
+    };
+
+    const handleVerifyKernel = async (kernelId: string) => {
+        if (!kernelApi.isAvailable()) return;
+        try {
+            setKernelBusy(true);
+            setKernelError('');
+            const result = await kernelApi.verify(kernelId);
+            onKernelStatusChange(result.status);
+            showNotification(
+                'success',
+                isEn
+                    ? `Verified ${result.files} files and links against the catalog.`
+                    : `已核对 ${result.files} 项文件和链接，摘要与内置清单一致。`,
+            );
+        } catch (error) {
+            await refreshKernelFailure(error);
+        } finally {
+            setKernelBusy(false);
+        }
+    };
+
     const handleSetActiveKernel = async (kernelId: string) => {
         if (!kernelApi.isAvailable()) return;
         try {
@@ -615,26 +684,34 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
             onKernelStatusChange(next);
             showNotification(
                 'success',
-                t('已切换防关联浏览器', 'Switched privacy browser'),
+                t('新环境默认版本已更新，已有环境不变', 'Updated the default for new profiles. Existing profiles are unchanged.'),
             );
         } catch (err) {
-            setKernelError(cleanIpcError(err, locale));
+            await refreshKernelFailure(err);
         } finally {
             setKernelBusy(false);
         }
     };
 
-    const handleRemoveKernel = async (kernelId: string) => {
-        if (!kernelApi.isAvailable()) return;
+    const handleRemoveKernel = (kernelId: string) => {
+        const item = installedFpList.find(entry => entry.id === kernelId);
+        if (item) setRemoval({ items: [item], obsolete: false });
+    };
+
+    const confirmRemoval = async () => {
+        if (!kernelApi.isAvailable() || !removal) return;
         try {
             setKernelBusy(true);
             setKernelError('');
-            const next = await kernelApi.remove(kernelId);
+            const next = removal.obsolete
+                ? await kernelApi.removeSuperseded(removal.items.map(item => item.id))
+                : await kernelApi.remove(removal.items[0].id);
             onKernelStatusChange(next);
-            showNotification('success', t('已移除该组件', 'Removed component'));
+            showNotification('success', t('已移除所选版本', 'Selected builds removed'));
         } catch (err) {
-            setKernelError(cleanIpcError(err, locale));
+            await refreshKernelFailure(err);
         } finally {
+            setRemoval(null);
             setKernelBusy(false);
         }
     };
@@ -1276,8 +1353,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                         </h2>
                         <InfoTip
                             content={t(
-                                '内置防关联 Chromium 浏览器，提供原生级硬件指纹隔离，适合多账号防关联场景',
-                                'Built-in anti-correlation Chromium providing native hardware fingerprint isolation.',
+                                '每个环境独立绑定版本。切换默认项仅影响以后创建的环境。',
+                                'Each profile pins its own build. A new default applies only to future profiles.',
                             )}
                         />
                     </div>
@@ -1285,19 +1362,15 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                     <div className={styles.componentRight}>
                         {fpSummary?.hasUpdate ? (
                             <Badge appearance="tint" color="warning">
-                                {isEn
-                                    ? `Update: Core ${fpSummary.recommendedChromeMajor}`
-                                    : `可升级 内核 ${fpSummary.recommendedChromeMajor}`}
+                                {t('可升级', 'Update available')} · {recommendedFpRelease?.name || fpSummary.recommendedVersion}
                             </Badge>
                         ) : activeFpKernel ? (
-                            <Badge appearance="tint" color="success">
-                                {isEn
-                                    ? `Ready · Core ${activeFpKernel.chromeMajor}`
-                                    : `已就绪 · 内核 ${activeFpKernel.chromeMajor}`}
+                            <Badge appearance="tint" color="brand">
+                                {t('新环境默认', 'Default')} · {activeFpKernel.name}
                             </Badge>
                         ) : (
                             <Badge appearance="tint" color="subtle">
-                                {t('未安装', 'Not Installed')}
+                                {installedFpList.length ? t('未设默认', 'No default') : t('未安装', 'Not Installed')}
                             </Badge>
                         )}
 
@@ -1345,7 +1418,7 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                         <MenuItem
                                             icon={<DeleteRegular />}
                                             disabled={
-                                                downloadingFp || kernelBusy
+                                                downloadingFp || kernelBusy || activeFpKernel.references > 0
                                             }
                                             onClick={() =>
                                                 void handleRemoveKernel(
@@ -1379,6 +1452,14 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                     </div>
                 </div>
 
+                {kernelStatus?.manifestUnreadable && (
+                    <MessageBar intent="error" layout="multiline">
+                        <MessageBarBody>
+                            {t('本机组件清单无法读取。请先从备份恢复 kernels/manifest.json，现有记录不会被覆盖。',
+                                'Cannot read the component list. Restore kernels/manifest.json from backup. The existing file is preserved.')}
+                        </MessageBarBody>
+                    </MessageBar>
+                )}
                 {kernelError && (
                     <MessageBar intent="error" layout="multiline">
                         <MessageBarBody>
@@ -1387,18 +1468,67 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                     </MessageBar>
                 )}
 
-                <div className={styles.detailHint}>
-                    <ComponentReleaseLink
-                        component="fingerprint-chromium"
-                        version={
-                            fpNeedsAction
-                                ? fpSummary?.recommendedVersion ||
-                                  selectedRelease
-                                : activeFpKernel?.version
-                        }
-                        testId="component-source-fingerprint"
-                    />
+                <div className={styles.detailActions}>
+                    {sources.map(source => (
+                        <ComponentReleaseLink
+                            key={source.id}
+                            component="fingerprint-chromium"
+                            repository={source.repository}
+                            version={source.tag}
+                            label={source.repository || source.name}
+                            testId={visibleSource || source.provider === 'adryfish'
+                                ? 'component-source-fingerprint' : 'component-source-' + source.provider}
+                        />
+                    ))}
                 </div>
+                <div className={styles.detailHint} data-testid="browser-catalog-status" aria-live="polite">
+                    {catalog?.source === 'invalid'
+                        ? t('清单缓存校验失败。请重新检查版本，受管内核已暂停启动。',
+                            'Catalog verification failed. Check again to enable managed browsers.')
+                        : catalog?.sequence
+                            ? t('已验签清单 #', 'Verified catalog #') + catalog.sequence +
+                                (catalog.expiresAt ? t(' · 有效期至 ', ' · Expires ') +
+                                    new Date(catalog.expiresAt).toLocaleString(locale) : '')
+                            : t('当前使用 Cabin 内置清单', 'Using the catalog included with Cabin')}
+                    {catalog?.checkFailed && t(' · 最近一次联网检查失败', ' · Last online check failed')}
+                </div>
+                {catalog?.source === 'expired' && (
+                    <MessageBar intent="warning" layout="multiline">
+                        <MessageBarBody>
+                            {t('清单已过期或系统时间异常。请检查版本。已安装且未撤销的内核仍可启动，暂停安装和升级。',
+                                'Catalog expired or clock incorrect. Check again to install or upgrade. Existing non-revoked browsers can still launch.')}
+                        </MessageBarBody>
+                    </MessageBar>
+                )}
+                {revoked.length > 0 && (
+                    <MessageBar intent="error" layout="multiline">
+                        <MessageBarBody>
+                            {t('已撤销，禁止再次启动。请关闭使用下列版本的环境。',
+                                'Launch blocked. Close profiles using these revoked builds.')}
+                            {' '}{revoked.map(item => item.name).join(', ')}
+                        </MessageBarBody>
+                    </MessageBar>
+                )}
+                <Switch
+                    data-testid="auto-check-browser-catalog"
+                    checked={autoCheckCatalog}
+                    onChange={(_, data) => onAutoCheckCatalogChange(data.checked)}
+                    label={t('启动时和每 12 小时联网检查版本清单', 'Check the catalog online at startup and every 12 hours')}
+                />
+                {autoCheckCatalog && (
+                    <div className={styles.detailHint}>
+                        {t('使用已启用的全局代理。仅获取 GitHub 上的签名清单，升级方式由每个环境决定。',
+                            'Uses the global proxy when enabled. Fetches only the signed GitHub catalog. Each profile controls upgrades.')}
+                    </div>
+                )}
+                {!catalogBlocked && !hasRecommendation && (
+                    <div className={styles.detailHint} data-testid="no-recommended-kernel">
+                        {t('暂无推荐版本。预览版需手动选择，安装后不会更换默认内核。敏感账户建议使用系统 Chrome。',
+                            'No recommended build yet. Installing a preview keeps the current default. Use system Chrome for sensitive accounts.')}
+                    </div>
+                )}
+
+                <KernelUpdatePolicyField forNewProfiles value={defaultPolicy} onChange={onDefaultPolicyChange} />
 
                 {fpExpanded && (
                     <div
@@ -1413,11 +1543,10 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                     </span>
                                     <div className={styles.detailValueRow}>
                                         <span className={styles.infoVal}>
-                                            Chrome {activeFpKernel.chromeMajor}{' '}
-                                            ({activeFpKernel.version})
+                                            {activeFpKernel.name}
                                         </span>
                                         {!fpSummary?.hasUpdate &&
-                                            fpSummary?.recommendedVersion && (
+                                            recommendedFpRelease?.id === activeFpKernel.id && (
                                                 <Badge
                                                     size="small"
                                                     appearance="tint"
@@ -1439,7 +1568,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                         'github-release' ? (
                                             <ComponentReleaseLink
                                                 component="fingerprint-chromium"
-                                                version={activeFpKernel.version}
+                                                repository={activeFpKernel.repository}
+                                                version={activeFpKernel.tag}
                                                 label={t(
                                                     'GitHub 官方发行版',
                                                     'Official GitHub Release',
@@ -1469,8 +1599,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                       'Source Auditable',
                                                   )
                                                 : t(
-                                                      '延迟开源',
-                                                      'Delayed Source',
+                                                      '来源未核验',
+                                                      'Unverified source',
                                                   )}
                                         </Badge>
                                         <Badge
@@ -1484,8 +1614,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                         >
                                             {activeFpKernel.checksumVerified
                                                 ? t(
-                                                      'SHA-256 已校验',
-                                                      'SHA-256 Verified',
+                                                      '归档摘要与清单一致',
+                                                      'Archive digest matches catalog',
                                                   )
                                                 : t(
                                                       '本地文件已登记',
@@ -1581,11 +1711,7 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                 {t('推荐版本', 'Recommended')}
                                             </span>
                                             <span className={styles.infoVal}>
-                                                Chrome{' '}
-                                                {
-                                                    recommendedFpRelease.chromeMajor
-                                                }{' '}
-                                                ({recommendedFpRelease.version})
+                                                {recommendedFpRelease.name}
                                             </span>
 
                                             <span className={styles.infoKey}>
@@ -1759,34 +1885,101 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                     </div>
                 )}
 
-                {installedFpList.length > 1 && (
+                {fpExpanded && [...releases, ...(kernelStatus?.candidates || [])].map((release) => (
+                    <div className={styles.listItem} key={release.id} data-testid={`kernel-evidence-${release.id}`}>
+                        <div className={styles.listItemMain}>
+                            <span className={styles.listItemTitle}>{release.name}</span>
+                            <div className={styles.detailHint}>
+                                {release.testedProtocols?.length
+                                    ? t('已实测 ', 'Tested ') + release.testedProtocols.join(' / ').toUpperCase()
+                                    : release.protocol?.toUpperCase()} · {release.provenanceVerified
+                                    ? t('已核验构建来源', 'Build provenance verified')
+                                    : t('缺少构建来源证明', 'No build provenance')}
+                                {release.revoked && t(' · 已撤销', ' · Revoked')}
+                                {release.review === 'candidate' && t('，尚未开放使用', '. Not enabled.')}
+                                {describeBuild(release) && ' · ' + describeBuild(release)}
+                            </div>
+                            <div className={styles.detailActions}>
+                                <ComponentReleaseLink component="fingerprint-chromium"
+                                    repository={release.repository} version={release.tag}
+                                    label={t('上游发布页', 'Release')} />
+                                {release.patchesUrl && (
+                                    <ComponentEvidenceLink url={release.patchesUrl} label={t('源码补丁', 'Source patches')} />
+                                )}
+                                {release.attestationUrl && (
+                                    <ComponentEvidenceLink url={release.attestationUrl} label={t('构建证明', 'Attestation')} />
+                                )}
+                            </div>
+                            {release.sha256 && (
+                                <div className={styles.detailActions}>
+                                    <span className={styles.detailHint}>{t('归档 SHA-256', 'Archive SHA-256')}</span>
+                                    <CopyableMonoValue
+                                        value={release.sha256}
+                                        displayValue={formatShortSha256(release.sha256)}
+                                        showFullTooltip
+                                        copyTooltip={copyShaTip}
+                                        copyAriaLabel={t('复制归档摘要', 'Copy archive SHA-256') + ' ' + release.name}
+                                        onCopy={() => void handleCopyText(release.sha256 || '', 'SHA-256')}
+                                        rowClassName={styles.detailValueRow}
+                                        monoClassName={styles.monoValue}
+                                    />
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                ))}
+                {installedFpList.length > 0 && (
                     <div className={styles.listStack}>
                         {installedFpList.map((kernel) => {
                             const isActive =
-                                kernel.id === kernelStatus?.activeKernelId;
+                                kernel.selectable && kernel.id === kernelStatus?.activeKernelId;
                             return (
                                 <div
                                     key={kernel.id}
                                     className={styles.listItem}
                                 >
-                                    <span className={styles.listItemTitle}>
-                                        Chrome {kernel.chromeMajor} (
-                                        {kernel.version})
-                                    </span>
+                                    <div className={styles.listItemMain}>
+                                        <span className={styles.listItemTitle}>{kernel.name}</span>
+                                        <span className={styles.detailHint}>
+                                            {kernel.revoked
+                                                ? t('已撤销，已禁止启动', 'Revoked. Launch blocked.')
+                                                : kernel.missing
+                                                ? t('文件缺失，请恢复原版本', 'Files missing. Restore this version.')
+                                                : kernel.integrityFailed
+                                                    ? t('校验失败，已阻止启动，请恢复原版本', 'Verification failed. Restore this version to launch.')
+                                                    : kernel.selectable
+                                                        ? t('启动时校验文件', 'Files checked at launch')
+                                                        : t('来源未核验，已禁止启动', 'Unverified source. Launch blocked.')}
+                                            {describeBuild(kernel) && ' · ' + describeBuild(kernel)}
+                                            {' · '}{kernel.references} {t('个环境引用', 'profile references')}
+                                            {kernel.upgradeId && ' · ' + t('有推荐更新', 'Update available')}
+                                        </span>
+                                    </div>
                                     <div className={styles.componentRight}>
+                                        {kernel.sourceAuditable && !kernel.missing && (
+                                            <Button
+                                                type="button"
+                                                size="small"
+                                                appearance="subtle"
+                                                disabled={kernelBusy || downloadingFp}
+                                                onClick={() => void handleVerifyKernel(kernel.id)}
+                                            >
+                                                {t('校验文件', 'Verify files')}
+                                            </Button>
+                                        )}
                                         {isActive ? (
                                             <Badge
                                                 appearance="tint"
                                                 color="brand"
                                             >
-                                                {t('当前使用', 'Active')}
+                                                {t('新环境默认', 'Default')}
                                             </Badge>
                                         ) : (
                                             <Button
                                                 type="button"
                                                 size="small"
                                                 appearance="outline"
-                                                disabled={kernelBusy}
+                                                disabled={kernelBusy || !kernel.selectable}
                                                 icon={
                                                     <CheckmarkCircleRegular />
                                                 }
@@ -1796,7 +1989,7 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                                     )
                                                 }
                                             >
-                                                {t('启用', 'Use')}
+                                                {t('设为默认', 'Set default')}
                                             </Button>
                                         )}
                                         <Button
@@ -1804,7 +1997,7 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                                             size="small"
                                             appearance="subtle"
                                             icon={<DeleteRegular />}
-                                            disabled={kernelBusy}
+                                            disabled={kernelBusy || kernel.references > 0}
                                             aria-label={t('移除版本', 'Remove')}
                                             onClick={() =>
                                                 void handleRemoveKernel(
@@ -1819,8 +2012,61 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                     </div>
                 )}
 
+                {obsolete.length > 0 && (
+                    <div className={styles.detailActions}>
+                        <Button type="button" size="small" disabled={downloadingFp || kernelBusy}
+                            onClick={() => setRemoval({ items: obsolete, obsolete: true })}>
+                            {t('清理闲置旧版', 'Clean up unused builds')} · {obsolete.length}
+                        </Button>
+                    </div>
+                )}
+                {removal && (
+                    <Dialog open modalType="alert" onOpenChange={(_, data) => { if (!data.open && !kernelBusy) setRemoval(null); }}>
+                        <DialogSurface><DialogBody>
+                            <DialogTitle>{t('移除以下内核版本？', 'Remove these browser builds?')}</DialogTitle>
+                            <DialogContent>
+                                <ul>{removal.items.map(item => <li key={item.id}>{item.name}</li>)}</ul>
+                                {removal.obsolete
+                                    ? t('删除前将重新核验新旧安装，保留默认版本、环境和恢复点所需的内核。',
+                                        'Both builds will be verified again. Defaults and builds needed for profiles or restore points are kept.')
+                                    : t('将删除 Cabin 托管的安装文件。外部目录只移除登记，环境数据保留。',
+                                        'Cabin will delete its managed installation. External folders and profile data are preserved.')}
+                                {removal.items.some(item => item.id === kernelStatus?.activeKernelId) &&
+                                    <p>{t('移除后需要重新指定新环境的默认内核。', 'Choose a new default after removal.')}</p>}
+                            </DialogContent>
+                            <DialogActions>
+                                <Button type="button" disabled={kernelBusy} onClick={() => setRemoval(null)}>{t('取消', 'Cancel')}</Button>
+                                <Button type="button" disabled={kernelBusy} appearance="primary" onClick={() => void confirmRemoval()}>
+                                    {kernelBusy ? t('处理中…', 'Working…') : t('确认移除', 'Remove builds')}
+                                </Button>
+                            </DialogActions>
+                        </DialogBody></DialogSurface>
+                    </Dialog>
+                )}
                 {fpNeedsAction && (
                     <div className={styles.subPanel}>
+                        <Select
+                            aria-label={t('选择内核版本', 'Select browser build')}
+                            value={selectedFpRelease?.id || ''}
+                            disabled={downloadingFp || kernelBusy}
+                            onChange={(_, data) => setSelectedRelease(data.value)}
+                        >
+                            <option value="" disabled>{t('选择要安装的版本', 'Choose a build to install')}</option>
+                            {releases.map((release) => (
+                                <option key={release.id} value={release.id}
+                                    disabled={isFpInstalled(release.id)}>
+                                    {release.name}
+                                </option>
+                            ))}
+                        </Select>
+                        {selectedFpRelease && (
+                            <div className={styles.detailHint} data-testid="selected-build-capabilities">
+                                {describeBuild(selectedFpRelease)}
+                                {selectedFpRelease.sizeBytes ? ' · ' + formatBytes(selectedFpRelease.sizeBytes) : ''}
+                                {selectedFpRelease.separateProfile &&
+                                    t('。独立保存浏览数据，切换内核后需单独登录。', '. Separate data. Sign in again when switching browsers.')}
+                            </div>
+                        )}
                         <div className={styles.inlineAddRow}>
                             <Select
                                 style={{ flex: 1, minWidth: '160px' }}
@@ -1856,18 +2102,12 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                             <Button
                                 type="button"
                                 appearance="primary"
-                                disabled={downloadingFp || kernelBusy}
+                                disabled={downloadingFp || kernelBusy || !selectedFpRelease ||
+                                    isFpInstalled(selectedFpRelease.id)}
                                 icon={<ArrowDownloadRegular />}
                                 onClick={() => void handleDownloadKernel()}
                             >
-                                {downloadingFp
-                                    ? t('安装中…', 'Installing…')
-                                    : fpSummary?.hasUpdate
-                                      ? t(
-                                            `升级到 Chrome ${fpSummary.recommendedChromeMajor}`,
-                                            `Upgrade to Chrome ${fpSummary.recommendedChromeMajor}`,
-                                        )
-                                      : t('立即安装', 'Install Now')}
+                                {downloadingFp ? t('安装中…', 'Installing…') : t('仅安装', 'Install only')}
                             </Button>
                         </div>
 
@@ -1933,8 +2173,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                         </h2>
                         <InfoTip
                             content={t(
-                                '调用系统已安装的 Google Chrome，具备官方签名与自动安全更新，适合高安全主号',
-                                'Uses system-installed Google Chrome with official signing and automatic security updates.',
+                                'Windows 和 macOS 启动前核对签名，Linux 检查系统安装路径的归属与写权限。',
+                                'Checks the browser signature on Windows and macOS, and path ownership and permissions on Linux.',
                             )}
                         />
                     </div>
@@ -1995,8 +2235,8 @@ const ComponentsSettingsPanel: React.FC<ComponentsSettingsPanelProps> = ({
                             </span>
                             <span className={styles.infoVal}>
                                 {t(
-                                    '高安全要求的敏感业务与主账号，完整保留官方签名与自动更新',
-                                    'Sensitive primary accounts requiring official signing and automatic security updates.',
+                                    '敏感账号建议使用及时更新的官方浏览器。请通过系统或浏览器检查更新。',
+                                    'Use an up-to-date official browser for sensitive accounts. Check for updates in the browser or operating system.',
                                 )}
                             </span>
 

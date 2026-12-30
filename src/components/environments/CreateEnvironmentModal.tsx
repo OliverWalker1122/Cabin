@@ -1,3 +1,6 @@
+import { KernelUpdatePolicyField } from '../common/KernelUpdatePolicyField';
+import { ProfileKernelSelect } from './EnvironmentEngineFingerprintCard';
+import type { KernelStatus } from '../../types';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
     Button,
@@ -18,6 +21,7 @@ import {
 import {
     BatchCreateEnvironmentsInput,
     BrowserEngineType,
+    KernelUpdatePolicy,
     ChromeEnvironment,
     ManagedProxy,
 } from '../../types';
@@ -40,6 +44,8 @@ interface CreateEnvironmentModalProps {
         notes: string,
         options?: {
             browserEngine?: BrowserEngineType;
+            kernelId?: string;
+            kernelUpdatePolicy?: ChromeEnvironment['kernelUpdatePolicy'];
             proxyId?: string;
             tags?: string[];
         },
@@ -49,8 +55,10 @@ interface CreateEnvironmentModalProps {
     groups: string[];
     defaultGroup?: string;
     defaultEngine?: BrowserEngineType;
+    defaultPolicy?: KernelUpdatePolicy;
     defaultNetwork: 'proxy' | 'direct' | 'unknown';
     hasFingerprintKernel?: boolean;
+    kernelStatus?: KernelStatus | null;
     managedProxies?: ManagedProxy[];
     allEnvironments?: ChromeEnvironment[];
 }
@@ -94,8 +102,10 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
     groups,
     defaultGroup,
     defaultEngine = 'system-chrome',
+    defaultPolicy = 'notify',
     defaultNetwork,
     hasFingerprintKernel = false,
+    kernelStatus,
     managedProxies = [],
     allEnvironments = [],
 }) => {
@@ -109,6 +119,8 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
     const [proxyId, setProxyId] = useState('');
     const [tags, setTags] = useState<string[]>([]);
     const [showMore, setShowMore] = useState(false);
+    const [policy, setPolicy] = useState<KernelUpdatePolicy>(defaultPolicy);
+    const [kernelId, setKernelId] = useState('');
     const [browserEngine, setBrowserEngine] =
         useState<BrowserEngineType>('system-chrome');
     const existingTagSuggestions = useMemo(
@@ -131,16 +143,14 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
                         ? defaultGroup
                         : groups[0] || '默认分组'),
             );
-            setBrowserEngine(
-                defaultEngine === 'fingerprint-chromium' && hasFingerprintKernel
-                    ? 'fingerprint-chromium'
-                    : 'system-chrome',
-            );
+            setPolicy(defaultPolicy);
+            setKernelId(kernelStatus?.activeKernelId || '');
+            setBrowserEngine(defaultEngine);
             setSubmitError('');
             setFieldErrors({});
         }
         wasOpen.current = open;
-    }, [open, defaultGroup, groups, defaultEngine, hasFingerprintKernel]);
+    }, [open, defaultGroup, groups, defaultEngine, defaultPolicy, kernelStatus?.activeKernelId]);
 
     const resetAndClose = () => {
         if (loading) return;
@@ -162,6 +172,10 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
     );
     const isBulkMode = parsedQuantity > 1 && Boolean(onBatchCreate);
 
+    const selected = kernelStatus?.installedKernels.find(item => item.id === kernelId && item.selectable);
+    const proxyConflict = browserEngine === 'fingerprint-chromium' && selected?.supportsProxy === false &&
+        (Boolean(proxyId) || defaultNetwork === 'proxy');
+
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
         const nextErrors: { name?: string; groupName?: string } = {};
@@ -175,7 +189,11 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
                 'Please select or enter a group name',
             );
         setFieldErrors(nextErrors);
-        if (Object.keys(nextErrors).length > 0) return;
+        if (Object.keys(nextErrors).length > 0 || proxyConflict) return;
+        if (browserEngine === 'fingerprint-chromium' && !selected) {
+            setSubmitError(t('请选择可用的指纹内核', 'Select an available fingerprint browser'));
+            return;
+        }
 
         try {
             setLoading(true);
@@ -188,6 +206,7 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
                     count: parsedQuantity,
                     notes: notes.trim(),
                     browserEngine,
+                    ...(browserEngine === 'fingerprint-chromium' ? { kernelId, kernelUpdatePolicy: policy } : {}),
                     proxyMode: isSequential
                         ? 'sequential'
                         : proxyId
@@ -209,6 +228,7 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
                     notes.trim(),
                     {
                         browserEngine,
+                        ...(browserEngine === 'fingerprint-chromium' ? { kernelId, kernelUpdatePolicy: policy } : {}),
                         ...(proxyId && proxyId !== '__sequential__'
                             ? { proxyId }
                             : {}),
@@ -364,6 +384,17 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
                                     </Select>
                                 </Field>
 
+                                {browserEngine === 'fingerprint-chromium' && (
+                                    <>
+                                        <ProfileKernelSelect
+                                            status={kernelStatus}
+                                            proxyConflict={proxyConflict}
+                                            value={kernelId}
+                                            onChange={setKernelId}
+                                        />
+                                        <KernelUpdatePolicyField value={policy} onChange={setPolicy} />
+                                    </>
+                                )}
                                 <Field
                                     label={t('代理', 'Proxy')}
                                     hint={proxyId && (proxyId !== '__sequential__' || isBulkMode)
@@ -565,7 +596,7 @@ const CreateEnvironmentModal: React.FC<CreateEnvironmentModalProps> = ({
                             <Button
                                 type="submit"
                                 appearance="primary"
-                                disabled={loading}
+                                disabled={loading || proxyConflict}
                             >
                                 {loading
                                     ? t('创建中…', 'Creating…')

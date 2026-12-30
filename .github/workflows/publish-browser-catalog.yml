@@ -1,0 +1,80 @@
+name: Publish browser catalog
+
+on:
+  workflow_dispatch:
+    inputs:
+      approved_digest:
+        description: SHA-256 printed by npm run catalog -- check for the reviewed plan
+        type: string
+        required: true
+      bootstrap:
+        description: First publication only, when the browser-catalog branch does not exist
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: browser-catalog-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'OliverWalker1122/Cabin' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: browser-catalog
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.23.4'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --omit=dev
+      - name: Verify the reviewed plan and the previous signed catalog
+        shell: bash
+        env:
+          APPROVED: ${{ inputs.approved_digest }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)"
+          mkdir -p .tmp/browser-catalog
+          tip="$(git ls-remote origin refs/heads/browser-catalog | cut -f1)"
+          if [[ "$BOOTSTRAP" == true ]]; then
+            test -z "$tip"
+            node scripts/browser-catalog.mjs prepare --bootstrap --approved="$APPROVED"
+          else
+            test -n "$tip"
+            git fetch --no-tags origin refs/heads/browser-catalog
+            test "$(git rev-parse FETCH_HEAD)" = "$tip"
+            git show "$tip:v1.json" > .tmp/browser-catalog/previous.json
+            node scripts/browser-catalog.mjs prepare --approved="$APPROVED"
+          fi
+          printf '%s' "$tip" > .tmp/browser-catalog/parent
+      - name: Sign the exact catalog bytes
+        id: sign
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: .tmp/browser-catalog/browser-catalog-v1.json
+      - name: Verify with the desktop trust policy and append one public snapshot
+        shell: bash
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          node scripts/browser-catalog.mjs seal --bundle="$BUNDLE"
+          node scripts/browser-catalog.mjs verify
+          parent="$(cat .tmp/browser-catalog/parent)"
+          args=()
+          if [[ -n "$parent" ]]; then args=(-p "$parent"); fi
+          blob="$(git hash-object -w .tmp/browser-catalog/v1.json)"
+          tree="$(printf '100644 blob %s\tv1.json\n' "$blob" | git mktree)"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit="$(git commit-tree "$tree" "${args[@]}" -m "Publish browser catalog from $(git rev-parse HEAD)")"
+          git push origin "$commit:refs/heads/browser-catalog"

@@ -167,6 +167,7 @@ const automationConfigRepository = new AutomationConfigRepository({
 // Layer 2: Application Services
 // ---------------------------------------------------------------------------
 const kernelService = new KernelService({
+    catalogDirectory: path.join(app.getPath('userData'), 'browser-catalog'),
     getDataPath: () =>
         settingsRepository.getSettings().dataPath || app.getPath('userData'),
     logger: log,
@@ -448,6 +449,7 @@ environmentService.setActiveCdpSessionCountGetter(
 
 const desktopCli = createDesktopCli({
     app,
+    getRunningProvider: (profileId: string) => environmentService.runningProcesses.get(profileId)?.provider,
     listenCli,
     resources: process.resourcesPath,
     transport: automationServer,

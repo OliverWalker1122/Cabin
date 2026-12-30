@@ -116,6 +116,7 @@ async function fixture(t) {
         api: async (endpoint, body) => {
             calls.push(endpoint);
             if (endpoint.startsWith('profiles?')) return { profiles };
+            if (endpoint === 'status') return { kernels: [{ id: 'fixture', executablePath: 'internal' }] };
             if (endpoint === 'profiles/manage')
                 return {
                     profileId: body.profileId,
@@ -136,6 +137,14 @@ async function fixture(t) {
     await access.sync();
     return { access, call, home, cwd, opts, profile, other, approvals, calls, profiles, store };
 }
+
+test('paired CLI lists kernel IDs in list scope, without granting profile creation', async t => {
+    const { access, call, calls } = await fixture(t);
+    assert.deepEqual((await call('kernels')).data.kernels, [{ id: 'fixture' }]);
+    assert.deepEqual(access.list().map(grant => grant.scope), ['list']);
+    assert.equal((await call('create', '--kernel', 'fixture')).error.code, 'INVALID_INPUT');
+    assert.deepEqual(calls, ['status']);
+});
 
 test('real local pipe and independent Node Skill process pair once, scope by profile/project/client and revoke', async (t) => {
     const { access, call, cwd, home, profile, approvals, opts, store } = await fixture(t);

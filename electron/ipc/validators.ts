@@ -8,10 +8,11 @@ import type {
     DefaultFingerprintSettings,
 } from '../repositories/settingsRepository.js';
 import {
-    normalizeBrowserEngine,
     normalizeDefaultFingerprintSettings,
     normalizeFingerprintConfig,
 } from '../domain/fingerprintProfile.js';
+import { kernelUpdatePolicy } from '../domain/kernelUpdates.js';
+import { requireBrowserEngine, validateKernelId } from '../domain/browserControl.js';
 import { normalizeThemePalette } from '../domain/themePalette.js';
 import { normalizeEnvironmentTags } from '../domain/environmentTags.js';
 import { normalizeHumanTypingOptions } from '../domain/humanTypingPolicy.js';
@@ -36,6 +37,8 @@ export function validateId(value: unknown): string {
 
 export interface CreateEnvironmentOptionsPayload {
     browserEngine?: BrowserEngineType;
+    kernelId?: string;
+    kernelUpdatePolicy?: 'auto' | 'notify' | 'pinned';
     fingerprintConfig?: Partial<FingerprintConfig>;
     proxyId?: string;
     proxy?: string;
@@ -53,8 +56,10 @@ export function sanitizeCreateEnvironmentOptions(
     const raw = options as Record<string, unknown>;
     const validOptions: CreateEnvironmentOptionsPayload = {};
 
+    if (raw.kernelUpdatePolicy !== undefined) validOptions.kernelUpdatePolicy = kernelUpdatePolicy(raw.kernelUpdatePolicy);
+    if (raw.kernelId !== undefined) validOptions.kernelId = validateKernelId(raw.kernelId);
     if ('browserEngine' in raw) {
-        validOptions.browserEngine = normalizeBrowserEngine(
+        validOptions.browserEngine = requireBrowserEngine(
             raw.browserEngine,
         ) as BrowserEngineType;
     }
@@ -156,8 +161,10 @@ export function sanitizeUpdateEnvironmentPayload(
                 ? updateData.startupUrl.trim()
                 : undefined;
     }
+    if ('kernelUpdatePolicy' in updateData) validData.kernelUpdatePolicy = kernelUpdatePolicy(updateData.kernelUpdatePolicy);
+    if ('kernelId' in updateData) validData.kernelId = validateKernelId(updateData.kernelId);
     if ('browserEngine' in updateData) {
-        validData.browserEngine = normalizeBrowserEngine(
+        validData.browserEngine = requireBrowserEngine(
             updateData.browserEngine,
         ) as BrowserEngineType;
     }
@@ -236,6 +243,12 @@ export function sanitizeAppSettingsPayload(settings: unknown): AppSettings {
     if (typeof settingsData.inlineVaultFill === 'boolean') {
         validSettings.inlineVaultFill = settingsData.inlineVaultFill;
     }
+    if (typeof settingsData.autoCheckKernelCatalog === 'boolean') {
+        validSettings.autoCheckKernelCatalog = settingsData.autoCheckKernelCatalog;
+    }
+    if ('defaultKernelUpdatePolicy' in settingsData) {
+        validSettings.defaultKernelUpdatePolicy = kernelUpdatePolicy(settingsData.defaultKernelUpdatePolicy);
+    }
     if (typeof settingsData.allowExtensionsOnFingerprintKernel === 'boolean') {
         validSettings.allowExtensionsOnFingerprintKernel =
             settingsData.allowExtensionsOnFingerprintKernel;
@@ -281,6 +294,8 @@ export function sanitizeBatchCreatePayload(
     startNumber?: number;
     notes?: string;
     browserEngine?: BrowserEngineType;
+    kernelId?: string;
+    kernelUpdatePolicy?: 'auto' | 'notify' | 'pinned';
     proxyMode?: 'none' | 'single' | 'sequential';
     proxyIds?: string[];
     tags?: string[];
@@ -297,7 +312,7 @@ export function sanitizeBatchCreatePayload(
     const notes = typeof raw.notes === 'string' ? raw.notes : '';
     const browserEngine =
         'browserEngine' in raw
-            ? (normalizeBrowserEngine(
+            ? (requireBrowserEngine(
                   raw.browserEngine,
               ) as BrowserEngineType)
             : defaultFingerprint?.defaultEngine;
@@ -319,10 +334,34 @@ export function sanitizeBatchCreatePayload(
         startNumber,
         notes,
         browserEngine,
+        kernelUpdatePolicy: raw.kernelUpdatePolicy === undefined ? undefined : kernelUpdatePolicy(raw.kernelUpdatePolicy),
+        kernelId: raw.kernelId === undefined ? undefined : validateKernelId(raw.kernelId),
         proxyMode,
         proxyIds,
         tags,
     };
+}
+
+export function sanitizeKernelAction(input: unknown): {
+    action: 'policy' | 'schedule' | 'cancel' | 'rollback' | 'discard';
+    ids: string[];
+    policy?: 'auto' | 'notify' | 'pinned';
+    expected?: { from: string; to: string; at: string };
+} {
+    const raw = input as Record<string, unknown>;
+    if (!Array.isArray(raw?.ids) || !raw.ids.length) throw new Error('请选择环境');
+    const ids = Array.from(new Set(raw.ids.map(id => validateId(id))));
+    const action = raw.action;
+    if (action === 'policy' && raw.policy !== undefined) return { ids, action, policy: kernelUpdatePolicy(raw.policy) };
+    if (action === 'schedule' || action === 'cancel') return { ids, action };
+    if ((action === 'rollback' || action === 'discard') && ids.length === 1 && raw.confirmed === true) {
+        const point = raw.expected as Record<string, unknown>;
+        return { ids, action, expected: {
+            from: validateKernelId(point?.from), to: validateKernelId(point?.to),
+            at: validateString(point?.at, '恢复点时间'),
+        } };
+    }
+    throw new Error('内核操作无效或尚未确认');
 }
 
 export function sanitizeBatchActionPayload(input: unknown): {

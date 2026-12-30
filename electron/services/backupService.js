@@ -51,6 +51,8 @@ export class BackupService {
             language: env.language,
             startupUrl: env.startupUrl,
             browserEngine: env.browserEngine,
+            kernelId: env.kernelId,
+            kernelUpdatePolicy: env.kernelUpdatePolicy,
             fingerprintConfig: env.fingerprintConfig,
             createdAt: env.createdAt,
             lastUsed: env.lastUsed,

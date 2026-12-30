@@ -302,6 +302,11 @@ export const MCP_TOOLS = [
                     enum: ['system-chrome', 'fingerprint-chromium'],
                     description: 'Browser engine when creating a profile (`create`).',
                 },
+                kernelId: {
+                    type: 'string',
+                    description:
+                        'Optional installed kernel ID for fingerprint-chromium profiles (create only).',
+                },
                 proxyId: {
                     type: 'string',
                     format: 'uuid',

@@ -20,6 +20,26 @@ export function windowsTestArgs(args) {
     return [prefix + [...features].join(','), ...args.filter(arg => !arg.startsWith(prefix))];
 }
 
+// Parse the real launcher's profile switch. Both paths below still go through
+// the same root, Local State, feature, permit and PID checks.
+export function windowsTestProfileDirectory(engine, args) {
+    const chromium = args.filter(arg => /^(?:--?|\/)user-data-dir(?:=|$)/i.test(arg));
+    const gecko = args.filter(arg => /^(?:--?|\/)(?:profile|p|profilemanager)(?:=|$)/i.test(arg));
+    if (engine === 'camoucat') {
+        const index = args.indexOf('-profile');
+        if (chromium.length || gecko.length !== 1 || index < 0 || !args[index + 1] ||
+            !args.includes('-no-remote') || !args.includes('-juggler-pipe')) {
+            throw new Error('Expected exactly one explicit Windows test profile');
+        }
+        return args[index + 1];
+    }
+    if (!['system-chrome', 'fingerprint-chromium', 'camouwolf'].includes(engine) ||
+        gecko.length || chromium.length !== 1 || !chromium[0].startsWith('--user-data-dir=')) {
+        throw new Error('Expected exactly one explicit Windows test profile');
+    }
+    return chromium[0].slice('--user-data-dir='.length);
+}
+
 function isInsideRoot(fixtureRoot, profileDirectory) {
     if (!fixtureRoot || !profileDirectory) return false;
     if (!fs.existsSync(fixtureRoot) || !fs.existsSync(profileDirectory)) return false;
@@ -108,11 +128,7 @@ export async function reserveWindowsTestLaunch(directory, engine, fixtureRoot = 
         spawn(args, launch) {
             if (!fs.existsSync(file('.go')) || fs.existsSync(path.join(directory, 'stop'))) throw new Error('Windows browser test audit stopped');
             if (attempted) throw new Error('Windows browser launch permit already consumed');
-            const dataArgs = args.filter(arg => /^(?:--?|\/)user-data-dir(?:=|$)/i.test(arg));
-            if (dataArgs.length !== 1 || !dataArgs[0].startsWith('--user-data-dir=')) {
-                throw new Error('Expected exactly one explicit Windows test profile');
-            }
-            const profileDirectory = dataArgs[0].slice('--user-data-dir='.length);
+            const profileDirectory = windowsTestProfileDirectory(engine, args);
             if (!path.isAbsolute(profileDirectory) ||
                 (fixtureRoot ? !isInsideRoot(fixtureRoot, profileDirectory) :
                     !fs.existsSync(path.join(directory, 'named-environment')))) {
@@ -120,7 +136,7 @@ export async function reserveWindowsTestLaunch(directory, engine, fixtureRoot = 
             }
             prepareTestProfile(directory, fixtureRoot, profileDirectory);
             const testArgs = windowsTestArgs(args);
-            if (engine === 'fingerprint-chromium' && process.env.MULTICHROME_TEST_SOFTWARE_GL === '1') {
+            if (['fingerprint-chromium', 'camouwolf'].includes(engine) && process.env.MULTICHROME_TEST_SOFTWARE_GL === '1') {
                 testArgs.unshift('--use-gl=angle', '--use-angle=swiftshader');
             }
             verifyWindowsTestLaunchReady(fixtureRoot, profileDirectory, testArgs, directory);

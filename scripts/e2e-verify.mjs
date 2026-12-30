@@ -12,6 +12,8 @@
  * Optional flags forwarded to scripts/e2e-electron.cjs:
  *   --no-build               Skip `npm run build:electron`
  *   --kernel=<path>          Explicit path to fingerprint-chromium executable
+ *   --preview-archive=PATH   Check a pinned desktop preview ZIP using a reusable test environment
+ *   --preview=ID            Re-verify and run an imported preview by exact ID or unique provider
  *   --require-kernel         Fail if fingerprint-chromium is not installed
  *   --live                   Also run optional live external network checks
  *   --proxy-a=<proxyUrl>     Proxy A URL for --live mode (e.g. http://127.0.0.1:10808)
@@ -20,6 +22,8 @@
  */
 
 import path from 'node:path';
+import os from 'node:os';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import './require-browser-supervisor.cjs';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -55,21 +59,30 @@ const childEnv = { ...process.env };
 // Ensure Electron runs as Electron (not Node) even if parent set ELECTRON_RUN_AS_NODE
 delete childEnv.ELECTRON_RUN_AS_NODE;
 
-const child = spawn(electronBinary, [entryScript, ...forwardedArgs], {
-    cwd: projectRoot,
-    stdio: 'inherit',
-    env: childEnv,
-});
-
-child.on('error', (err) => {
-    console.error('[E2E] Failed to launch Electron runner:', err);
-    process.exit(1);
-});
-
-child.on('exit', (code, signal) => {
-    if (signal) {
-        console.error(`[E2E] Runner terminated by signal: ${signal}`);
-        process.exit(1);
+// Chromium and SQLite can hold files until Electron has fully exited on
+// Windows. The parent owns a unique temp directory and removes it on close.
+// On configured Windows hosts the supervisor already routed TEMP to the
+// selected drive. Browser packages and the preview profile live outside it.
+const base = await realpath(os.tmpdir());
+const scratch = await mkdtemp(path.join(base, 'cabin-e2e-'));
+childEnv.TMPDIR = childEnv.TMP = childEnv.TEMP = scratch;
+try {
+    const [code, signal] = await new Promise((resolve, reject) => {
+        const child = spawn(electronBinary, [entryScript, ...forwardedArgs], {
+            cwd: projectRoot,
+            stdio: 'inherit',
+            env: childEnv,
+        });
+        child.once('error', reject);
+        child.once('close', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+    });
+    if (signal) console.error('[E2E] Runner terminated by signal: ' + signal);
+    process.exitCode = code ?? 1;
+} finally {
+    if (!rawArgs.includes('--keep-temp')) {
+        if (path.dirname(scratch) !== base || await realpath(scratch) !== scratch) {
+            throw new Error('Refusing to remove redirected E2E scratch directory');
+        }
+        await rm(scratch, { recursive: true, maxRetries: 8, retryDelay: 200 });
     }
-    process.exit(code ?? 1);
-});
+}

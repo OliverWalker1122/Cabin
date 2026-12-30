@@ -67,19 +67,12 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
         useState<PendingStorageTarget | null>(null);
     const cancelled = useRef(false);
     const hasSingbox = singboxReady || Boolean(status.activeSingboxId);
-    const hasFingerprint = Boolean(
-        status.activeKernelId &&
-        status.installedKernels.some(
-            (item) => item.id === status.activeKernelId,
-        ),
-    );
-    const ready = hasSingbox && hasFingerprint;
+    const hasFingerprint = status.installedKernels.some((item) => item.selectable);
     const singboxRelease =
         status.availableSingboxReleases?.find((item) => item.recommended) ||
         status.availableSingboxReleases?.[0];
-    const fingerprintRelease =
-        status.availableReleases.find((item) => item.recommended) ||
-        status.availableReleases[0];
+    const fingerprintRelease = status.availableReleases.find((item) => item.recommended);
+    const ready = hasSingbox && (hasFingerprint || !fingerprintRelease);
 
     useEffect(() => kernelApi.onDownloadProgress(setProgress), []);
 
@@ -173,16 +166,9 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                 );
                 onStatusChange(result.status);
             }
-            if (!hasFingerprint && !cancelled.current) {
-                if (!fingerprintRelease)
-                    throw new Error(
-                        t(
-                            '当前平台暂无可下载的指纹内核，请在组件设置中导入。',
-                            'No fingerprint engine download is available for this platform. Import it in Components.',
-                        ),
-                    );
+            if (fingerprintRelease && !hasFingerprint && !cancelled.current) {
                 const result = await kernelApi.download(
-                    fingerprintRelease.version,
+                    fingerprintRelease.id,
                 );
                 onStatusChange(result.status);
             }
@@ -216,8 +202,8 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                     <DialogContent>
                         <p>
                             {t(
-                                '先确认数据目录，再安装推荐组件以准备代理连接和独立指纹浏览器。',
-                                'Confirm your data folder first, then install the recommended components for proxy connections and isolated fingerprint browsing.',
+                                '先确认数据目录并准备代理组件。指纹内核可稍后在「设置 → 组件」中选择。',
+                                'Confirm the data folder and prepare the proxy component. You can choose a fingerprint browser later in Settings → Components.',
                             )}
                         </p>
                         <div className={styles.listStack}>
@@ -377,20 +363,24 @@ const InitialSetupDialog: React.FC<InitialSetupDialogProps> = ({
                                         }
                                     >
                                         {hasFingerprint
-                                            ? t('已就绪', 'Ready')
-                                            : t('待安装', 'Not Installed')}
+                                            ? t('已安装', 'Installed')
+                                            : fingerprintRelease
+                                              ? t('待安装', 'Not Installed')
+                                              : t('可选', 'Optional')}
                                     </Badge>
                                 </div>
                                 <span className={styles.detailHint}>
-                                    {t(
-                                        '为各个浏览器环境提供独立指纹和隐私保护。',
-                                        'Provides distinct fingerprints and privacy protection for browser profiles.',
-                                    )}
+                                    {fingerprintRelease || hasFingerprint
+                                        ? t('安装后可在创建环境时选择具体版本。', 'Choose an installed version when creating a profile.')
+                                        : t('暂无通过全部验收的推荐版本，可先使用系统 Chrome。', 'No recommended build has completed review. You can start with system Chrome.')}
                                 </span>
-                                <ComponentReleaseLink
-                                    component="fingerprint-chromium"
-                                    version={fingerprintRelease?.version}
-                                />
+                                {fingerprintRelease && (
+                                    <ComponentReleaseLink
+                                        component="fingerprint-chromium"
+                                        version={fingerprintRelease.tag}
+                                        repository={fingerprintRelease.repository}
+                                    />
+                                )}
                             </div>
                             {busy && progress && (
                                 <>

@@ -1,3 +1,4 @@
+import { profileProxyBlocked } from './browserControl.js';
 import { resolveLocaleForCountry } from './proxyGeo.js';
 
 /**
@@ -39,13 +40,16 @@ const ZH_FRIENDLY_COUNTRIES = new Set(['CN', 'HK', 'TW', 'MO', 'SG']);
 
 /**
  * Evaluate pre-launch consistency across proxy, kernel, timezone, and language.
- * @param {{ env: any, proxy?: any, exitInfo?: any, hasFingerprintKernel?: boolean, now?: Date, locale?: string }} params
+ * @param {{ env: any, proxy?: any, exitInfo?: any, hasFingerprintKernel?: boolean, provider?: string, supportsProxy?: boolean, globalProxyEnabled?: boolean, now?: Date, locale?: string }} params
  */
 export function evaluateLaunchConsistency({
     env,
     proxy = null,
     exitInfo = null,
     hasFingerprintKernel = true,
+    provider = '',
+    supportsProxy,
+    globalProxyEnabled = false,
     now = new Date(),
     locale = 'zh-CN',
 }) {
@@ -62,8 +66,23 @@ export function evaluateLaunchConsistency({
                 ? 'C++ Fingerprint Kernel Missing'
                 : '缺少 C++ 指纹浏览器内核',
             detail: isEn
-                ? 'This profile is configured to use the C++ fingerprint kernel, which is not installed or activated yet. Download or import it in "Settings → Components", or switch to Official Chrome.'
-                : '当前环境配置了 C++ 指纹内核，但尚未安装或激活可用内核。请先前往「设置 → 组件」下载或导入，或切换为官方 Chrome。',
+                ? 'The pinned browser is missing or unverified. Restore the same build in Settings → Components or choose a browser in profile details.'
+                : '当前环境尚未绑定可用内核。请在「设置 → 组件」恢复原版本，或在环境详情中明确选择可用的浏览器。',
+        });
+    }
+
+    if (profileProxyBlocked({ provider, supportsProxy }, env, globalProxyEnabled)) {
+        issues.push({
+            id: 'unsupported-kernel-proxy',
+            severity: 'error',
+            title: provider === 'camoucat'
+                ? (isEn ? 'Camoucat cannot use a proxy yet' : 'Camoucat 暂不支持代理环境')
+                : (isEn ? 'This build does not support proxies' : '当前内核版本不支持代理'),
+            detail: provider !== 'camoucat'
+                ? (isEn ? 'Keep the proxy and select a supported build.' : '请保留代理并改选支持代理的版本。')
+                : isEn
+                ? 'Local DNS isolation has not passed verification. Keep the proxy and select another browser.'
+                : '本地 DNS 隔离尚未通过验证。请保留代理并改选其他内核。',
         });
     }
 

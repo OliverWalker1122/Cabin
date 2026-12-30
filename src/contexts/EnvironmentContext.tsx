@@ -89,6 +89,8 @@ interface EnvironmentContextType {
             notes: string,
             options?: {
                 browserEngine?: BrowserEngineType;
+                kernelId?: string;
+                kernelUpdatePolicy?: ChromeEnvironment['kernelUpdatePolicy'];
                 fingerprintConfig?: Partial<FingerprintConfig>;
                 proxyId?: string;
                 proxy?: string;
@@ -196,6 +198,8 @@ export const EnvironmentProvider: React.FC<{ children: React.ReactNode }> = ({
             notes: string,
             options?: {
                 browserEngine?: BrowserEngineType;
+                kernelId?: string;
+                kernelUpdatePolicy?: ChromeEnvironment['kernelUpdatePolicy'];
                 fingerprintConfig?: Partial<FingerprintConfig>;
                 proxyId?: string;
                 proxy?: string;

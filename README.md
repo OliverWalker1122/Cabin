@@ -63,7 +63,8 @@ Pi / Codex / Claude Code
   ```bash
   git clone https://github.com/OliverWalker1122/Cabin.git && cd Cabin && npm ci && npm run dev
   ```
-- **First-Run Wizard**: Confirm your **Data Directory** (or pick another drive like `D:\CabinData`), then click **Install Recommended Components** to download SHA-256 verified `sing-box` and `fingerprint-chromium` (or manage later in **Settings → Components**).
+- **First run** lets you choose the data folder and prepare `sing-box`. No fingerprint browser is currently recommended. On Windows and Linux x64, **Settings → Components** offers optional previews of Camouwolf (proxy and Guarded CDP) and Camoucat (desktop without a proxy or CDP). Pin the installed build in profile details. Each preview keeps separate browser data. Build 148 remains available for compatibility. Changing the default only affects new profiles. See [browser build verification](docs/architecture.md#4-supply-chain-security--sha-256-verification).
+- **[Per-profile updates](docs/architecture.md#build-library-and-profile-updates)** let you confirm updates, follow reviewed recommendations or pin a version. Installing a build or changing the default leaves existing profiles unchanged. Rollback restores the prior build and the matching browser data from one local restore point.
 
 ## Manual Usage
 

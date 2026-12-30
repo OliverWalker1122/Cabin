@@ -6,6 +6,11 @@ import path from 'path';
 import log from 'electron-log';
 import { CDPManager } from '../drivers/cdpManager.js';
 import {
+    camouLaunchEnvironment, chromiumStartupPlan, nativeBrowserArgs, prepareBrowserProfile, resolveBrowserTarget,
+} from '../drivers/browserAdapter.js';
+import { launchCamoucat } from '../drivers/camoucat.js';
+import { assertBrowserUse, assertLaunchUnchanged, browserControl, hasProfileProxy, requireGuardedControl } from '../domain/browserControl.js';
+import {
     activateProcessWindowByPid,
     allowForegroundForPid,
     captureForegroundSnapshot,
@@ -42,9 +47,7 @@ import {
 } from '../domain/managedProxyArgs.js';
 import { shouldEnableHttpConnectWatchdog } from '../domain/proxyTunnelPolicy.js';
 import {
-    buildFingerprintChromiumArgs,
     generateFingerprintConfig,
-    normalizeBrowserEngine,
     normalizeDefaultFingerprintSettings,
 } from '../domain/fingerprintProfile.js';
 import { buildMemorySaverChromiumArgs } from '../domain/processMetrics.js';
@@ -76,6 +79,7 @@ import type {
     BrowserEngineType,
     SettingsManager,
 } from '../repositories/settingsRepository.js';
+import { KernelUpgradeService } from './kernelUpgradeService.js';
 import type { KernelService } from './kernelService.js';
 import type { ProxyService } from './proxyService.js';
 
@@ -89,6 +93,9 @@ export interface ProxyExitInfo {
 
 export interface RunningEnvironmentRecord {
     envId: string;
+    provider: string;
+    guarded?: boolean;
+    kernelId?: string;
     dataDir: string;
     pid?: number;
     debugPort?: number;
@@ -128,8 +135,10 @@ export class BrowserLaunchService {
     };
     public readonly runningProcesses: Map<string, RunningEnvironmentRecord> =
         new Map();
+    private readonly upgrades: KernelUpgradeService;
     private readonly launchingEnvironments: Map<string, Promise<boolean>> =
         new Map();
+    private readonly geckoSessions = new Map<string, Awaited<ReturnType<typeof launchCamoucat>>>();
     private readonly activeTypingAborters: Map<string, () => void> = new Map();
     private readonly portPool = new DebugPortReservationPool();
     private readonly cdpManager = new CDPManager();
@@ -151,6 +160,15 @@ export class BrowserLaunchService {
             kernelService: KernelService;
         },
     ) {
+        this.upgrades = new KernelUpgradeService({
+            ...deps,
+            running: (id: string, kernelId?: string) => {
+                const active = this.runningProcesses.get(id);
+                return Boolean(active && (!kernelId || active.kernelId === kernelId));
+            },
+            closeTrial: (id: string) => this.closeEnvironment(id),
+            ensureProxy: (proxyId: string, id: string) => this.ensureManagedProxyReady(proxyId, id),
+        });
         this.startStatusMonitoring();
     }
 
@@ -169,6 +187,35 @@ export class BrowserLaunchService {
                 // ignore listener error
             }
         }
+    }
+
+    public isRunningOrLaunching(id: string): boolean {
+        return this.isTransitioning(id) || this.isRunning(id);
+    }
+
+    public isTransitioning(id: string): boolean {
+        return this.launchingEnvironments.has(id) || this.upgrades.busy.has(id);
+    }
+
+    public async manageKernelSnapshot(id: string, action: 'rollback' | 'discard',
+        expected: { from: string; to: string; at: string }): Promise<void> {
+        if (this.isRunningOrLaunching(id)) throw new Error('请先关闭浏览器再操作恢复点');
+        try {
+            await this.upgrades.manageSnapshot(id, action, expected);
+        } finally {
+            this.emitStatusChanged();
+        }
+    }
+
+    public isKernelInUse(kernelId: string): boolean {
+        if ([...this.upgrades.busy.values()].includes(kernelId)) return true;
+        for (const running of this.runningProcesses.values()) {
+            if (running.kernelId === kernelId) return true;
+        }
+        for (const id of this.launchingEnvironments.keys()) {
+            if (this.deps.repository.findAnyById(id)?.kernelId === kernelId) return true;
+        }
+        return false;
     }
 
     public isRunning(id: string): boolean {
@@ -222,11 +269,13 @@ export class BrowserLaunchService {
             const endedIds: string[] = [];
             for (const [id, processInfo] of observedProcesses.entries()) {
                 if (this.runningProcesses.get(id) !== processInfo) continue;
+                // The private pipe and the child exit event own Gecko lifecycle.
+                if (this.geckoSessions.has(id)) continue;
                 const { dataDir, launchedAt } = processInfo;
                 if (!dataDir || (launchedAt && checkedAt - launchedAt < 30_000)) {
                     continue;
                 }
-                const envId = path.basename(dataDir);
+                const envId = id.substring(0, 8);
                 if (!runningEnvIds.includes(envId)) {
                     endedIds.push(id);
                     log.info(
@@ -303,6 +352,8 @@ export class BrowserLaunchService {
         if (!this.runningProcesses.has(id)) {
             throw new Error('请先启动此环境，再在环境内打开检测页面');
         }
+        const gecko = this.geckoSessions.get(id);
+        if (gecko) return gecko.openUrl(parsed.toString());
         return this.cdpManager.openUrl(id, parsed.toString());
     }
 
@@ -507,19 +558,21 @@ export class BrowserLaunchService {
 
     public launchEnvironment(
         id: string,
-        options?: { background?: boolean },
+        options?: { background?: boolean; automation?: boolean },
     ): Promise<boolean> {
         const inflight = this.launchingEnvironments.get(id);
         if (inflight) {
             log.info(`环境正在启动中，复用当前启动任务: ${id.substring(0, 8)}`);
             return inflight;
         }
-        const task = this.launchEnvironmentInternal(id, options);
+        const task = this.upgrades.launch(id, options, (trialId?: string) =>
+            this.launchEnvironmentInternal(id, options, trialId));
         this.launchingEnvironments.set(id, task);
         void task
             .finally(() => {
                 if (this.launchingEnvironments.get(id) === task) {
                     this.launchingEnvironments.delete(id);
+                    this.emitStatusChanged();
                 }
             })
             .catch(() => {});
@@ -528,17 +581,19 @@ export class BrowserLaunchService {
 
     private async launchEnvironmentInternal(
         id: string,
-        launchOptions?: { background?: boolean },
+        launchOptions?: { background?: boolean; automation?: boolean },
+        trialId?: string,
     ): Promise<boolean> {
         let allocatedDebugPort: number | undefined;
         let startupGate: ProxyStartupGate | undefined;
         let testPermit: Awaited<ReturnType<typeof reserveWindowsTestLaunch>> | undefined;
         try {
-            const env = this.deps.repository.findAnyById(
+            const original = this.deps.repository.findActiveById(
                 id,
                 this.runningProcesses.has(id),
             );
-            if (!env) {
+            const env = original && trialId ? { ...original, kernelId: trialId } : original;
+            if (!env || !original) {
                 log.error(`环境未找到: ${id}`);
                 throw new Error(`环境未找到: ${id}`);
             }
@@ -558,46 +613,78 @@ export class BrowserLaunchService {
             }
 
             const settings = this.deps.settingsRepository.getSettings();
-            const globalProxy = settings.globalProxy;
+            const globalProxy = settings.globalProxy && { ...settings.globalProxy };
+            const requestedUse = {
+                proxyConfigured: hasProfileProxy(env, globalProxy?.enabled),
+                automation: launchOptions?.automation === true,
+            };
+            const known = env.kernelId && this.deps.kernelService.getBoundKernel(env.kernelId);
+            if (known) assertBrowserUse(browserControl(known.provider, known), requestedUse);
+            const checkCurrent = () => {
+                assertLaunchUnchanged(
+                    original, this.deps.repository.findActiveById(id),
+                    globalProxy, this.deps.settingsRepository.getSettings().globalProxy,
+                );
+                if (env.kernelId && control.nativeFingerprint) {
+                    const live = this.deps.kernelService.getBoundKernel(env.kernelId);
+                    if (!live || live.executablePath !== chromePath || live.provider !== control.provider) {
+                        throw new Error('启动期间内核准入状态已变更，请重新检查版本');
+                    }
+                    assertBrowserUse(browserControl(live.provider, live), requestedUse);
+                }
+            };
             const fpDefaults = normalizeDefaultFingerprintSettings(
                 settings.fingerprint,
             );
 
-            const browserEngine = normalizeBrowserEngine(
-                env.browserEngine,
-            ) as BrowserEngineType;
-            let chromePath = '';
-            let activeFingerprintConfig: FingerprintConfig | undefined =
-                env.fingerprintConfig;
+            const browserEngine = env.browserEngine || 'system-chrome';
+            const { executablePath: chromePath, control } = await resolveBrowserTarget(
+                env, this.deps.kernelService, () => this.getSystemChromePath(),
+            );
+            let activeFingerprintConfig = env.fingerprintConfig;
+            if (control.nativeFingerprint && !activeFingerprintConfig) {
+                activeFingerprintConfig = generateFingerprintConfig(fpDefaults) as FingerprintConfig;
+                this.deps.repository.saveFingerprintConfig(id, activeFingerprintConfig);
+            }
 
-            if (browserEngine === 'fingerprint-chromium') {
-                const activeKernel = this.deps.kernelService.getActiveKernel();
-                if (!activeKernel) {
-                    throw new Error(
-                        '未安装 C++ 指纹内核。请前往「设置 → 浏览器内核」下载或导入 fingerprint-chromium，或将该环境切换为官方 Chrome。',
-                    );
+            assertBrowserUse(control, requestedUse);
+            const profileDirectory = await prepareBrowserProfile(env.dataDir, control.provider);
+            const startupUrl = resolveEffectiveStartupUrl({
+                envStartupUrl: env.startupUrl,
+                groupName: env.groupName,
+                groupStartupUrls: settings.groupStartupUrls,
+                globalStartupUrl: settings.startupUrl,
+            });
+            if (control.provider === 'camoucat') {
+                const language = resolveEffectiveLanguage(env.language, {
+                    autoMatchLanguage: false, defaultLanguage: fpDefaults.defaultLanguage,
+                });
+                const variables = camouLaunchEnvironment(control.provider, activeFingerprintConfig, {
+                    language, timezone: env.timezone?.trim(), userAgent: env.userAgent,
+                });
+                if (process.platform === 'win32' && process.env.MULTICHROME_TEST_AUDIT_DIR) {
+                    testPermit = await reserveWindowsTestLaunch(process.env.MULTICHROME_TEST_AUDIT_DIR, 'camoucat');
                 }
-                chromePath = activeKernel.executablePath;
-                if (!activeFingerprintConfig) {
-                    activeFingerprintConfig = generateFingerprintConfig(
-                        fpDefaults,
-                    ) as FingerprintConfig;
-                    this.deps.repository.saveFingerprintConfig(
-                        id,
-                        activeFingerprintConfig,
-                    );
-                }
-                log.info(
-                    `[${env.name}] 使用 C++ 指纹内核 ${activeKernel.version} (seed=${activeFingerprintConfig.seed}, platform=${activeFingerprintConfig.platform}, brand=${activeFingerprintConfig.brand}, cores=${activeFingerprintConfig.hardwareConcurrency}, window=${activeFingerprintConfig.windowSize.width}x${activeFingerprintConfig.windowSize.height})`,
-                );
-            } else {
-                chromePath = this.getSystemChromePath();
-                if (!chromePath || !fs.existsSync(chromePath)) {
-                    log.error('Chrome可执行文件未找到');
-                    throw new Error(
-                        'Chrome可执行文件未找到，请确认已安装 Google Chrome',
-                    );
-                }
+                checkCurrent();
+                const session = await launchCamoucat({
+                    executablePath: chromePath, directory: profileDirectory,
+                    fingerprint: activeFingerprintConfig, variables, permit: testPermit,
+                    startupUrl: startupUrl === 'about:blank' ? undefined : startupUrl,
+                });
+                this.geckoSessions.set(id, session);
+                this.runningProcesses.set(id, {
+                    envId: id, provider: control.provider, kernelId: env.kernelId,
+                    dataDir: profileDirectory, pid: session.pid, launchedAt: Date.now(),
+                });
+                void session.exit.then(() => {
+                    if (this.geckoSessions.get(id) !== session) return;
+                    this.geckoSessions.delete(id);
+                    this.runningProcesses.delete(id);
+                    this.emitStatusChanged();
+                });
+                this.deps.repository.touchLastUsed(id);
+                this.emitStatusChanged();
+                return true;
             }
 
             const [debugPort, proxyAddress] = await Promise.all([
@@ -612,10 +699,13 @@ export class BrowserLaunchService {
                       ),
             ]);
             allocatedDebugPort = debugPort;
+            if (requestedUse.proxyConfigured && !proxyAddress?.trim()) {
+                throw new Error('代理地址不可用，已阻止启动');
+            }
             log.info(`[${env.name}] 分配端口: ${debugPort}`);
 
             const args = [
-                `--user-data-dir=${env.dataDir}`,
+                `--user-data-dir=${profileDirectory}`,
                 '--no-first-run',
                 '--no-default-browser-check',
                 `--remote-debugging-port=${debugPort}`,
@@ -723,12 +813,11 @@ export class BrowserLaunchService {
                 );
             }
 
-            const isFingerprintChromium =
-                browserEngine === 'fingerprint-chromium';
+            const isFingerprintChromium = control.nativeFingerprint;
 
             if (isFingerprintChromium && activeFingerprintConfig) {
                 args.push(
-                    ...buildFingerprintChromiumArgs(activeFingerprintConfig, {
+                    ...nativeBrowserArgs(control, activeFingerprintConfig, {
                         timezone: effectiveTimezone,
                         language: effectiveLanguage,
                     }),
@@ -749,7 +838,8 @@ export class BrowserLaunchService {
 
             if (process.platform === 'win32' && process.env.MULTICHROME_TEST_AUDIT_DIR) {
                 // Wait before creating the proxy gate so the test queue uses none of its safety deadline.
-                testPermit = await reserveWindowsTestLaunch(process.env.MULTICHROME_TEST_AUDIT_DIR, browserEngine);
+                testPermit = await reserveWindowsTestLaunch(process.env.MULTICHROME_TEST_AUDIT_DIR,
+                    control.provider === 'camouwolf' ? 'camouwolf' : browserEngine);
             }
             let chromeProxyAddress = proxyAddress;
             const needStartupHold =
@@ -812,7 +902,7 @@ export class BrowserLaunchService {
                     geolocation: startupGeolocation,
                 });
                 writeNativeStealthPreferences({
-                    dataDir: env.dataDir,
+                    dataDir: profileDirectory,
                     enforceWebRTCFailClosed: Boolean(proxyAddress),
                     language: effectiveLanguage,
                     profileName: env.name,
@@ -829,7 +919,7 @@ export class BrowserLaunchService {
                     geolocation: startupGeolocation,
                 });
                 writeNativeStealthPreferences({
-                    dataDir: env.dataDir,
+                    dataDir: profileDirectory,
                     enforceWebRTCFailClosed: Boolean(proxyAddress),
                     language: effectiveLanguage,
                     profileName: env.name,
@@ -847,7 +937,7 @@ export class BrowserLaunchService {
             ) {
                 try {
                     const bmRes = syncBookmarksToProfile(
-                        env.dataDir,
+                        profileDirectory,
                         settings.bookmarkTemplates,
                     );
                     if (bmRes.addedCount > 0) {
@@ -861,7 +951,7 @@ export class BrowserLaunchService {
             }
 
             const installedTrackerPath = path.join(
-                env.dataDir,
+                profileDirectory,
                 '.template-extensions.json',
             );
             const templateExtPaths = resolveExtensionTemplatePaths(
@@ -925,20 +1015,14 @@ export class BrowserLaunchService {
                 );
             }
 
-            args.push('--restore-last-session');
+            const startupPlan = chromiumStartupPlan(control, startupUrl, hasSavedChromeSession(profileDirectory));
+            args.push(...startupPlan.args);
 
-            const startupUrl = resolveEffectiveStartupUrl({
-                envStartupUrl: env.startupUrl,
-                groupName: env.groupName,
-                groupStartupUrls: settings.groupStartupUrls,
-                globalStartupUrl: settings.startupUrl,
-            });
-            const hadSavedSession = hasSavedChromeSession(env.dataDir);
-            if (startupUrl && !hadSavedSession) {
-                args.push(startupUrl);
-            }
-
-            const spawnEnv = { ...process.env };
+            const spawnEnv: NodeJS.ProcessEnv = control.provider === 'camouwolf'
+                ? camouLaunchEnvironment(control.provider, activeFingerprintConfig, {
+                    language: effectiveLanguage, timezone: effectiveTimezone,
+                })
+                : { ...process.env };
             if (effectiveTimezone) {
                 spawnEnv.TZ = effectiveTimezone;
             }
@@ -971,6 +1055,7 @@ export class BrowserLaunchService {
                 ? captureForegroundSnapshot()
                 : null;
 
+            checkCurrent();
             const chromeProcess = testPermit
                 ? testPermit.spawn(args, testArgs => spawn(chromePath, testArgs, spawnOptions))
                 : spawn(chromePath, args, spawnOptions);
@@ -1014,7 +1099,10 @@ export class BrowserLaunchService {
 
             this.runningProcesses.set(id, {
                 envId: id,
-                dataDir: env.dataDir,
+                provider: control.provider,
+                guarded: control.guarded,
+                kernelId: env.kernelId,
+                dataDir: profileDirectory,
                 pid: chromeProcess.pid,
                 debugPort,
                 launchedAt: Date.now(),
@@ -1152,7 +1240,7 @@ export class BrowserLaunchService {
                             async () =>
                                 (
                                     await isProfileRunningLocally(
-                                        env.dataDir,
+                                        profileDirectory,
                                         debugPort,
                                     )
                                 ).running,
@@ -1226,7 +1314,7 @@ export class BrowserLaunchService {
                     );
                 }
 
-                if (startupUrl && hadSavedSession) {
+                if (startupUrl && startupPlan.openAfterConnect) {
                     void this.cdpManager.ensureStartupUrl(id, startupUrl);
                 }
                 void runBackgroundExitRetry();
@@ -1234,7 +1322,7 @@ export class BrowserLaunchService {
                 return true;
             }
 
-            void (async () => {
+            const readiness = (async () => {
                 const debugReady = await this.waitForDebugEndpoint(
                     debugPort,
                     15000,
@@ -1245,6 +1333,7 @@ export class BrowserLaunchService {
                 );
                 if (this.runningProcesses.get(id) !== launchRecord) return;
                 if (!debugReady) {
+                    if (trialId) throw new Error('新版内核调试端口未就绪');
                     log.warn(
                         `[${env.name}] 调试端口未就绪，使用轮询检测 - ID:${envIdShort}`,
                     );
@@ -1272,7 +1361,7 @@ export class BrowserLaunchService {
                     debugPort,
                     handleBrowserDisconnected,
                     async () =>
-                        (await isProfileRunningLocally(env.dataDir, debugPort))
+                        (await isProfileRunningLocally(profileDirectory, debugPort))
                             .running,
                 );
                 if (this.runningProcesses.get(id) !== launchRecord) return;
@@ -1282,15 +1371,16 @@ export class BrowserLaunchService {
 
                     if (isFingerprintChromium) {
                         if (startupGeolocation) {
-                            await this.cdpManager.applyOverrides(id);
+                            const applied = await this.cdpManager.applyOverrides(id);
+                            if (trialId && !applied) throw new Error('新版内核未能应用环境设置');
                             if (this.runningProcesses.get(id) !== launchRecord)
                                 return;
                         }
                         const searchReadyMarker = path.join(
-                            env.dataDir,
+                            profileDirectory,
                             '.google-search-ready',
                         );
-                        if (!fs.existsSync(searchReadyMarker)) {
+                        if (control.provider === 'adryfish' && !fs.existsSync(searchReadyMarker)) {
                             for (let attempt = 1; attempt <= 3; attempt += 1) {
                                 const searchConfigured =
                                     await this.cdpManager.ensureDefaultGoogleSearch(
@@ -1328,13 +1418,15 @@ export class BrowserLaunchService {
                         );
                     }
 
-                    if (startupUrl && hadSavedSession) {
+                    if (startupUrl && startupPlan.openAfterConnect) {
                         void this.cdpManager.ensureStartupUrl(id, startupUrl);
                     }
 
                     await runBackgroundExitRetry();
                     this.emitStatusChanged();
+                    return true;
                 } else {
+                    if (trialId) throw new Error('新版内核控制连接未就绪');
                     log.warn(
                         `[${env.name}] CDP连接失败，使用轮询检测 - ID:${envIdShort}`,
                     );
@@ -1355,9 +1447,17 @@ export class BrowserLaunchService {
                         this.emitStatusChanged();
                     }
                 }
-            })().catch(() => {
-                log.warn('无法确认浏览器启动状态，将在后续状态检查中重试');
-            });
+            })();
+            if (trialId) {
+                if (!await readiness || this.runningProcesses.get(id) !== launchRecord ||
+                    chromeProcess.exitCode !== null || chromeProcess.signalCode !== null) {
+                    throw new Error('新版内核未能保持运行');
+                }
+            } else {
+                void readiness.catch(() => {
+                    log.warn('无法确认浏览器启动状态，将在后续状态检查中重试');
+                });
+            }
 
             return true;
         } catch (error) {
@@ -1381,9 +1481,10 @@ export class BrowserLaunchService {
     } | null> {
         const procRecord = this.runningProcesses.get(id);
         const cdpInfo = this.cdpManager.getConnectionInfo(id);
-        if (!procRecord) {
+        if (!procRecord || this.geckoSessions.has(id) || procRecord.guarded === false || this.upgrades.busy.has(id)) {
             return null;
         }
+        requireGuardedControl(procRecord.provider, 'cdp');
         if (procRecord.startupGate && !procRecord.startupGate.isReleased()) {
             return null;
         }
@@ -1429,8 +1530,13 @@ export class BrowserLaunchService {
         const effectiveTimeoutMs =
             Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15000;
 
+        const selected = this.deps.repository.findAnyById(id);
+        const bound = selected?.kernelId ? this.deps.kernelService.getBoundKernel(selected.kernelId) : null;
+        const provider = this.runningProcesses.get(id)?.provider || bound?.provider;
+        if (provider) assertBrowserUse(browserControl(provider, bound), { automation: true });
         const launched = await this.launchEnvironment(id, {
             background: options?.background !== false,
+            automation: true,
         });
         if (!launched) {
             throw new Error(`启动环境失败: ${id}`);
@@ -1448,6 +1554,7 @@ export class BrowserLaunchService {
                 throw new Error(`浏览器进程未能保持运行，启动失败: ${id}`);
             }
 
+            assertBrowserUse(browserControl(procRecord.provider, { supportsCdp: procRecord.guarded }), { automation: true });
             if (procRecord.startupGate) {
                 if (procRecord.startupGate.isAborted()) {
                     throw new Error(`启动安全闸门已 Fail-Closed 中止: ${id}`);
@@ -1533,6 +1640,11 @@ export class BrowserLaunchService {
             const envIdShort = id.substring(0, 8);
             log.info(`[${envName}] 开始关闭 - ID:${envIdShort}`);
 
+            const gecko = this.geckoSessions.get(id);
+            if (gecko) {
+                await gecko.close();
+                return true;
+            }
             const gracefulClosed = await this.cdpManager.closeBrowser(id);
             this.cdpManager.disconnect(id);
             if (envProcess.startupGate) {

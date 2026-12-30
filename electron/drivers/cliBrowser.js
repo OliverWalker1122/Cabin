@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { playwrightPage } from './browserPage.js';
 
 function fail(code) {
     throw Object.assign(new Error(code), { code });
@@ -245,7 +246,7 @@ export class CliBrowser {
         const page = this.page;
         if (action.name === 'goto') {
             this.clear();
-            await page.goto(action.url, { waitUntil: 'load', timeout: 20000 });
+            await playwrightPage(page).navigate(action.url);
         } else {
             if (!pageOrigin(page.url())) fail('NOT_WEB_PAGE');
             if (action.name === 'snapshot') return this.snapshot(page, structureOnly);

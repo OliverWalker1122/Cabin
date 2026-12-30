@@ -19,8 +19,8 @@ import { installProjectSkill } from '../electron/drivers/installSkill.js';
 
 const help = [
     'Cabin · local browser control',
-    '  cabin doctor | status | list | sessions [--json]',
-    '  cabin create --name NAME [--group GROUP] [--json]',
+    '  cabin doctor | status | list | kernels | sessions [--json]',
+    '  cabin create --name NAME [--group GROUP] [--kernel ID] [--json]',
     '  cabin start [NAME | --id UUID | --pool GROUP] [--json]',
     '  Desktop: cabin tabs | tab t1 | goto URL | snapshot | click e1 | focus e1',
     '  Desktop: cabin fill e1 TEXT | select e1 OPTION | press Enter | scroll down | disconnect',
@@ -151,13 +151,14 @@ export function createClient({ base, token, fetchImpl = fetch }) {
 const clientCommands = {
     doctor: [],
     status: [],
+    kernels: [],
     list: [],
     sessions: [],
     bind: ['id'],
     unbind: ['id'],
     start: ['id', 'pool'],
     stop: ['id'],
-    create: ['name', 'group'],
+    create: ['name', 'group', 'kernel'],
     'install-skill': ['client'],
     identities: ['id', 'origin', 'client'],
     fill: ['id', 'kind', 'origin', 'client', 'card-hints', 'mode'],
@@ -188,6 +189,7 @@ function parse(argv) {
                 'card-hints': { type: 'string' },
                 name: { type: 'string' },
                 group: { type: 'string' },
+                kernel: { type: 'string' },
             },
         });
         let command = positionals[0] || 'help';
@@ -271,14 +273,26 @@ export async function execute(args, { cwd = process.cwd(), request, base, token 
         return data;
     }
     if (command === 'list') return { profiles: await list({}), projectProfileId: bound };
+    if (command === 'kernels') {
+        const { kernels } = await api('status');
+        if (!Array.isArray(kernels)) fail('INVALID_RESPONSE');
+        return { kernels: kernels.map(({ id, provider, version, review, isDefault,
+            revision, family, protocol, supportsCdp, supportsProxy }) => ({
+            id, provider, version, review, isDefault,
+            ...(revision ? { revision } : {}),
+            ...(family ? { family, protocol, supportsCdp, supportsProxy } : {}),
+        })) };
+    }
     if (command === 'create') {
         if (bound) fail('PROFILE_MISMATCH');
-        if (!flags.name?.trim()) fail('INVALID_INPUT');
+        if (!flags.name?.trim() || (flags.kernel !== undefined &&
+            !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/.test(flags.kernel))) fail('INVALID_INPUT');
         const { profile } = await api('profiles/manage', {
             action: 'create',
             name: flags.name,
             groupName: flags.group,
-            browserEngine: 'system-chrome',
+            browserEngine: flags.kernel ? 'fingerprint-chromium' : 'system-chrome',
+            ...(flags.kernel ? { kernelId: flags.kernel } : {}),
         });
         return { profileId: profile.id, name: profile.name, group: profile.groupName };
     }

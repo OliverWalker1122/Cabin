@@ -3,12 +3,13 @@ import type {
     ChromeEnvironment,
     DisplayOption,
     ManagedProxy,
+    KernelUpdatePolicy,
     OptionalEnvColumn,
     RunStatus,
     RunningResourceStats,
     WindowArrangeMode,
 } from '../types';
-import { environmentApi } from '../services';
+import { environmentApi, kernelApi } from '../services';
 import { useNotification } from '../contexts/NotificationContext';
 import { useI18n } from '../i18n';
 import {
@@ -541,6 +542,25 @@ export function useEnvironmentsWorkspace({
         }
     };
 
+    const handleKernelAction = async (action: 'schedule' | 'cancel' | KernelUpdatePolicy) => {
+        if (batchBusy || !activeSelectedIds.length) return;
+        setBatchBusy(true);
+        try {
+            const ids = filtered.filter(item => item.kernelId && selectedIds.has(item.id)).map(item => item.id);
+            if (!ids.length) return;
+            const result = await kernelApi.manageProfiles(action === 'schedule' || action === 'cancel'
+                ? { ids, action } : { ids, action: 'policy', policy: action });
+            await onRefresh();
+            showNotification(result.skipped ? 'warning' : 'success', isEn
+                ? `Updated ${result.changed} profiles. Skipped ${result.skipped} busy or ineligible profiles.`
+                : `已处理 ${result.changed} 个环境。跳过 ${result.skipped} 个运行中或不适用的环境。`);
+        } catch (error) {
+            showNotification('error', error instanceof Error ? error.message : t('批量操作失败', 'Batch action failed'));
+        } finally {
+            setBatchBusy(false);
+        }
+    };
+
     const handleBatchAction = async (payload: {
         action: 'moveGroup' | 'bindProxy' | 'delete';
         groupName?: string;
@@ -721,6 +741,7 @@ export function useEnvironmentsWorkspace({
         handleBatchLaunchSelected,
         handleBatchStopSelected,
         handleBatchAction,
+        handleKernelAction,
         tilingWindows,
         consoleDocked,
         displays,

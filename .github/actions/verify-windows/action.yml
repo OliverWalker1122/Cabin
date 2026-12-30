@@ -6,11 +6,11 @@ runs:
     - shell: pwsh
       run: |
         ./scripts/windows-browser-audit.ps1 -Mode ConfigureHosted
-        $asset = node --input-type=module -e "import {getAllowedFingerprintReleases as list} from './electron/domain/kernelPolicy.js'; console.log(JSON.stringify(list('win32').find(release => release.recommended)))" | ConvertFrom-Json
+        $asset = node --input-type=module -e "import {getAllowedFingerprintReleases as list} from './electron/domain/kernelPolicy.js'; console.log(JSON.stringify(list('win32').find(release => release.id === 'fingerprint-chromium-148.0.7778.215')))" | ConvertFrom-Json
         if (-not $asset.sha256) { throw 'Missing pinned Windows browser asset' }
         $directory = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $directory | Out-Null
-        $archive = Join-Path $directory 'kernel.zip'
+        $archive = Join-Path $directory $asset.assetName
         curl.exe --fail --silent --show-error --location --retry 2 --output $archive $asset.downloadUrl
         if ($LASTEXITCODE -or (Get-Item $archive).Length -ne $asset.sizeBytes -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $asset.sha256) { throw 'Windows kernel archive verification failed' }
         Expand-Archive -LiteralPath $archive -DestinationPath $directory
@@ -23,6 +23,8 @@ runs:
         $e2e = $LASTEXITCODE
         Remove-Item Env:MULTICHROME_TEST_SOFTWARE_GL
         if ($e2e -notin 0, 10) { exit $e2e }
+        npm run test:settings -- "--browser-archive=$archive"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
         npm run test:ui
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         exit $e2e

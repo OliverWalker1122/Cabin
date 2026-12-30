@@ -20,11 +20,46 @@ For a custom data directory, put its absolute path on one UTF-8 line in the chec
 
 After building, run `npm run test:settings` to verify first-run unified data-folder selection, component setup, download failure recovery, the default safety setting, default point-only directory switching (no copying), non-overwriting switching to an existing Cabin folder, and optional full copy migration with profile/kernel relocation and encrypted token recovery. This test uses temporary directories and simulated downloads without downloading real components or modifying existing user configuration.
 
+### Profile updates and rollback
+
+- `node --test tests/kernelUpdates.test.js tests/kernelUpdateStorage.test.js` checks policy selection, revisions, migration, recycle-bin references, cleanup races, snapshot integrity, startup failure and interrupted rollback with synthetic builds, text files and in-memory SQLite.
+- `npm run test:settings` changes the new-profile default in the desktop UI and reuses the data migration fixture to check existing policies, private state and persistence after relocation.
+- The preview checks below exercise real launches, storage reuse, busy-profile exclusion and preview update restrictions. Testing a real upgrade requires two admitted builds of the same distribution. A restart or a switch to another provider cannot establish data compatibility between releases.
+
+### Verifying a specific browser build
+
+Use the complete ID when a provider has multiple builds, for example `npm run test:e2e -- --no-build --preview=camouwolf-158.0.8127.36-2-win32-x64`. With the verified cache in place, `npm run test:settings -- --reuse-preview=camouwolf` exercises the new profile, details and multi-select policy controls without extracting another archive or starting a browser.
+
+For an authorized live check, `npm run audit:live -- --kernel-id=<build-id> --proxy="<authorized proxy name>"` requires the same closed preview fixture already bound to that build, with no pending upgrade. It verifies the package and requires proxy support and Guarded CDP. It rejects named user profiles, multiple proxies and direct CDP. Live sites can write site data to this fixture. Report live and simulated results separately.
+
+After building, use `npm run test:settings -- --browser-archive="<absolute path to catalog archive>"` with the original upstream file name. The test substitutes the OS file picker and exercises import, default preservation, selection in profile details, patch and attestation links and removal protection. It adds a file to the disposable installation, checks detection through the Verify files button and reinstalls the same version while preserving the old directory and profile pin. It does not launch the imported build. For Camoucat, the test also enables a global proxy in the fixture, checks that profile creation is disabled and verifies that the proxy remains configured. Windows L2 also clears the disposable default and launches two independently pinned profiles.
+
+For a desktop preview, build first and use `npm run test:e2e -- --no-build --preview-archive="<absolute path to catalog ZIP>"`. Use the supervised entry point on Windows. Import each original Windows x64 archive once. Repeat with `npm run test:e2e -- --no-build --preview=camouwolf` or `--preview=camoucat`. Both providers share one Cabin test environment with separate native data directories. Reuse rechecks the installed tree and any supplied ZIP. The test starts the browser twice and checks language, time zone, CPU count and a per-run storage value on a local page. Camouwolf uses a mock HTTP proxy. The target stays reachable when the proxy stops. The navigation must fail with zero direct requests. Camoucat rejects manual and global proxies and CDP requests before spawning. Its desktop session runs over a private pipe without a proxy. Without a configured drive, preview packages and the test environment persist in `.tmp/browser-tests` under the project.
+
+For candidate evaluation, first check the original archive name, size, SHA-256 and provenance against the [catalog](../electron/domain/kernelManifest.json). Extract into an isolated directory. Set `ARCHIVE` to the original archive and `ENTRY` to the extracted executable. The package verifier uses a configured GitHub CLI to check candidate provenance and verifies extracted files without executing them. Specify the target OS and architecture explicitly for cross-platform checks. Legacy version 148 reports unavailable provenance.
+
+```sh
+node scripts/verify-kernel-package.mjs --platform linux --arch x64 --archive "$ARCHIVE" --executable "$ENTRY"
+node scripts/verify-linux-kernel.mjs --provider camouwolf --root "$WOLF_ROOT" --inspect-dns
+node scripts/verify-linux-kernel.mjs --provider camoucat --root "$CAT_ROOT" --inspect-dns
+node scripts/verify-linux-kernel.mjs --provider camoucat --root "$CAT_ROOT" --inspect-dns --bidi
+```
+
+The last three commands require native Linux x64 with unprivileged user namespaces, Node.js 22 or later, project dependencies, Bubblewrap, util-linux and iproute2. Run as an ordinary user. Each root is the directory containing the corresponding executable. Browsers run with loopback-only networking and no inherited capabilities. Isolation failures abort the test. The optional DNS receiver runs inside the disposable network namespace.
+
+Add `--desktop` to the Camoucat command to check persistence across two launches of the desktop pipe driver in the direct phase. The proxy phase still uses the experimental driver. Run `--bidi` separately.
+
+Add `--guarded` to the Camouwolf command for a separate check of the real Guarded CDP relay in the same isolated network. It must reject unauthorized and concurrent connections, block incognito contexts, support frame input, restore the same tab after handoff and revoke access on a simulated proxy failure notification.
+
+The runner tests page operations, a direct control, a mock proxy and proxy shutdown. `--inspect-dns` counts local queries by category. Without it, only kernel UDP counters are checked for this part. Camoucat currently fails with an unmapped hostname. Run again with `--map-hostname` for comparison. Keep both results. The latter changes only the sandbox hosts file. See the [test matrix in Chinese](kernel-evaluation_zh.md#linux-断网实验).
+
 ## Verification and release requirements
 
 ### Local Windows browser tests
 
-Run `npm run test:probe -- --slot=1 --repeat=2` to verify real Chrome interaction twice. Diagnostics reuse `slot-1` and `slot-2` under `~/.cache/cabin-browser-tests/<platform>/`. Each run creates a separate browser context and closes its own browser. Use supervised L2 tests for clean-profile coverage. Keep personal data out of the test directories.
+To select a local test drive, write a drive letter such as `E:` in the ignored `.cabin-test-drive.local` at the project root. Windows supervision places temporary files in `E:\CabinBrowserTests\session` and keeps the shared profile and verified installs in the adjacent `preview-win32-x64` directory. An unavailable drive, redirected directory, leftover session or insufficient free space stops the run. Archive tests require 12 GiB free and other tests require 2 GiB. The parent removes the session after the worker exits. First-run, isolation and tamper-repair tests still use separate supervised temporary data.
+
+Run `npm run test:probe -- --slot=1 --repeat=2` to verify real Chrome interaction twice. Diagnostics reuse `slot-1` and `slot-2` under the test drive’s `CabinBrowserTests\probes` directory or the default `~/.cache/cabin-browser-tests/<platform>/`. With `--repeat` each iteration opens and closes an isolated context in the same process and slot. The browser closes after the last iteration. Use supervised L2 tests for clean-profile coverage. Keep personal data out of the test directories.
 
 Without Security log access the supervisor checks account status before the suite, before and after each launch and at completion. A locked account, a nonzero bad-password count or an unavailable status stops browser testing. Inspect status with `powershell.exe -NoProfile -File scripts/windows-browser-audit.ps1 -Mode Account`. Sampling cannot establish the source of a failure or certify zero security events.
 
@@ -47,6 +82,10 @@ On 2026-11-30, the 5-tool MCP control plane launched two temporary profiles simu
 | PixelScan | Site reported inconsistent (`masking=detected, automation=none, proxy=none`) | Site reported consistent (`masking=none, automation=none, proxy=none`) |
 
 The table records eight observations on Windows with one proxy. The masking result is specific to PixelScan and these two browser builds. Other sites report different metrics. Record challenges separately and repeat the checks for other OS versions, proxies and browser builds.
+
+## Signed browser catalog
+
+Run `node --test tests/browserCatalog.test.js tests/kernelUpdates.test.js` for offline signature, admission, replay, revocation, expiry and profile recovery checks. The bundled production roots must reject the synthetic test certificates. Run `npm run catalog -- check` for local review records and `npm run catalog -- audit --bundled` for public upstream evidence. The latter checks metadata and provenance without fetching complete archives. Use the [publication guide](browser-catalog_zh.md) for supervised runtime tests and verification after a real publication.
 
 ## 3. CI & Automated Releases
 

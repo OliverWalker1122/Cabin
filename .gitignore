@@ -49,6 +49,7 @@ coverage/
 
 # 临时文件
 .tmp/
+/.cabin-test-drive.local
 identity-vault.json
 identity-vault.json.*.tmp
 *.cav

@@ -39,6 +39,7 @@ export async function verifyCliBrowser({
         store: new Map(),
         transport: server,
         assistance,
+        getRunningProvider: id => id === profile.id ? 'system-chrome' : undefined,
         getToken: () => testKey,
         windows: ui.windows,
     });

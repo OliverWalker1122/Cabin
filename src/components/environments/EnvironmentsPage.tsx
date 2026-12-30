@@ -1,3 +1,4 @@
+import type { KernelStatus } from '../../types';
 import React from 'react';
 import {
     Badge,
@@ -5,6 +6,7 @@ import {
     Checkbox,
     Menu,
     MenuItem,
+    MenuDivider,
     MenuList,
     MenuPopover,
     MenuTrigger,
@@ -76,12 +78,10 @@ interface EnvironmentsPageProps {
     onClone?: (id: string) => Promise<void>;
     onDelete: (id: string) => Promise<void>;
     onRefresh: () => Promise<void>;
-    onUpdateEnvironment: (
-        id: string,
-        data: Partial<ChromeEnvironment>,
-    ) => Promise<void>;
+    onUpdateEnvironment: (id: string, data: Partial<ChromeEnvironment>) => Promise<ChromeEnvironment | undefined>;
     onRegenerateFingerprint?: (id: string) => Promise<void>;
     hasFingerprintKernel?: boolean;
+    kernelStatus?: KernelStatus | null;
     hasAnyBrowserEngine?: boolean;
     onInspectProxyLogs: (proxyId: string) => void;
     onInspectAuditLogs?: (profileId: string) => void;
@@ -117,6 +117,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
     onUpdateEnvironment,
     onRegenerateFingerprint,
     hasFingerprintKernel = false,
+    kernelStatus,
     hasAnyBrowserEngine = true,
     onInspectProxyLogs,
     onInspectAuditLogs,
@@ -140,6 +141,11 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
         onRefresh,
     });
 
+    const availableUpdates = React.useMemo(() => new Set(kernelStatus?.installedKernels
+        .filter(item => item.selectable && item.upgradeId)
+        .map(item => item.id)), [kernelStatus]);
+    const selectedKernels = React.useMemo(() => ws.filtered.filter(env =>
+        env.kernelId && ws.selectedIds.has(env.id)), [ws.filtered, ws.selectedIds]);
     const [showCards, setShowCards] = useSavedTableValue('multichrome.env.showCards', true,
         (value): value is boolean => typeof value === 'boolean');
     const favoriteCards = React.useMemo(() => showCards ? ws.filtered.filter(env => favoriteIds.has(env.id)) : [],
@@ -389,6 +395,38 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                 </MenuList>
                             </MenuPopover>
                         </Menu>
+                        {selectedKernels.length > 0 && (
+                            <Menu>
+                                <MenuTrigger disableButtonEnhancement>
+                                    <Button size="small" disabled={ws.batchBusy} data-testid="batch-kernel-updates">
+                                        {t('内核升级', 'Browser updates')} · {selectedKernels.length}
+                                    </Button>
+                                </MenuTrigger>
+                                <MenuPopover>
+                                    <MenuList>
+                                        <MenuItem onClick={() => void ws.handleKernelAction('notify')}>
+                                            {t('提醒确认', 'Ask before updating')}
+                                        </MenuItem>
+                                        <MenuItem onClick={() => void ws.handleKernelAction('auto')}>
+                                            {t('自动跟随推荐版', 'Follow recommended builds')}
+                                        </MenuItem>
+                                        <MenuItem onClick={() => void ws.handleKernelAction('pinned')}>
+                                            {t('固定当前版本', 'Pin current builds')}
+                                        </MenuItem>
+                                        <MenuDivider />
+                                        <MenuItem disabled={!selectedKernels.some(env => !env.isRunning && !env.pendingKernelId &&
+                                            env.kernelId && availableUpdates.has(env.kernelId))}
+                                            onClick={() => void ws.handleKernelAction('schedule')}>
+                                            {t('下次启动升级至推荐版', 'Update to recommended builds at next launch')}
+                                        </MenuItem>
+                                        <MenuItem disabled={!selectedKernels.some(env => !env.isRunning && env.pendingKernelId)}
+                                            onClick={() => void ws.handleKernelAction('cancel')}>
+                                            {t('取消已安排的升级', 'Cancel scheduled updates')}
+                                        </MenuItem>
+                                    </MenuList>
+                                </MenuPopover>
+                            </Menu>
+                        )}
                         <Button
                             size="small"
                             appearance="subtle"
@@ -679,6 +717,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                                 key={env.id}
                                                 styles={styles}
                                                 env={env}
+                                                updateAvailable={Boolean(env.kernelId && availableUpdates.has(env.kernelId))}
                                                 favorite={favoriteIds.has(env.id)}
                                                 onToggleFavorite={() => onToggleFavorite(env.id)}
                                                 selected={selected}
@@ -786,6 +825,8 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                     groups={allGroups}
                     overlay={overlayDetails}
                     hasFingerprintKernel={hasFingerprintKernel}
+                    kernelStatus={kernelStatus}
+                    onRefresh={onRefresh}
                     onClose={() => onToggleDetails(false)}
                     onLaunch={async (id) => {
                         await onLaunch(id);

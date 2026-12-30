@@ -10,6 +10,15 @@ import {
     parseWindowsCimProcessJson,
 } from '../electron/domain/processMetrics.js';
 
+test('private Chromium and Gecko directories belong to their Cabin environment', () => {
+    const wolf = 'camouwolf --user-data-dir=/home/test/environments/deadbeef/.cabin-camouwolf';
+    const cat = 'camoucat.exe -no-remote -profile "C:\\test data\\environments\\abcd1234\\.cabin-camoucat" -juggler-pipe';
+    assert.equal(extractEnvIdShortFromCommandLine(wolf), 'deadbeef');
+    assert.equal(extractEnvIdShortFromCommandLine(cat), 'abcd1234');
+    assert.equal(extractEnvIdShortFromCommandLine('browser -profile /tmp/environments/abcd1234/other'), null);
+    assert.equal(filterBrowserProcessLines(wolf + '\n' + cat, 'linux'), wolf + '\n' + cat);
+});
+
 test('extractEnvIdShortFromCommandLine parses Windows and POSIX user-data-dir flags', () => {
     assert.equal(
         extractEnvIdShortFromCommandLine(

@@ -1,24 +1,43 @@
 {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "fingerprintChromium": {
         "148.0.7778.215": {
             "chromeMajor": 148,
             "publishedAt": "2026-06-21T04:34:00Z",
             "sourceAuditable": true,
-            "recommended": true,
+            "provider": "adryfish",
+            "repository": "adryfish/fingerprint-chromium",
+            "sourceCommit": "13b89eae304123f0710f2d33fd0816a2f61d7ffc",
+            "patches": "patches",
+            "license": "BSD-3-Clause",
+            "baseline": "148.0.7778.215",
+            "recommended": false,
+            "review": "legacy",
             "sourceTagUrl": "https://github.com/adryfish/fingerprint-chromium/tree/148.0.7778.215",
             "assets": {
                 "win32": {
+                    "arch": "x64",
+                    "entry": "chrome.exe",
+                    "executableSha256": "1867319e56bcabbc4681d8575c002106ce7b61b5290dc5eb34a37676805f6915",
+                    "treeSha256": "49705d368215d12d612c2e7abf2ed92050d6eb124a6c0b66ebaad75a40593ebd",
                     "name": "ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip",
                     "sha256": "9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579",
                     "sizeBytes": 189767686
                 },
                 "darwin": {
+                    "arch": "arm64",
+                    "entry": "Contents/MacOS/Chromium",
+                    "executableSha256": "d918c691ce56648bc555f8f399c29fc83eb02224165a086491688d01707170cb",
+                    "treeSha256": "2a973f894d0262304200fcd71ff628f6167dc64b2dde9ba6b61935fa9b4d2aac",
                     "name": "ungoogled-chromium_148.0.7778.215-1.1_macos.dmg",
                     "sha256": "b72f091e2e1a7583eed389c4b8e3534ed355e568af8c8bbf8fc30a25e23ca679",
                     "sizeBytes": 140187500
                 },
                 "linux": {
+                    "arch": "x64",
+                    "entry": "chrome",
+                    "executableSha256": "abd700e6015e259a00f1a31e99ad16f99f63365222328937454e8f603f575284",
+                    "treeSha256": "bd1f2fe8796b622b423c23953e8bb56b5dddcda008712de916af6d4d53ae3cd0",
                     "name": "ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz",
                     "sha256": "70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4",
                     "sizeBytes": 141269020
@@ -26,6 +45,114 @@
             }
         }
     },
+    "browsers": [
+        {
+            "provider": "camouwolf",
+            "version": "158.0.8127.36",
+            "revision": "2",
+            "tag": "v158.0.8127.36-2",
+            "baseline": "158.0.8127.36",
+            "publishedAt": "2026-12-27T23:53:13Z",
+            "repository": "CamouBrowser/camouwolf",
+            "sourceCommit": "32558390972ebcb2cd4fae069a4cb668204508ef",
+            "patches": "browser/patches",
+            "license": "BSD-3-Clause",
+            "sourceAuditable": true,
+            "assets": {
+                "linux-x64": {
+                    "review": "preview",
+                    "name": "camouwolf-158.0.8127.36-2-lin.x86_64.zip",
+                    "testedProtocols": ["cdp"],
+                    "entry": "camouwolf",
+                    "executableSha256": "3144d3abb99a5fdbe7ad7c947b23dcdff4c1917ee3762301ba6f8e9aaa110795",
+                    "treeSha256": "fb0c690490ecc2b76c908ae2a3f4c8585de0e7df032a593d835b8cf433dff321",
+                    "sha256": "6bca0c6dfc86a12d95ef3dc7cd042dd7ec1802bc286abb6b8aeded82d1788cca",
+                    "sizeBytes": 1821117979,
+                    "provenance": {
+                        "attestation": "87613971",
+                        "commit": "32558390972ebcb2cd4fae069a4cb668204508ef",
+                        "repository": "CamouBrowser/camouwolf",
+                        "name": "camouwolf-158.0.8127.36-2-lin.x86_64.zip",
+                        "workflow": ".github/workflows/release.yml",
+                        "ref": "refs/heads/main",
+                        "verifiedSha256": "6bca0c6dfc86a12d95ef3dc7cd042dd7ec1802bc286abb6b8aeded82d1788cca"
+                    }
+                },
+                "win32-x64": {
+                    "review": "preview",
+                    "name": "camouwolf-158.0.8127.36-2-win.x86_64.zip",
+                    "testedProtocols": ["cdp"],
+                    "entry": "camouwolf.exe",
+                    "executableSha256": "9c7acd9cb96e62203be7ba015fbd8bd1eabaad597702fd2c4d7825b90b777b83",
+                    "treeSha256": "9ebb5e63f0ac793625e5a801bb9cc2ffa4aeff46776bd5af7540452f0b1eb48f",
+                    "sha256": "91157e661b4bdfcbbcea7fedf0114a32b7063cfab9a2035a98d2cbb01646511e",
+                    "sizeBytes": 1813670958,
+                    "provenance": {
+                        "attestation": "87613971",
+                        "commit": "32558390972ebcb2cd4fae069a4cb668204508ef",
+                        "repository": "CamouBrowser/camouwolf",
+                        "name": "camouwolf-158.0.8127.36-2-win.x86_64.zip",
+                        "workflow": ".github/workflows/release.yml",
+                        "ref": "refs/heads/main",
+                        "verifiedSha256": "91157e661b4bdfcbbcea7fedf0114a32b7063cfab9a2035a98d2cbb01646511e"
+                    }
+                }
+            }
+        },
+        {
+            "provider": "camoucat",
+            "version": "159.0",
+            "revision": "beta.54",
+            "tag": "v159.0-beta.54",
+            "baseline": "159.0",
+            "publishedAt": "2026-12-28T03:09:55Z",
+            "repository": "daijro/camoucat",
+            "sourceCommit": "a8198082e98b9772a6ae0f62a99922d45285a3e8",
+            "patches": "browser/patches",
+            "license": "MPL-2.0",
+            "sourceAuditable": true,
+            "assets": {
+                "linux-x64": {
+                    "review": "preview",
+                    "name": "camoucat-159.0-beta.54-lin.x86_64.zip",
+                    "testedProtocols": ["juggler", "bidi"],
+                    "entry": "camoucat",
+                    "executableSha256": "9fb9757746800b6b9701c8fe149770e8a78fa3a038c61ac60c9f7f05228b56cd",
+                    "treeSha256": "68804756f29f971dfca55d8d1252d9689379963323e154af589ecfc5766179f9",
+                    "sha256": "120c0be0073fb6918fd4af8b0c643cc43454146e39546c59b9b2ae41881e4336",
+                    "sizeBytes": 1736981392,
+                    "provenance": {
+                        "attestation": "87666642",
+                        "commit": "a8198082e98b9772a6ae0f62a99922d45285a3e8",
+                        "repository": "daijro/camoucat",
+                        "name": "camoucat-159.0-beta.54-lin.x86_64.zip",
+                        "workflow": ".github/workflows/release.yml",
+                        "ref": "refs/heads/main",
+                        "verifiedSha256": "120c0be0073fb6918fd4af8b0c643cc43454146e39546c59b9b2ae41881e4336"
+                    }
+                },
+                "win32-x64": {
+                    "review": "preview",
+                    "name": "camoucat-159.0-beta.54-win.x86_64.zip",
+                    "testedProtocols": ["juggler"],
+                    "entry": "camoucat.exe",
+                    "executableSha256": "9f73d3e93249fd8b331205643e28004fb189dda38e389acc2c686f646df24c8c",
+                    "treeSha256": "0478825da8dec52d59b8d9fb941c1a141231d02c9a3e8127bea8306ff8b2fd91",
+                    "sha256": "4270fb37df48e0c42b9bb9e01bd091f9660cbdb518575dc184c1c106aae1be20",
+                    "sizeBytes": 1751958610,
+                    "provenance": {
+                        "attestation": "87666642",
+                        "commit": "a8198082e98b9772a6ae0f62a99922d45285a3e8",
+                        "repository": "daijro/camoucat",
+                        "name": "camoucat-159.0-beta.54-win.x86_64.zip",
+                        "workflow": ".github/workflows/release.yml",
+                        "ref": "refs/heads/main",
+                        "verifiedSha256": "4270fb37df48e0c42b9bb9e01bd091f9660cbdb518575dc184c1c106aae1be20"
+                    }
+                }
+            }
+        }
+    ],
     "singBox": {
         "1.14.4": {
             "publishedAt": "2026-05-01T00:00:00Z",

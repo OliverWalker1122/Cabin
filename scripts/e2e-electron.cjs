@@ -1,6 +1,7 @@
 'use strict';
 
 require('./require-browser-supervisor.cjs')();
+const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -17,6 +18,8 @@ const WebSocket = require('ws');
 function parseArgs(argv) {
     const opts = {
         kernel: process.env.MULTICHROME_E2E_KERNEL || '',
+        previewArchive: '',
+        previewProvider: '',
         requireKernel: false,
         live: false,
         proxyA: process.env.MULTICHROME_E2E_PROXY_A || '',
@@ -26,6 +29,8 @@ function parseArgs(argv) {
     };
     for (const arg of argv) {
         if (arg.startsWith('--kernel=')) opts.kernel = arg.slice('--kernel='.length);
+        else if (arg.startsWith('--preview=')) opts.previewProvider = arg.slice('--preview='.length);
+        else if (arg.startsWith('--preview-archive=')) opts.previewArchive = arg.slice('--preview-archive='.length);
         else if (arg === '--require-kernel') opts.requireKernel = true;
         else if (arg === '--live') opts.live = true;
         else if (arg.startsWith('--proxy-a=')) opts.proxyA = arg.slice('--proxy-a='.length);
@@ -43,12 +48,21 @@ const OPTS = parseArgs(process.argv.slice(2));
 // so we explicitly resolve the app folders (AppData/Application Support/.config).
 const REAL_USER_DATA = require('./resolve-configuration-directory.cjs')(app.getPath('appData'));
 const LEGACY_USER_DATA = path.join(app.getPath('appData'), 'multichrome');
-const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'multichrome-e2e-'));
+const preview = Boolean(OPTS.previewArchive || OPTS.previewProvider);
+const testStorage = require('./browser-test-storage.cjs');
+if (preview) {
+    assert.ok(!OPTS.live && !OPTS.keepTemp && !OPTS.requireKernel);
+    assert.ok(OPTS.previewArchive ? !OPTS.previewProvider && path.isAbsolute(OPTS.previewArchive) :
+        /^(camouwolf|camoucat)(?:-[a-zA-Z0-9._-]+)?$/.test(OPTS.previewProvider));
+}
+const TEMP_ROOT = preview ? testStorage.previewRoot() : fs.mkdtempSync(path.join(os.tmpdir(), 'multichrome-e2e-'));
 process.env.MULTICHROME_TEST_PROFILE_ROOT = TEMP_ROOT;
 const TEMP_USER_DATA = path.join(TEMP_ROOT, 'userData');
 const TEMP_DATA_PATH = path.join(TEMP_ROOT, 'data');
-fs.mkdirSync(TEMP_USER_DATA, { recursive: true });
-fs.mkdirSync(TEMP_DATA_PATH, { recursive: true });
+for (const directory of [TEMP_USER_DATA, TEMP_DATA_PATH]) {
+    if (preview) testStorage.ownedDir(directory);
+    else fs.mkdirSync(directory, { recursive: true });
+}
 
 // Isolate Electron userData BEFORE app.whenReady() so real user DB/settings are NEVER touched.
 app.setPath('userData', TEMP_USER_DATA);
@@ -83,7 +97,7 @@ function findManifestKernel(dataDirectory) {
     const available = entry => typeof entry?.executablePath === 'string' &&
         fs.statSync(entry.executablePath, { throwIfNoEntry: false })?.isFile();
     const active = kernels.find(entry => entry?.id === manifest.activeKernelId && available(entry));
-    return (active || kernels.find(available))?.executablePath || '';
+    return active?.executablePath || '';
 }
 
 function discoverInstalledKernelPath() {
@@ -905,8 +919,10 @@ async function runE2E() {
     const { ProxyManager } = await import(pathToFileURL(path.join(distElectron, 'services', 'proxyService.js')).href);
     const { ChromeManager } = await import(pathToFileURL(path.join(distElectron, 'services', 'environmentService.js')).href);
 
-    const { verifyStorageRestore } = await import('./verify-storage-restore.mjs');
-    await verifyStorageRestore(path.join(TEMP_ROOT, 'storage-fixtures'));
+    if (!preview) {
+        const { verifyStorageRestore } = await import('./verify-storage-restore.mjs');
+        await verifyStorageRestore(path.join(TEMP_ROOT, 'storage-fixtures'));
+    }
 
     // Initialize real production managers pointing ONLY to isolated temp paths
     const settingsManager = new SettingsManager();
@@ -921,36 +937,20 @@ async function runE2E() {
         logger: { info() {}, warn() {}, error() {}, debug() {} },
     });
 
-    const kernelExe = discoverInstalledKernelPath();
+    const kernelExe = preview ? '' : discoverInstalledKernelPath();
     let hasCppKernel = false;
     if (kernelExe && fs.existsSync(kernelExe)) {
-        // Register the existing binary inside our isolated temp KernelManager manifest (no copy, read-only)
-        const manifestDir = path.join(TEMP_DATA_PATH, 'kernels');
-        fs.mkdirSync(manifestDir, { recursive: true });
-        fs.writeFileSync(
-            path.join(manifestDir, 'manifest.json'),
-            JSON.stringify({
-                activeKernelId: 'e2e-kernel',
-                kernels: [
-                    {
-                        id: 'e2e-kernel',
-                        version: 'e2e',
-                        executablePath: kernelExe,
-                        installDir: path.dirname(kernelExe),
-                        source: 'local-import',
-                        installedAt: new Date().toISOString(),
-                    },
-                ],
-                activeSingboxId: null,
-                singboxes: [],
-            }),
-        );
-        hasCppKernel = Boolean(kernelManager.getActiveKernel());
+        // Validate the same immutable payload as the desktop. Never bless a test path
+        // by fabricating a manifest entry or changing files in the user's installation.
+        const imported = await kernelManager.importLocalKernel(path.resolve(kernelExe));
+        assert.equal(kernelManager.getActiveKernel(), null, 'Import must not change the default');
+        await kernelManager.setActiveKernel(imported.id);
+        hasCppKernel = kernelManager.getActiveKernel()?.id === imported.id;
         console.log(`Kernel detected: fingerprint-chromium (${path.basename(path.dirname(kernelExe))})`);
     } else if (OPTS.requireKernel) {
         recordResult('SETUP-KERNEL', 'P0', 'fingerprint-chromium kernel availability', false, 'Required kernel not found');
         return 1;
-    } else {
+    } else if (!preview) {
         console.log('Kernel not found in the searched locations. Running system Chrome checks only. For a custom data directory, set .tmp/e2e-data-dir.txt or pass --kernel=<executable>.');
     }
 
@@ -969,6 +969,14 @@ async function runE2E() {
     const activeCdps = [];
 
     try {
+        if (preview) {
+            const { verifyDesktopKernel } = await import('./verify-desktop-kernel.mjs');
+            await verifyDesktopKernel({
+                archive: OPTS.previewArchive, provider: OPTS.previewProvider,
+                kernelManager, chromeManager, settingsManager, createdEnvIds, connectCDP,
+            });
+            return 0;
+        }
         const engine = hasCppKernel ? 'fingerprint-chromium' : 'system-chrome';
 
         // Create TWO completely independent environments with distinct persisted C++ fingerprints
@@ -991,8 +999,13 @@ async function runE2E() {
             language: 'en-US',
         });
 
+        if (hasCppKernel) {
+            assert.equal(envA.kernelId, kernelManager.getActiveKernel().id);
+            kernelManager.writeManifest({ ...kernelManager.readManifest(), activeKernelId: null });
+        }
         const envB = await chromeManager.createEnvironment('E2E-Profile-B', 'e2e-test', 'automated e2e', {
             browserEngine: engine,
+            ...(hasCppKernel ? { kernelId: envA.kernelId } : {}),
             fingerprintConfig: {
                 seed: 202020202,
                 platform: process.platform === 'darwin' ? 'macos' : process.platform === 'linux' ? 'linux' : 'windows',
@@ -1013,6 +1026,21 @@ async function runE2E() {
         // Launch both profiles through REAL ChromeManager.launchEnvironment()
         await chromeManager.launchEnvironment(envA.id);
         await chromeManager.launchEnvironment(envB.id);
+
+        if (hasCppKernel) {
+            const { activeKernelId, installedKernels } = kernelManager.getStatus();
+            assert.equal(activeKernelId, null);
+            assert.equal(installedKernels[0].references, 2);
+            assert.throws(() => kernelManager.removeKernel(envA.kernelId), /引用/);
+            for (const env of [envA, envB]) {
+                const running = chromeManager.runningProcesses.get(env.id);
+                assert.equal(running?.kernelId, envA.kernelId);
+                assert.equal(running?.provider, 'adryfish');
+            }
+            await kernelManager.setActiveKernel(envA.kernelId);
+            recordResult('P0-KERNEL-PIN', 'P0', 'Two profiles launch the bound binary without a default', true,
+                'Explicit ID, existing pin and removal protection verified');
+        }
 
         const [dtA, dtB] = await Promise.all([
             waitForDevToolsPort(chromeManager, envA.id, envA.dataDir),
@@ -1671,6 +1699,7 @@ async function runE2E() {
                 /* ignore */
             }
             try {
+                if (preview) continue;
                 await chromeManager.deleteEnvironment(envId);
                 await chromeManager.permanentlyDeleteEnvironment(envId);
             } catch {
@@ -1683,14 +1712,7 @@ async function runE2E() {
         await proxyB.killNow().catch(() => {});
         await echoServer.close().catch(() => {});
 
-        if (!OPTS.keepTemp) {
-            await sleep(500);
-            try {
-                fs.rmSync(TEMP_ROOT, { recursive: true, force: true });
-            } catch {
-                /* ignore */
-            }
-        }
+        // e2e-verify.mjs cleans up after Electron releases its Windows file handles.
     }
 
     const failed = results.filter((r) => !r.passed);

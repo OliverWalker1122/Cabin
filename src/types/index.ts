@@ -34,12 +34,39 @@ export interface DefaultFingerprintSettings {
     spoofing: FingerprintSpoofingOptions;
 }
 
+export type KernelUpdatePolicy = 'notify' | 'auto' | 'pinned';
+
+export type KernelProfileAction = { ids: string[] } & (
+    | { action: 'policy'; policy: KernelUpdatePolicy }
+    | { action: 'schedule' | 'cancel' }
+    | { action: 'rollback' | 'discard'; confirmed: true; expected: { from: string; to: string; at: string } }
+);
+
 export interface InstalledKernel {
+    revoked?: boolean;
+    upgradeId?: string;
+    replacementId?: string;
+    revision?: string;
+    provider?: string;
+    repository?: string;
+    tag?: string;
+    selectable: boolean;
+    missing?: boolean;
+    integrityFailed?: boolean;
+    references: number;
+    review: 'legacy' | 'preview' | 'approved' | 'unverified';
+    family?: 'chromium' | 'gecko';
+    protocol?: 'cdp' | 'juggler' | 'bidi';
+    supportsCdp?: boolean;
+    supportsProxy?: boolean;
+    supportsCores?: boolean;
+    separateProfile?: boolean;
+    provenanceVerified?: boolean;
     id: string;
     kind: 'fingerprint-chromium';
     name: string;
     version: string;
-    chromeMajor: number;
+    chromeMajor?: number;
     installDir: string;
     executablePath: string;
     source: 'github-release' | 'local-import';
@@ -71,8 +98,25 @@ export interface InstalledSingboxCore {
 }
 
 export interface KernelReleaseInfo {
+    revoked?: boolean;
+    revision?: string;
+    tag: string;
+    repository: string;
+    id: string;
+    provider: string;
+    review: 'legacy' | 'candidate' | 'preview' | 'approved';
+    family: 'chromium' | 'gecko';
+    supportsCdp: boolean;
+    supportsProxy: boolean;
+    supportsCores: boolean;
+    separateProfile: boolean;
+    protocol: 'cdp' | 'bidi' | 'juggler';
+    testedProtocols?: string[];
+    provenanceVerified: boolean;
+    patchesUrl: string;
+    attestationUrl?: string;
     version: string;
-    chromeMajor: number;
+    chromeMajor?: number;
     name: string;
     publishedAt?: string;
     sourceAuditable: boolean;
@@ -133,10 +177,19 @@ export type KernelOpenDirTarget =
     | 'system-chrome';
 
 export interface KernelStatus {
+    catalog?: {
+        source: 'bundled' | 'verified' | 'expired' | 'invalid';
+        sequence?: number;
+        issuedAt?: string;
+        expiresAt?: string;
+        checkFailed?: boolean;
+    };
+    manifestUnreadable?: boolean;
     kernelsDir: string;
     activeKernelId: string | null;
     installedKernels: InstalledKernel[];
     availableReleases: KernelReleaseInfo[];
+    candidates?: KernelReleaseInfo[];
     systemChromePath: string;
     systemChromeAvailable: boolean;
     downloading: {
@@ -172,6 +225,17 @@ export interface ChromeEnvironment {
     language?: string; // 语言(如"en-US")
     startupUrl?: string; // 环境级启动页（优先于分组与全局启动页）
     browserEngine?: BrowserEngineType; // 浏览器引擎
+    kernelId?: string;
+    kernelUpdatePolicy?: KernelUpdatePolicy;
+    pendingKernelId?: string;
+    failedKernelId?: string;
+    deferredKernelId?: string;
+    rollbackKernelId?: string;
+    rollbackForKernelId?: string;
+    rollbackAt?: string;
+    rollbackBytes?: number;
+    recoveryRequired?: boolean;
+    cleanupPending?: boolean;
     fingerprintConfig?: FingerprintConfig; // 持久化独立指纹配置
     createdAt: string;
     lastUsed: string;
@@ -501,6 +565,8 @@ export interface AppSettings {
     bookmarkTemplates?: BookmarkTemplate[];
     extensionTemplates?: ExtensionTemplate[];
     inlineVaultFill?: boolean;
+    autoCheckKernelCatalog?: boolean;
+    defaultKernelUpdatePolicy?: KernelUpdatePolicy;
     allowExtensionsOnFingerprintKernel?: boolean;
     requireHealthCheckOnLaunch?: boolean;
     initialSetupCompleted?: boolean;
@@ -608,6 +674,8 @@ export interface BatchCreateEnvironmentsInput {
     startNumber?: number;
     notes?: string;
     browserEngine?: BrowserEngineType;
+    kernelId?: string;
+    kernelUpdatePolicy?: KernelUpdatePolicy;
     proxyMode?: 'none' | 'single' | 'sequential';
     proxyIds?: string[];
     tags?: string[];
@@ -798,6 +866,8 @@ export interface ElectronAPI {
             notes: string,
             options?: {
                 browserEngine?: BrowserEngineType;
+                kernelId?: string;
+                kernelUpdatePolicy?: ChromeEnvironment['kernelUpdatePolicy'];
                 fingerprintConfig?: Partial<FingerprintConfig>;
                 proxyId?: string;
                 proxy?: string;
@@ -878,6 +948,7 @@ export interface ElectronAPI {
         setSystemChromePath: (executablePath: string) => Promise<KernelStatus>;
         selectSystemChrome: () => Promise<{ canceled: boolean; filePaths: string[] }>;
         getStatus: () => Promise<KernelStatus>;
+        manageProfiles: (payload: KernelProfileAction) => Promise<{ changed: number; skipped: number }>;
         refreshReleases: (options?: {
             proxyId?: string;
             useGlobalProxy?: boolean;
@@ -894,8 +965,10 @@ export interface ElectronAPI {
             installed?: InstalledKernel;
             status: KernelStatus;
         }>;
+        verify: (kernelId: string) => Promise<{ files: number; treeSha256: string; status: KernelStatus }>;
         setActive: (kernelId: string) => Promise<KernelStatus>;
         remove: (kernelId: string) => Promise<KernelStatus>;
+        removeSuperseded: (ids: string[]) => Promise<KernelStatus>;
         refreshSingboxReleases: (options?: {
             useGlobalProxy?: boolean;
         }) => Promise<KernelStatus>;

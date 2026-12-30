@@ -4,6 +4,7 @@ import type {
     KernelDownloadProgress,
     KernelOpenDirTarget,
     KernelStatus,
+    KernelProfileAction,
 } from '../types';
 import { getElectronApi, subscribeIpcEvent } from './ipcGateway';
 
@@ -26,6 +27,12 @@ export const kernelApi = {
     },
 
     isAvailable: (): boolean => Boolean(getElectronApi()?.kernels),
+
+    manageProfiles: async (payload: KernelProfileAction) => {
+        const api = getElectronApi()?.kernels;
+        if (!api?.manageProfiles) throw new Error('Kernel API unavailable');
+        return api.manageProfiles(payload);
+    },
 
     getStatus: async (): Promise<KernelStatus | null> => {
         const api = getElectronApi()?.kernels;
@@ -71,10 +78,22 @@ export const kernelApi = {
         return api.importLocal(mode);
     },
 
+    verify: async (kernelId: string) => {
+        const api = getElectronApi()?.kernels;
+        if (!api) throw new Error('Kernel API unavailable');
+        return api.verify(kernelId);
+    },
+
     setActive: async (kernelId: string): Promise<KernelStatus> => {
         const api = getElectronApi()?.kernels;
         if (!api) throw new Error('Kernel API unavailable');
         return api.setActive(kernelId);
+    },
+
+    removeSuperseded: async (ids: string[]): Promise<KernelStatus> => {
+        const api = getElectronApi()?.kernels;
+        if (!api) throw new Error('Kernel API unavailable');
+        return api.removeSuperseded(ids);
     },
 
     remove: async (kernelId: string): Promise<KernelStatus> => {
