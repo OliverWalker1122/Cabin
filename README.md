@@ -38,6 +38,7 @@ English · [简体中文](README_ZH.md)
 ## Features
 
 - **Everyday controls.** Press Ctrl+K or ⌘K to search profiles, tags and commands. Launch groups, check profile health, create shortcuts, preview eligible Chrome bookmarks and display preferences, and inspect memory and disk usage.
+- **[Batch migration](docs/profile-import.md).** Use the menu beside New profile to preview CSV, TSV, JSON or compatible AdsPower and BitBrowser metadata. Sign-ins, passwords and fingerprints stay out of newly created profiles.
 - **Local identities.** An OS keychain and passphrase protect contacts, logins and cards. Review fills on standard web forms. Device-only card code storage is opt-in. Portable backups omit codes and grants.
 - **Agent access.** Start with the desktop Skill and local approval. Existing clients can keep using MCP, REST and Guarded CDP. Pin a specific profile or choose an idle pool for interchangeable work. Keep the requested profile on `409 PROFILE_BUSY`.
 - **Networking and browsers.** Choose system Chrome or `fingerprint-chromium` per profile. The desktop supports managed sing-box proxies, encrypted HTTPS subscriptions, batch checks and stale-node warnings. Bound profiles block direct fallback on proxy failure.

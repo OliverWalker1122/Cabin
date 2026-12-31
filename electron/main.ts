@@ -43,6 +43,7 @@ import { registerVaultIpc } from './ipc/vaultIpc.js';
 import { VaultRepository, createDeviceKeyStore } from './repositories/vaultRepository.js';
 import { LocalVaultProvider, createVaultRegistry } from './services/vaultService.js';
 import { ProfileAssistance } from './services/profileAssistance.js';
+import { registerProfileImportIpc } from './ipc/profileImportIpc.js';
 import { createInlineSuggestions } from './services/inlineSuggestions.js';
 import { DesktopFill } from './services/desktopFill.js';
 import { createArchiveFiles } from './drivers/vaultArchiveFiles.js';
@@ -538,6 +539,10 @@ app.whenReady().then(() => {
         ? 'http://localhost:5173/'
         : pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
     registerCliIpc({ ipcMain, windows: windowManager, rendererUrl, ...desktopCli });
+    const clearImport = registerProfileImportIpc({
+        ipcMain, dialog, getMainWindow: () => windowManager.getWindow(),
+        rendererUrl, environmentService, proxyService,
+    });
     registerProjectIpc({
         ipcMain,
         dialog,
@@ -564,8 +569,12 @@ app.whenReady().then(() => {
                 { sandbox: true },
             ),
     });
-    powerMonitor.on('lock-screen', vaultRegistry.lockAll);
-    powerMonitor.on('suspend', vaultRegistry.lockAll);
+    const lockDesktop = () => {
+        clearImport();
+        vaultRegistry.lockAll();
+    };
+    powerMonitor.on('lock-screen', lockDesktop);
+    powerMonitor.on('suspend', lockDesktop);
 
     registerConfigurationDirectoryIpc({
         ipcMain,

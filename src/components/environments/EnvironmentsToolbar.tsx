@@ -19,6 +19,7 @@ import {
 } from '@fluentui/react-components';
 import {
     AddRegular,
+    ArrowImportRegular,
     ArrowMinimizeRegular,
     ArrowResetRegular,
     ArrowSortRegular,
@@ -88,6 +89,7 @@ export interface EnvironmentsToolbarProps {
     onSortByChange: (next: EnvSortKey) => void;
     sortOrder: EnvSortOrder;
     onSortOrderChange: React.Dispatch<React.SetStateAction<EnvSortOrder>>;
+    onImportProfiles: () => void;
     onCreateClick: () => void;
     onTileWindows?: (mode?: WindowArrangeMode) => void;
     onOpenCloseAllConfirm: () => void;
@@ -130,6 +132,7 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
     onSortByChange,
     sortOrder,
     onSortOrderChange,
+    onImportProfiles,
     onCreateClick,
     onTileWindows,
     onOpenCloseAllConfirm,
@@ -177,6 +180,26 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                     >
                         {t('新建环境', 'New Profile')}
                     </Button>
+                    <Menu positioning="below-end">
+                        <MenuTrigger disableButtonEnhancement>
+                            <Button
+                                appearance="primary"
+                                icon={<ChevronDownRegular />}
+                                aria-label={t('导入环境', 'Import profiles')}
+                                title={t('导入环境', 'Import profiles')}
+                            />
+                        </MenuTrigger>
+                        <MenuPopover>
+                            <MenuList>
+                                <MenuItem
+                                    onClick={onImportProfiles}
+                                    icon={<ArrowImportRegular />}
+                                >
+                                    {t('导入环境…', 'Import profiles…')}
+                                </MenuItem>
+                            </MenuList>
+                        </MenuPopover>
+                    </Menu>
                 </div>
             </div>
 

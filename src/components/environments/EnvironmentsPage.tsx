@@ -65,6 +65,7 @@ interface EnvironmentsPageProps {
     onToggleDetails: (open?: boolean) => void;
     workspaceWidth: number;
     overlayDetails: boolean;
+    onImportProfiles: () => void;
     onCreateClick: () => void;
     onLaunch: (id: string) => Promise<boolean>;
     onBatchLaunch?: (
@@ -107,6 +108,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
     onToggleDetails,
     workspaceWidth,
     overlayDetails,
+    onImportProfiles,
     onCreateClick,
     onLaunch,
     onBatchLaunch,
@@ -273,6 +275,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                     onSortByChange={ws.setSortBy}
                     sortOrder={ws.sortOrder}
                     onSortOrderChange={ws.setSortOrder}
+                    onImportProfiles={onImportProfiles}
                     onCreateClick={onCreateClick}
                     onTileWindows={(mode) => void ws.handleTileWindows(mode)}
                     onOpenCloseAllConfirm={() => ws.setCloseAllConfirmOpen(true)}

@@ -803,6 +803,7 @@ export interface WorkspaceResult {
 }
 
 export interface ElectronAPI {
+    profileImport?: import('./profileImport').ProfileImportApi;
     workspace?: (action:string,input?:Record<string,string>)=>Promise<WorkspaceResult>;
     vault?: import('./vault').VaultApi;
     profileAssistance?: import('./vault').ProfileAssistanceApi;

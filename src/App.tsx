@@ -21,6 +21,7 @@ import {
 import { environmentApi } from './services';
 import { useSavedTableValue } from './hooks/useTableWorkspace';
 import { useAppShellLifecycle } from './hooks/useAppShellLifecycle';
+import ProfileImportDialog from './components/environments/ProfileImportDialog';
 import TitleBar from './components/layout/TitleBar';
 import WorkspaceCommands from './components/layout/WorkspaceCommands';
 import NavigationSidebar, {
@@ -195,6 +196,7 @@ const AppShell: React.FC = () => {
         setSettingsDirty(false);
     };
     const [sidebarOverride, setSidebarOverride] = useState<{ compact: boolean; collapsed: boolean } | null>(null);
+    const [importOpen, setImportOpen] = useState(false);
     const [createModalOpen, setCreateModalOpen] = useState(false);
     const [renameGroupTarget, setRenameGroupTarget] = useState<string | null>(
         null,
@@ -613,6 +615,7 @@ const AppShell: React.FC = () => {
                                 }
                                 workspaceWidth={lifecycle.contentWidth}
                                 overlayDetails={overlayDetails}
+                                onImportProfiles={() => setImportOpen(true)}
                                 onCreateClick={() => setCreateModalOpen(true)}
                                 onLaunch={lifecycle.handleLaunchWithGuard}
                                 onBatchLaunch={
@@ -783,6 +786,13 @@ const AppShell: React.FC = () => {
                 </main>
             </div>
 
+            {importOpen && (
+                <ProfileImportDialog
+                    proxies={lifecycle.managedProxies}
+                    onClose={() => setImportOpen(false)}
+                    onImported={() => { void actions.refreshEnvironments(); }}
+                />
+            )}
             <CreateEnvironmentModal
                 open={createModalOpen}
                 onCancel={() => setCreateModalOpen(false)}

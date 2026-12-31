@@ -16,6 +16,12 @@ const VALID_EVENT_CHANNELS = [
 try {
     // 暴露给渲染进程的安全API
     contextBridge.exposeInMainWorld('electronAPI', {
+        profileImport: {
+            choose: () => ipcRenderer.invoke('profiles:choose-import'),
+            cancel: ticket => ipcRenderer.invoke('profiles:cancel-import', ticket),
+            apply: (ticket, selection) =>
+                ipcRenderer.invoke('profiles:apply-import', ticket, selection),
+        },
         workspace: (action, input) => ipcRenderer.invoke('workspace:command', action, input),
         profileAssistance: {
             pending: () => ipcRenderer.invoke('profile-assistance:pending'),
