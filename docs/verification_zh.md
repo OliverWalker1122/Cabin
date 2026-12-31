@@ -111,17 +111,61 @@ Windows 和 Linux 两项任务结束后，发布其中构建及安装后 GUI 验
 | `npm run test:frames` | 监督器只启动一次固定 `slot-1`，使用本机合成 HTTPS 页面和临时 MCP 服务。覆盖 Skill 脚本的本机管道、桌面配对、环境专属 Playwright 连接、CLI 与 MCP 的填卡方式查询、方式冲突拒绝、整表填写、逐项定位和自动交还。另验嵌套和分离支付框、React 格式化、焦点变化、位置清单、手动点选、桌面确认界面（模拟 IPC）、中断保护、暂停与恢复受管 CDP 及审计脱敏。构建后可用 `npm run test:frames -- --built` 检查编译后的主进程代码。无真实支付。 |
 | `ACCESS-01` | 通过真实 CLI 调用、项目绑定和带合成客户端标签的 Playwright 检查会话。断开该连接后浏览器继续运行。 |
 | `ACCESS-02` | 桌面验证快速接入只提供无密钥的 Skill 安装命令，高级设置显示脱敏的 JavaScript 和两种可解析的客户端 JSON。检查预览时不读取密钥、不写系统剪贴板。 |
-| `WORKSPACE-01` | 搜索、导入预览入口、磁盘统计、订阅校验。迁移文件过滤、冲突与快捷方式由单测另验。 |
+| `UX-09` | 新安装默认使用 Cabin 配色和「仅列表」。星标环境后开启「卡片和列表」，重载核对视图、星标和快捷方式的展开状态。分别检查 Cabin、蓝白专业版和黑白灰的浅色、深色显示与配色持久化。 |
+| `E2E-15` | 检查标题栏、后退与前进的键盘顺序、侧栏收起与展开、状态栏和日志。Cabin 图标和搜索入口随侧栏状态在侧栏与标题栏之间移动。 |
+| `WORKSPACE-01` | 通过快捷键和按钮打开搜索，进入 Chrome 个人资料文件夹选择入口，检查磁盘统计和非 HTTPS 订阅拦截。该场景覆盖 Chrome 迁移入口，表格导入另见下文。 |
 | `E2E-21` | `npm run test:tray` 可单独复现。静默开机零窗口，唤醒后出现窗口，关闭后释放渲染器，MCP 五项工具仍在，再次唤醒成功。 |
 | 独立服务 | 在 Linux 上执行 `npm run build:service`、`npm run test:service`。见[部署与基准](headless_zh.md)。 |
 
 可用 `npm run demo:lab` 启动交互测试站。Linux 上安装 FFmpeg 后可用 `npm run demo:film` 从头生成一分钟英文演示和字幕。该视频使用真实测试站截图和命令执行摘要。所有账号均为合成样例。[分平台实测和限制](v0.20-0.23_zh.md)。
+
+## 工作台与环境导入
+
+执行 `npm run build` 或 `npm run ci` 后，单独运行以下受监督的诊断命令，与其他浏览器套件串行执行。
+
+```bash
+npm run test:probe -- --slot=1 --repeat=2 --preview --workbench-ui --screenshots
+```
+
+两轮共用一个浏览器进程和固定目录 `slot-1`。每轮新建一个隔离上下文，检查后关闭该上下文，全部结束后再关闭浏览器。截图中的四个预览窗口使用四组模拟环境数据。
+
+在有桌面的 Windows 上，等上一条命令结束后，运行 `npm run test:probe -- --slot=1 --repeat=1 --preview-minimized`。它复用同一受监督目录，以原生最小化窗口和独立测试上下文验证后台预览。内核能报告选中状态时，同一窗口另开一个后台空白标签。测试改变本地网页颜色，解码缩略图和放大图的中心像素，确认窗口保持最小化、不能接管且未调用断开 AI 的接口。再检查跨页导航、还原、再次最小化和隐私遮挡。若还原后窗口仍被遮挡，日志会记录 `document=hidden` 和 `preview=background`。测试只改变诊断窗口的状态。
+
+`--workbench-ui --screenshots` 另存 `workspace-background.png`、`workspace-background-viewer.png` 和 `workspace-professional-background.png`，用于核对模拟画面的“后台”时间标记和接管按钮。运行 `node --test tests/livePreview.test.js tests/liveWorkbench.test.js`，检查取图时切页、重复网址、延迟回包、恢复可见、渲染限流和保护期间清图。单独执行 `npm run test:ui -- --desktop-only --workbench-only` 可在尚未创建环境时验证 Electron 通信、工作台开关和空状态。
+
+加上 `--hidpi` 可在同一个测试目录中按 200% 缩放检查界面。蓝白专业版的环境首页和工作台使用 1920 × 1080 的布局，此时导出 3840 × 2160 的 PNG。检查分组前后概览条的占比、工具栏对齐和高对比度下的数字显示。
+
+**AI 光标验收** 使用同一个固定槽，以下命令串行执行。页面与鼠标输入均使用测试数据。
+
+- `node --test tests/aiCursor.test.js tests/cursorMotion.test.js` 检查目标隔离、断连和隐私保护，以及 60、90、120、144、165、240 Hz 模拟时钟下的插值。
+- 上面的 `--preview` 通过真实 Guarded CDP 验证移动轨迹、按下、松开和滚动。`--workbench-ui --screenshots` 生成 `workspace-cursor-tiles.png` 与 `workspace-cursor-viewer.png`。
+- Windows 桌面可运行 `npm run test:probe -- --slot=1 --repeat=1 --preview-minimized --cursor-window`。按进程号和窗口边界找到测试窗口，短暂置顶。检查双标签切换时隐藏旧光标、切回后重新定位、最大化、还原和再次最小化。
+- 执行 `npm run build` 后运行 `npm run test:probe -- --slot=1 --repeat=1 --cursor-desktop`。在同一个诊断窗口上叠加隔离的 Cabin 桌面光标，分别关闭和打开工作台，核对透明层的窗口顺序、指针像素、预览投递和断连隐藏。像素检查只针对测试透明层。要验证旧内核，可在命令后加 `--legacy-fixture=目录名`，目录为项目 `.tmp` 下解压的 Windows Chromium 148.0.7778.215，须通过内置清单的完整校验。
+- `npm run test:settings -- --cursor` 在隔离的 Windows Electron 测试窗口上核对显示层、穿透、层叠顺序、定位、淡出和设置开关。记录两秒内的渲染回调与显示器刷新率。这项测量不代表网页视频帧率。
+
+| 检查 | 覆盖范围 | 验收边界 |
+| --- | --- | --- |
+| [真实预览](../scripts/verify-live-workbench.mjs) · `--preview` | 在真实 Chrome 的本地测试页验证 JPEG 画面、只读、接管后的点击、文字、退格和滚动。接管断开真实的 Guarded CDP 测试客户端，默认槽和环境专属连接均返回 409，释放后原环境可重连。切换标签页后拒绝旧输入。模拟敏感写入期间停止传图，结束后手动恢复。 | 代理掉线由测试模拟。没有启动四个浏览器、使用外部代理或输入卡片资料。 |
+| [渲染层](../scripts/verify-workbench-ui.mjs) · `--workbench-ui` | 加载 `dist/renderer`，模拟环境、预览画面和桌面 IPC。检查 1340 × 820 下导航名称、分组折叠、右栏贴边和左栏宽度持久化，1024 × 720 下键盘开关和焦点返回。展示四个预览，模拟填卡审核时隐藏其中一个。检查 1200 × 768 布局、接管与释放、暂停预览。导入时指定受管代理，核对提交的行号和代理 ID，确认跳过重名行。 | 不启动 Electron，不打开原生文件选择器，也不写入环境。`--screenshots` 将模拟界面截图保存到 `.tmp/ui-screenshots/workspace-*.png`。 |
+
+核对列表截图中的状态、AI 客户端和代理出口。区分多个环境「共用」一个代理和不同代理检测到「同 IP」，检查展开工作台后行操作是否仍然可用。
+
+两项画质测试分开计量，结果不能直接当作实际网站的端到端帧率。
+
+- `--preview` 使用固定槽里的本地动态页，模拟 125% 缩放的 3440 × 1440 显示器。读取 Chrome 返回的 JPEG 帧头，检查缩略图等比缩小、只读大图恢复原始尺寸，报告接收帧率和平均帧大小。
+- `--workbench-ui` 使用模拟 IPC，检查超宽和窄窗口的缩略图等宽铺满，放大时保留整张画面。向界面连续发送 36 帧，记录解码完成和下一次界面刷新时仍可用的帧数。核验适配模式忽略留白点击、原始像素模式平移后的点击和滚轮。对照 `workspace-mixed.png`、`workspace-viewer.png` 和 `workspace-pixels.png`。
+
+执行 `node --test tests/profileImport.test.js tests/profileImportIpc.test.js` 检查解析器和主进程处理程序。测试使用临时文件、模拟选择器和内存中的环境服务，覆盖 UTF-8 CSV、TSV、JSON、AdsPower 与比特浏览器字段映射、4 MiB 和 500 行上限、敏感列过滤、重名、代理不可用、部分失败，以及预览凭据的一次性和 10 分钟有效期。
+
+桌面抽查时，在隔离测试工作区使用填有模拟数据的 CSV 模板，验证系统文件选择器和取消操作。选中的行需要代理时，未绑定前应无法导入。无需绑定且未指定代理的行使用全局默认网络。将实际创建数量与预览跳过、未勾选及创建失败的行数逐项核对。重试失败行前重新预览文件。
 
 ## 桌面 GUI 验收
 
 `VAULT-01` 用临时目录和合成资料验证 AI 填卡方式切换与重新解锁后的保留，以及本地保险库的创建、录入、脱敏、单字段查看、编辑、锁定、删除与重载，包括深色小窗口。Linux 缺少受支持的系统密钥库时仅验证拒绝使用。完整套件的 `VAULT-02` 用本机运行的浏览器环境验证 MCP 与 REST 交接、桌面确认、拒绝和空闲列表恢复。普通等待不触发交接。`blocked` 请求会保留原环境并通知本人。运行 `npm run test:settings` 另验数据目录复制和重启解锁。以上均不代表外部网站账号注册成功。
 
 在有显示会话的本地构建上运行 `npm run test:ui -- --desktop-only`。该组以临时用户目录打开 Cabin 的 Electron 主窗口，检查导航和键盘焦点、分组、代理导入、设置弹窗及主题持久化。部分场景通过 IPC 准备测试数据，语言切换还会命中真实按钮并发送鼠标按下与松开事件。Windows 的 `npm run test:ui` 继续覆盖外部浏览器窗口与 MCP 客户端。
+
+`WORKBENCH-01` 在该窗口验证工作台开关、内存 JPEG 加载和真实 IPC 对未运行环境的响应。测试不启动外部 Chrome。多窗口布局与单环境实机控制分别按上面的工作台场景核验。
 
 PR 和主分支 CI 在 Windows 和 Ubuntu x64 运行桌面检查。Ubuntu 使用 Xvfb、窗口管理器和临时密钥环。macOS GUI 检查可在合适的桌面会话中手动执行，但不再作为发布门槛。无桌面服务器的验收见[Linux 独立服务](headless_zh.md)。
 

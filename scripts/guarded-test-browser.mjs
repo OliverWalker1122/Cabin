@@ -3,18 +3,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { findSystemChromeExecutable } from '../electron/drivers/chromeDiscovery.js';
 import { reserveWindowsTestLaunch } from '../electron/drivers/windowsTestBrowser.js';
+import { getKernelCatalog } from '../electron/domain/kernelPolicy.js';
+import { verifyKernelTree } from '../electron/drivers/kernelIntegrity.js';
 import './require-browser-supervisor.cjs';
 import testStorage from './browser-test-storage.cjs';
 
 // Two dedicated, reusable profiles. Callers cannot pass arbitrary directories,
 // switches or executables. All test pages run in a separate disposable context.
-export async function openTestBrowser(slot = 1) {
+export async function openTestBrowser(slot = 1, { minimized = false, legacyFixture } = {}) {
     if (slot !== 1 && slot !== 2) throw new Error('Browser probe slot must be 1 or 2');
-    const executable = findSystemChromeExecutable() || chromium.executablePath();
+    const executable = legacyFixture
+        ? await checkedLegacyFixture(legacyFixture)
+        : findSystemChromeExecutable() || chromium.executablePath();
     if (!fs.existsSync(executable)) throw new Error('No local Chrome or Chromium installation found');
     if (process.platform === 'linux' && /\.exe$/i.test(fs.realpathSync(executable))) {
         throw new Error('Linux browser tests require a native Linux browser');
@@ -35,13 +40,15 @@ export async function openTestBrowser(slot = 1) {
     }
     const args = [
         '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
-        '--headless=new', '--disable-background-networking', '--disable-component-update',
+        minimized === true ? '--start-minimized' : '--headless=new',
+        '--disable-background-networking', '--disable-component-update',
         '--disable-extensions', '--disable-sync', '--disable-quic', '--site-per-process',
         '--proxy-server=http://127.0.0.1:1', '--host-resolver-rules=MAP * ~NOTFOUND',
         '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', 'about:blank',
     ];
+    const engine = legacyFixture ? 'fingerprint-chromium' : 'system-chrome';
     const permit = process.platform === 'win32'
-        ? await reserveWindowsTestLaunch(process.env.MULTICHROME_TEST_AUDIT_DIR, 'system-chrome', root)
+        ? await reserveWindowsTestLaunch(process.env.MULTICHROME_TEST_AUDIT_DIR, engine, root)
         : null;
     const launch = flags => spawn(executable, flags, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     let child;
@@ -82,10 +89,33 @@ export async function openTestBrowser(slot = 1) {
                 reject(new Error('Browser exited before startup. Check the selected test slot.'));
             }, reject);
         });
-        browser = await chromium.connectOverCDP(endpoint, { timeout: 10000 });
-        return { browser, debugPort: Number(new URL(endpoint).port), close };
+        // Headless mode and Playwright focus emulation both mask native minimization.
+        browser = await chromium.connectOverCDP(endpoint, {
+            timeout: 10000, noDefaults: minimized === true,
+        });
+        return { browser, debugPort: Number(new URL(endpoint).port), pid: child.pid, close };
     } catch {
         await close();
         throw new Error('Could not connect to the isolated test browser');
     }
+}
+
+// Permit only an unpacked, catalog-pinned legacy test build in the project's
+// scratch directory. The same supervisor and diagnostic slot checks apply.
+async function checkedLegacyFixture(name) {
+    const release = getKernelCatalog(process.platform, process.arch).find(item =>
+        item.id === 'fingerprint-chromium-148.0.7778.215' && item.review === 'legacy');
+    if (process.platform !== 'win32' || !release ||
+        !name.split('/').every(part => /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(part))) {
+        throw new Error('Expected a Windows legacy kernel fixture under .tmp');
+    }
+    const base = fs.realpathSync(fileURLToPath(new URL('../.tmp/', import.meta.url)));
+    const directory = fs.realpathSync(path.join(base, name));
+    const relative = path.relative(base, directory);
+    if (!relative || path.isAbsolute(relative) || relative.startsWith('..')) {
+        throw new Error('Invalid kernel fixture location');
+    }
+    const executable = path.join(directory, release.entry);
+    await verifyKernelTree(executable, release);
+    return executable;
 }

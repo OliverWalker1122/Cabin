@@ -109,17 +109,61 @@ Run `npm run ci`, `npm run test:settings`, `npm run test:e2e -- --require-kernel
 | `npm run test:frames` | One supervised Chrome launch in fixed `slot-1` with intercepted synthetic HTTPS fixtures and a temporary MCP server. Covers the Skill pipe, desktop pairing, profile-scoped Playwright connection, CLI and MCP mode queries, rejection of mismatches, whole-form and focused fills, and automatic handback. Also covers nested and sibling payment frames, React formatting, focus changes, position suggestions, manual selection, desktop confirmation UI (simulated IPC), interrupted writes, guarded CDP suspension and recovery, and redacted audit data. After building use `npm run test:frames -- --built` to exercise the compiled main-process code. No real checkout. |
 | `ACCESS-01` | CLI checks, project binding and a Playwright connection with a synthetic client label. Disconnect leaves the browser open. |
 | `ACCESS-02` | Desktop checks that Get started offers the key-free Skill install command and Advanced previews masked JavaScript and two parseable client JSON configurations. The test leaves the token hidden and the clipboard untouched. |
-| `WORKSPACE-01` | Search, entry to the import preview, disk overview and subscription validation. Separate unit tests exercise file filtering, conflicts and shortcuts. |
+| `UX-09` | A clean install uses Cabin and **List only**. Star a profile, enable **Cards and list**, then reload and check view, favorite and shortcut preferences. Check that Cabin, Pro Blue and Monochrome persist across reloads and render in light and dark modes. |
+| `E2E-15` | Check the title bar, Back and Forward keyboard order, sidebar collapse and expansion, status bar and logs. The Cabin mark and search move together between the sidebar and title bar. |
+| `WORKSPACE-01` | Search by keyboard and button, reach the Chrome profile folder picker, inspect disk usage and reject an insecure subscription URL. This covers the Chrome migration entry point. Table imports have separate checks below. |
 | `E2E-21` | `npm run test:tray` checks zero windows on silent startup, wake, renderer disposal, continued MCP tool discovery and a second wake. |
 | Standalone | Run `npm run build:service` then `npm run test:service` on Linux. See [deployment and benchmarks](headless.md). |
 
 Use `npm run demo:lab` to start the interactive fixtures. With FFmpeg installed on Linux, `npm run demo:film` rebuilds the 60-second replay from test captures and command summaries. The demo uses only synthetic workspaces. See the [candidate test record](v0.20-0.23_zh.md).
+
+## Workbench and profile import
+
+After `npm run build` or `npm run ci`, run the supervised probe separately from other browser suites.
+
+```bash
+npm run test:probe -- --slot=1 --repeat=2 --preview --workbench-ui --screenshots
+```
+
+Both runs share one browser process and the fixed `slot-1` directory. Each run opens a fresh isolated context and closes it after the checks. The browser closes after the final run. The four preview tiles use synthetic profile data.
+
+On a Windows desktop, wait for that run to finish and use `npm run test:probe -- --slot=1 --repeat=1 --preview-minimized`. This reuses the supervised slot with a native minimized window and a disposable context. When Chrome reports tab selection, a blank tab is opened in the background of the same window. The probe changes a local page's color, decodes the center pixels in both views and checks that the window stays minimized with no takeover or disconnect request. It then checks navigation, restore, re-minimization and concealment. A restored window can stay covered, reported as `document=hidden` and `preview=background`. Only the diagnostic window changes state.
+
+`--workbench-ui --screenshots` also saves `workspace-background.png`, `workspace-background-viewer.png` and `workspace-professional-background.png` to check the timestamp and disabled control button on synthetic frames. Run `node --test tests/livePreview.test.js tests/liveWorkbench.test.js` for tab changes during capture, ambiguous URLs, late replies, restored visibility, renderer backpressure and private holds. Run `npm run test:ui -- --desktop-only --workbench-only` separately to verify the Electron bridge, workbench toggle and empty state before creating any profiles.
+
+Add `--hidpi` to check the UI at 200% scaling in the same test profile. The 1920 × 1080 Pro Blue workspace and dock layouts then produce 3840 × 2160 PNGs. The probe checks the overview ratios before and after selecting a group, toolbar alignment, and number visibility in forced colors.
+
+**AI cursor checks** run serially with synthetic content and the same diagnostic slot.
+
+- `node --test tests/aiCursor.test.js tests/cursorMotion.test.js` covers target isolation, disconnects, private states and interpolation with simulated 60, 90, 120, 144, 165 and 240 Hz clocks.
+- The `--preview` probe above exercises real Guarded CDP movement, press, release and scroll. The `--workbench-ui --screenshots` probe saves `workspace-cursor-tiles.png` and `workspace-cursor-viewer.png`.
+- On a Windows desktop run `npm run test:probe -- --slot=1 --repeat=1 --preview-minimized --cursor-window`. The probe briefly raises the fixture matched by process ID and window bounds. It switches between two tabs, verifies that the old cursor is hidden, switches back, maximizes, restores and minimizes the window again.
+- After `npm run build`, run `npm run test:probe -- --slot=1 --repeat=1 --cursor-desktop` to check the isolated Cabin desktop over that browser with the workbench closed and open. This checks window order, arrow pixels in the test overlay only, preview delivery and disconnect cleanup. For legacy coverage, add `--legacy-fixture=directory` pointing to an unpacked Windows Chromium 148.0.7778.215 build under the project's `.tmp`. The entire build must match the bundled catalog.
+- Run `npm run test:settings -- --cursor` to test the overlay on the isolated Windows Electron fixture. It checks native click-through, z-order, placement, idle fade and settings. The two-second timing sample measures display callbacks independently of browser video throughput.
+
+| Check | What it exercises | Boundary |
+| --- | --- | --- |
+| [Live preview](../scripts/verify-live-workbench.mjs) · `--preview` | Real Chrome on a local test page. Check JPEG updates, read-only input rejection, clicks, text, Backspace and scrolling. Takeover disconnects a real Guarded CDP test client. Both routes reject new connections with 409 until release, then the original profile accepts reconnection. Switch tabs to invalidate old input. Block frames during a protected write and require manual resume. | The test simulates proxy loss. It does not start four browsers, use an external proxy or enter card data. |
+| [Renderer](../scripts/verify-workbench-ui.mjs) · `--workbench-ui` | Load `dist/renderer` with synthetic profiles, frames and desktop IPC. Check navigation labels, group collapse, the dock's right edge and sidebar persistence at 1340 × 820. Verify keyboard toggling and focus return at 1024 × 720. Show four previews, hide one during card review, check the layout at 1200 × 768, take and release control, then pause preview. In the import dialog, assign a managed proxy and verify the submitted row numbers and proxy ID exclude the duplicate. | The probe does not open Electron, invoke the native picker or write profiles. `--screenshots` saves synthetic UI captures under `.tmp/ui-screenshots/workspace-*.png`. |
+
+Review the list screenshots for status, AI clients and proxy exits. Distinguish profiles sharing one proxy from different proxies with the same detected exit IP. Check that actions remain accessible with the workbench open.
+
+The two quality checks measure different stages. Neither measures end-to-end performance on a live website.
+
+- `--preview` uses an animated local page in the fixed slot and a simulated 3440 × 1440 display at 125% scaling. Check the JPEG headers from Chrome for proportional tile downscaling and full-size read-only frames. Report the receive rate and average frame size.
+- `--workbench-ui` uses synthetic IPC. Check that ultrawide and narrow pages fill equal tiles and that the viewer keeps the entire image. Send 36 frames and count completed decodes and images still available at the next animation frame. Verify clicks in blank margins are ignored, then test clicks and scrolling after panning at actual size. Compare `workspace-mixed.png`, `workspace-viewer.png` and `workspace-pixels.png`.
+
+Run `node --test tests/profileImport.test.js tests/profileImportIpc.test.js` for the parser and main-process handlers. These tests use temporary files, a simulated picker and in-memory profile services. Cover UTF-8 CSV, TSV and JSON, including AdsPower and BitBrowser mappings, the 4 MiB and 500-row limits, exclusion of sensitive columns, duplicate names, unavailable proxies, partial failures and single-use previews that expire after ten minutes.
+
+For a desktop spot check, use the CSV template with synthetic rows in an isolated test workspace. Verify the native picker and cancellation. Check that a selected row requiring a proxy cannot be imported unbound. A row that needs no binding uses the global network default when left unassigned. Compare created profiles with the preview exclusions, unchecked rows and any failures. Preview the file again before retrying failed rows.
 
 ## Desktop GUI verification
 
 `VAULT-01` checks the AI fill mode selector and its persistence after locking and unlocking. It also exercises creation, masked lists, field reveal, editing, locking, deletion, reload and a compact dark window in a temporary profile. Linux without a supported keyring checks secure refusal only. The full suite adds `VAULT-02` for MCP and REST handoff status, desktop acknowledgements, declines and idle discovery on a running local profile. Ordinary waits do not trigger a prompt. An explicit `blocked` request keeps the profile open. Run `npm run test:settings` to verify vault migration and unlock after restart. These tests do not create external accounts.
 
 Run `npm run test:ui -- --desktop-only` against a local build in a desktop session. This group opens the Cabin Electron window with a temporary profile and exercises navigation, keyboard focus, groups, proxy import, settings dialogs and palette persistence. Some scenarios seed data using IPC. The language switch also checks which control is under the pointer and sends mouse press and release events. The full Windows `npm run test:ui` suite also exercises external browser windows and MCP clients.
+
+`WORKBENCH-01` checks the toggle, in-memory JPEG decoding and the desktop IPC response for a stopped profile without starting external Chrome. The probes above cover the multi-window layout and live single-profile takeover separately.
 
 Pull requests and the main branch run desktop checks on Windows and Ubuntu x64. Ubuntu uses Xvfb, a window manager and a temporary keyring. macOS GUI checks can be run manually in a suitable desktop session but are not a release gate. See [headless Linux](headless.md) for service checks without a desktop session.
 
