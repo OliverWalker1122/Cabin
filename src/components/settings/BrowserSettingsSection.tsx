@@ -28,6 +28,8 @@ export interface BrowserSettingsSectionProps {
     onDefaultEngineChange: (engine: BrowserEngineType) => void;
     memorySaverMode: boolean;
     onMemorySaverModeChange: (enabled: boolean) => void;
+    showAiCursor: boolean;
+    onShowAiCursorChange: (enabled: boolean) => void;
     startupUrl: string;
     onStartupUrlChange: (url: string) => void;
     groups: string[];
@@ -55,6 +57,8 @@ const BrowserSettingsSection: React.FC<BrowserSettingsSectionProps> = ({
     onDefaultEngineChange,
     memorySaverMode,
     onMemorySaverModeChange,
+    showAiCursor,
+    onShowAiCursorChange,
     startupUrl,
     onStartupUrlChange,
     groups,
@@ -258,6 +262,25 @@ const BrowserSettingsSection: React.FC<BrowserSettingsSectionProps> = ({
                         onChange={(_, data) =>
                             onMemorySaverModeChange(data.checked)
                         }
+                    />
+                </div>
+
+                <div className={styles.divider} />
+
+                <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                        <label htmlFor="settings-ai-cursor">{t('显示 AI 光标', 'Show AI cursor')}</label>
+                        <InfoTip
+                            content={t(
+                                '在工作台预览和 Windows 浏览器窗口中显示 AI 的移动、点击和滚动。你的鼠标可以照常使用。',
+                                'Show AI movements, clicks and scrolling in previews and Windows browser windows. Your mouse stays independent.',
+                            )}
+                        />
+                    </span>
+                    <Switch
+                        id="settings-ai-cursor"
+                        checked={showAiCursor}
+                        onChange={(_, data) => onShowAiCursorChange(data.checked)}
                     />
                 </div>
             </div>

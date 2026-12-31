@@ -121,6 +121,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const [extensionTemplates, setExtensionTemplates] = useDraftField<
         ExtensionTemplate[]
     >(currentSettings.extensionTemplates || []);
+    const [showAiCursor, setShowAiCursor] = useDraftField(currentSettings.showAiCursor !== false);
     const [inlineVaultFill, setInlineVaultFill] = useDraftField(Boolean(currentSettings.inlineVaultFill));
     const [
         allowExtensionsOnFingerprintKernel,
@@ -146,6 +147,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         autoCheckCatalog !== Boolean(currentSettings.autoCheckKernelCatalog) ||
         defaultPolicy !== (currentSettings.defaultKernelUpdatePolicy || 'notify') ||
         memorySaverMode !== Boolean(currentSettings.memorySaverMode) ||
+        showAiCursor !== (currentSettings.showAiCursor !== false) ||
         inlineVaultFill !== Boolean(currentSettings.inlineVaultFill) ||
         allowExtensionsOnFingerprintKernel !==
             Boolean(currentSettings.allowExtensionsOnFingerprintKernel) ||
@@ -177,6 +179,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         setAutoCheckCatalog(Boolean(currentSettings.autoCheckKernelCatalog));
         setDefaultPolicy(currentSettings.defaultKernelUpdatePolicy || 'notify');
         setMemorySaverMode(Boolean(currentSettings.memorySaverMode));
+        setShowAiCursor(currentSettings.showAiCursor !== false);
         setBookmarkTemplates(currentSettings.bookmarkTemplates || []);
         setExtensionTemplates(currentSettings.extensionTemplates || []);
         setInlineVaultFill(Boolean(currentSettings.inlineVaultFill));
@@ -225,6 +228,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                 autoCheckKernelCatalog: autoCheckCatalog,
                 defaultKernelUpdatePolicy: defaultPolicy,
                 memorySaverMode,
+                showAiCursor,
                 bookmarkTemplates,
                 extensionTemplates,
                 inlineVaultFill,
@@ -400,6 +404,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             }
                             memorySaverMode={memorySaverMode}
                             onMemorySaverModeChange={setMemorySaverMode}
+                            showAiCursor={showAiCursor}
+                            onShowAiCursorChange={setShowAiCursor}
                             startupUrl={startupUrl}
                             onStartupUrlChange={setStartupUrl}
                             groups={groups}

@@ -42,7 +42,7 @@ async function isolate() {
     // Mount just the relay and its policy dependencies, never the checkout.
     const guardFiles = [
         'node_modules/ws',
-        'electron/transport/cdpGuardRelay.js',
+        'electron/transport/cdpGuardRelay.js', 'electron/transport/cursorObserver.js',
         ...['automationPolicy', 'browserControl', 'cardHints', 'cardPlaceholders', 'cdpGuardPolicy',
             'humanPointerPolicy', 'humanTypingPolicy', 'identityGrants', 'managedProxyArgs', 'vaultError']
             .map(name => 'electron/domain/' + name + '.js'),

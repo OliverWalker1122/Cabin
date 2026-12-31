@@ -59,6 +59,22 @@ try {
     );
     assert.equal(originalSettings.requireHealthCheckOnLaunch, true);
     assert.equal(originalSettings.initialSetupCompleted, false);
+    assert.equal(originalSettings.showAiCursor, true);
+    if (process.platform === 'win32' && process.argv.includes('--cursor')) {
+        const { verifyCursorOverlay } = await import('./verify-cursor-overlay.mjs');
+        await verifyCursorOverlay(application, project);
+        const changed = await page.evaluate(async () => {
+            const api = window.electronAPI.settings;
+            const { dataPath } = await api.getSettings();
+            const values = [];
+            for (const showAiCursor of [false, true]) {
+                await api.saveSettings({ dataPath, showAiCursor });
+                values.push((await api.getSettings()).showAiCursor);
+            }
+            return values;
+        });
+        assert.deepEqual(changed, [false, true]);
+    }
 
     await application.evaluate(({ app, dialog }, target) => {
         app.relaunch = () => {};

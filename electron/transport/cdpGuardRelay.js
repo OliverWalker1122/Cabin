@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
+import { createCursorObserver } from './cursorObserver.js';
 import {
     authenticateAutomationRequest,
     createValidationError,
@@ -150,6 +151,7 @@ export function createCdpGuard({
     watchdogIntervalMs = 2000,
     randInt = undefined,
     onSessionsChanged = null,
+    onPointer = null,
     onAuditEvent = null,
     fetchJson = fetchInternalJson,
     WebSocketImpl = WebSocket,
@@ -390,6 +392,7 @@ export function createCdpGuard({
         if (!sessions.has(entry)) return;
         sessions.delete(entry);
         entry.closed = true;
+        entry.cursor?.close();
         if (entry.watchdogTimer) {
             clearInterval(entry.watchdogTimer);
             entry.watchdogTimer = null;
@@ -1230,6 +1233,7 @@ export function createCdpGuard({
                         upstreamErrors: 0,
                     },
                 };
+                entry.cursor = createCursorObserver(entry, resolved.internalDebugPort, onPointer);
                 sessions.add(entry);
                 releaseClaim();
                 socket.off('close', releaseClaim);
@@ -1383,6 +1387,9 @@ export function createCdpGuard({
                     }
                     try {
                         upstreamWs.send(frameData, { binary: Boolean(isBinary) });
+                        if (!isBinary && meta?.method === 'Input.dispatchMouseEvent') {
+                            entry.cursor?.sent(frameData);
+                        }
                         return true;
                     } catch (sendErr) {
                         const safeMsg = sanitizeAutomationErrorMessage(
@@ -1547,6 +1554,9 @@ export function createCdpGuard({
                                 ...(sessionId ? { sessionId } : {}),
                             };
                             upstreamWs.send(JSON.stringify(frame));
+                            if (method === 'Input.dispatchMouseEvent') {
+                                entry.cursor?.mouse(params, sessionId);
+                            }
                         } catch (err) {
                             clearTimeout(timer);
                             entry.pendingSynthetic.delete(callId);
@@ -2800,6 +2810,7 @@ export function createCdpGuard({
 
                     if (!isBinary) {
                         const responseId = extractCdpResponseId(data);
+                        if (responseId === null) entry.cursor?.received(data);
                         if (
                             responseId !== null &&
                             entry.pendingSynthetic.size > 0 &&

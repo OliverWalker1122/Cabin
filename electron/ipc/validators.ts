@@ -240,6 +240,9 @@ export function sanitizeAppSettingsPayload(settings: unknown): AppSettings {
     if (Array.isArray(settingsData.extensionTemplates)) {
         validSettings.extensionTemplates = settingsData.extensionTemplates;
     }
+    if (typeof settingsData.showAiCursor === 'boolean') {
+        validSettings.showAiCursor = settingsData.showAiCursor;
+    }
     if (typeof settingsData.inlineVaultFill === 'boolean') {
         validSettings.inlineVaultFill = settingsData.inlineVaultFill;
     }

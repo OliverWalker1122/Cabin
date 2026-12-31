@@ -565,6 +565,7 @@ export interface AppSettings {
     bookmarkTemplates?: BookmarkTemplate[];
     extensionTemplates?: ExtensionTemplate[];
     inlineVaultFill?: boolean;
+    showAiCursor?: boolean;
     autoCheckKernelCatalog?: boolean;
     defaultKernelUpdatePolicy?: KernelUpdatePolicy;
     allowExtensionsOnFingerprintKernel?: boolean;
@@ -803,6 +804,7 @@ export interface WorkspaceResult {
 }
 
 export interface ElectronAPI {
+    preview?: import('./workbench').PreviewApi;
     profileImport?: import('./profileImport').ProfileImportApi;
     workspace?: (action:string,input?:Record<string,string>)=>Promise<WorkspaceResult>;
     vault?: import('./vault').VaultApi;

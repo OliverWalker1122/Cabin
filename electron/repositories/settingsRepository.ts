@@ -67,6 +67,7 @@ export interface AppSettings {
     palette?: 'neutral' | 'cabin';
     locale?: AppLocale;
     memorySaverMode?: boolean;
+    showAiCursor?: boolean;
     bookmarkTemplates?: BookmarkTemplate[];
     extensionTemplates?: ExtensionTemplate[];
     inlineVaultFill?: boolean;
@@ -139,6 +140,10 @@ export class SettingsManager {
                     type: 'boolean',
                     default: false,
                 },
+                showAiCursor: {
+                    type: 'boolean',
+                    default: true,
+                },
                 bookmarkTemplates: {
                     type: 'array',
                     default: [],
@@ -197,6 +202,10 @@ export class SettingsManager {
         return this.store.get('inlineVaultFill') === true;
     }
 
+    public aiCursorEnabled(): boolean {
+        return this.store.get('showAiCursor') !== false;
+    }
+
     public getSettings(): AppSettings {
         try {
             const storedProxy = this.store.get('globalProxy');
@@ -212,6 +221,7 @@ export class SettingsManager {
                 locale:
                     this.store.get('locale') === 'zh-CN' ? 'zh-CN' : 'en-US',
                 memorySaverMode: Boolean(this.store.get('memorySaverMode')),
+                showAiCursor: this.aiCursorEnabled(),
                 bookmarkTemplates: normalizeBookmarkTemplates(
                     this.store.get('bookmarkTemplates'),
                 ) as BookmarkTemplate[],
@@ -292,7 +302,7 @@ export class SettingsManager {
             const palette = normalizeThemePalette(settings.palette);
             if (palette) next.palette = palette;
             if (settings.locale === 'zh-CN' || settings.locale === 'en-US') next.locale = settings.locale;
-            for (const key of ['memorySaverMode', 'inlineVaultFill', 'allowExtensionsOnFingerprintKernel', 'requireHealthCheckOnLaunch', 'initialSetupCompleted'] as const) {
+            for (const key of ['memorySaverMode', 'showAiCursor', 'inlineVaultFill', 'allowExtensionsOnFingerprintKernel', 'requireHealthCheckOnLaunch', 'initialSetupCompleted'] as const) {
                 if (typeof settings[key] === 'boolean') next[key] = settings[key];
             }
             if (

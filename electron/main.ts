@@ -16,6 +16,8 @@ import Store from 'electron-store';
 import { createApplicationLogBuffer } from './app/applicationLogs.js';
 import { TrayManager } from './app/trayManager.js';
 import { WindowHighlightOverlay } from './app/windowHighlightOverlay.js';
+import { CursorOverlay } from './app/cursorOverlay.js';
+import { AiCursor } from './services/aiCursor.js';
 import { MainWindowManager } from './app/windowManager.js';
 import { WINDOWS_DEV_APP_ID } from './app/windowsTaskbar.js';
 import { registerAllIpcHandlers } from './ipc/index.js';
@@ -354,7 +356,7 @@ const profileAssistance = new ProfileAssistance({
 });
 
 const workbench: LiveWorkbench = new LiveWorkbench({
-    hideCursor: undefined,
+    hideCursor: (id: string) => aiCursor.hide(id),
     getProcess: (id: string) => environmentService.runningProcesses.get(id),
     proxyRunning: (id: string) => proxyService.isRunning(id),
     pending: (id: string) => profileAssistance.isPending(id) || automationBackend.profileOperationPending(id),
@@ -367,6 +369,12 @@ const workbench: LiveWorkbench = new LiveWorkbench({
         );
     },
 });
+const aiCursor: AiCursor = new AiCursor({
+    getProcess: (id: string) => environmentService.runningProcesses.get(id),
+    workbench,
+    overlay: process.platform === 'win32' ? new CursorOverlay(__dirname, isDev) : undefined,
+});
+aiCursor.setEnabled(settingsRepository.aiCursorEnabled());
 const beginPrivateWrite = (id: string) => workbench.beginWrite(id);
 
 const desktopFill = new DesktopFill({
@@ -389,6 +397,7 @@ environmentService.launchService.inlineVault = {
 
 const unsubscribeEnvStatus = environmentService.subscribeStatusChange(() => {
     workbench.refresh();
+    aiCursor.refresh();
     profileAssistance.prune(() => environmentService.getRunningEnvironmentSummary().ids);
     windowManager.send('chrome-status-changed');
 });
@@ -403,6 +412,7 @@ const unsubscribeProxyChanges = proxyService.subscribe(
             pendingProxyNotifyLog = true;
         } else {
             workbench.refresh();
+            aiCursor.refresh();
             pendingProxyNotifyState = true;
         }
         if (proxyNotifyTimer) return;
@@ -470,6 +480,7 @@ const automationServer = new AutomationServer({
     serverVersion: automationAppVersion,
     getRequiredToken: () => automationConfigRepository.getToken(),
     cdpGuardOptions: {
+        onPointer: (sample: Parameters<AiCursor['observe']>[0]) => aiCursor.observe(sample),
         isHumanizeInputEnabled: () =>
             automationConfigRepository.getConfig().humanizeInput !== false,
         onSessionsChanged: () => {
@@ -558,7 +569,10 @@ app.whenReady().then(() => {
         applicationLogs,
         auditLogs: auditLogService,
         isEnglishLocale,
-        onSettingsSaved: () => trayManager.updateMenu(),
+        onSettingsSaved: () => {
+            aiCursor.setEnabled(settingsRepository.aiCursorEnabled());
+            trayManager.updateMenu();
+        },
         updateWindowAppearance: isDark => windowManager.updateAppearance(isDark),
         flashWindowHighlight: (bounds, label) =>
             windowHighlightOverlay.flash(bounds, label),
@@ -621,12 +635,21 @@ app.whenReady().then(() => {
             ),
     });
     const lockDesktop = () => {
+        aiCursor.lock(true);
         clearImport();
         workbench.close();
         vaultRegistry.lockAll();
         windowManager.send('preview-closed');
     };
-    powerMonitor.on('lock-screen', lockDesktop);
+    let screenLocked = false;
+    powerMonitor.on('lock-screen', () => {
+        screenLocked = true;
+        lockDesktop();
+    });
+    powerMonitor.on('unlock-screen', () => {
+        screenLocked = false;
+        aiCursor.lock(false);
+    });
     powerMonitor.on('suspend', lockDesktop);
 
     registerConfigurationDirectoryIpc({
@@ -670,6 +693,7 @@ app.whenReady().then(() => {
     }
 
     powerMonitor.on('resume', () => {
+        if (!screenLocked) aiCursor.lock(false);
         log.info(
             '检测到系统从休眠恢复，将在下次启动时自动重建空闲 sing-box 通道',
         );
@@ -807,6 +831,7 @@ async function performGracefulQuit(
 }
 
 app.on('before-quit', (event) => {
+    aiCursor.clear();
     workbench.close();
     vaultRegistry.lockAll();
     if (quitReady) return;

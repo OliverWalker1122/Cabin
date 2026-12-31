@@ -21,8 +21,13 @@ export default defineConfig({
         outDir: 'dist/renderer',
         emptyOutDir: true,
         rollupOptions: {
+            input: {
+                index: resolve(__dirname, 'index.html'),
+                cursor: resolve(__dirname, 'cursor.html'),
+            },
             output: {
                 manualChunks: {
+                    'cursor-drawing': ['./src/cursor/surface.ts'],
                     'react-vendor': ['react', 'react-dom'],
                     'fluent-icons': ['@fluentui/react-icons'],
                     'fluent-components': ['@fluentui/react-components'],
