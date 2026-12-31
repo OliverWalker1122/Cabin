@@ -103,6 +103,7 @@ export async function fetchDevToolsWsEndpoint(debugPort, timeoutMs = 1500) {
 export function createAutomationBackend({
     chromeManager,
     profileAssistance = null,
+    underDesktopControl = () => false,
     focusedFill = null,
     checkForm = checkStandardForm,
     identityBroker = null,
@@ -128,11 +129,12 @@ export function createAutomationBackend({
         ? proxyIntegration
         : new ProxyCoordinator({ chromeManager, proxyManager });
 
-    async function runProfileOperation(selector, operation) {
-        const id = selector.profileId || (await findProfileBySelector(selector)).env.id;
+    // Temporary, non-relay CDP connections can't be closed by disconnecting a
+    // Guarded CDP client. Keep takeover out until each operation has settled.
+    async function trackProfileActivity(id, operation) {
         inFlightOpsByProfile.set(id, (inFlightOpsByProfile.get(id) || 0) + 1);
         try {
-            return await coordinator.runForProfile(id, () => operation(id));
+            return await operation();
         } finally {
             const next = (inFlightOpsByProfile.get(id) || 1) - 1;
             if (next <= 0) {
@@ -141,6 +143,11 @@ export function createAutomationBackend({
                 inFlightOpsByProfile.set(id, next);
             }
         }
+    }
+
+    async function runProfileOperation(selector, operation) {
+        const id = selector.profileId || (await findProfileBySelector(selector)).env.id;
+        return trackProfileActivity(id, () => coordinator.runForProfile(id, () => operation(id)));
     }
 
     function notifyStateChanged() {
@@ -493,7 +500,17 @@ export function createAutomationBackend({
             );
         };
     }
+    function assertAgentControl(profileId) {
+        if (underDesktopControl(profileId)) {
+            throw createValidationError(
+                'Manual control active. Keep the original profile and wait for release in Cabin.',
+                'PROFILE_BUSY',
+                409,
+            );
+        }
+    }
     function assertPageAccess(profileId) {
+        assertAgentControl(profileId);
         if (profileAssistance?.isProtected?.(profileId)) {
             throw createValidationError(
                 'Card review active. Keep the page open. Poll assistance_status only until user_done.',
@@ -504,16 +521,20 @@ export function createAutomationBackend({
     }
 
     async function checkFill(env, input) {
+        assertAgentControl(env.id);
         const occupied = profileAssistance.busy(env.id);
         if (occupied) return occupied;
         ensureProfileProxyRunning(env);
         let result;
         try {
-            const connection = await chromeManager.getAutomationConnectionInfo?.(env.id);
-            result = await checkForm(connection, input.origin, input.reason, input.cardHints, input.fillMode);
+            result = await trackProfileActivity(env.id, async () => {
+                const connection = await chromeManager.getAutomationConnectionInfo?.(env.id);
+                return checkForm(connection, input.origin, input.reason, input.cardHints, input.fillMode);
+            });
         } catch {
             result = { status: 'unavailable' };
         }
+        assertAgentControl(env.id);
         const pending = profileAssistance.busy(env.id);
         if (pending) return pending;
         if (result?.status === 'ready')
@@ -529,6 +550,7 @@ export function createAutomationBackend({
 
     const backendApi = {
         assertPageAccess,
+        profileOperationPending: id => inFlightOpsByProfile.has(id),
         attachCdpGuard(guard) {
             cdpGuard = guard;
         },
@@ -750,7 +772,7 @@ export function createAutomationBackend({
                     return false;
                 }
                 if (filters.status === 'idle') {
-                    if (profileAssistance?.isPending(env.id)) return false;
+                    if (underDesktopControl(env.id) || profileAssistance?.isPending(env.id)) return false;
                     const inFlightLifecycleOps =
                         (coordinator.isProfileBusy?.(env.id) ? 1 : 0) +
                         (inFlightOpsByProfile.get(env.id) || 0);
@@ -872,6 +894,7 @@ export function createAutomationBackend({
                 const { env: existingEnv } = await findProfileBySelector({
                     profileId: resolvedId,
                 });
+                assertAgentControl(resolvedId);
 
                 const existingSessions =
                     Number(cdpGuard?.getProfileSessionCount?.(resolvedId)) || 0;
@@ -920,6 +943,7 @@ export function createAutomationBackend({
                 );
 
                 const refreshedList = await chromeManager.getAllEnvironments();
+                assertAgentControl(resolvedId);
                 const list = Array.isArray(refreshedList) ? refreshedList : [];
                 const updatedEnv = list.find((item) => item.id === resolvedId);
                 if (!updatedEnv?.isRunning) {
@@ -1006,6 +1030,7 @@ export function createAutomationBackend({
         } = {}) {
             return runProfileOperation({ profileId, name }, async (resolvedId) => {
                 const { env } = await findProfileBySelector({ profileId: resolvedId });
+                assertAgentControl(resolvedId);
 
                 const activeSessions =
                     Number(cdpGuard?.getProfileSessionCount?.(resolvedId)) || 0;
@@ -1090,7 +1115,7 @@ export function createAutomationBackend({
                     );
                 }
                 assertPageAccess(env.id);
-                const result = await identityBroker(input);
+                const result = await trackProfileActivity(env.id, () => identityBroker(input));
                 return { action, profileId: env.id, ...result };
             }
 
@@ -1113,6 +1138,7 @@ export function createAutomationBackend({
                 if (action === 'card_mode') {
                     return { action, profileId: env.id, fillMode: profileAssistance.cardMode() };
                 }
+                if (action !== 'assistance_status') assertAgentControl(env.id);
                 if (action === 'fill_field') profileAssistance.requireCardMode('focused');
                 if (
                     (action === 'fill_check' || (action === 'request_fill' && !profileAssistance.isPending(env.id))) &&
@@ -1124,7 +1150,8 @@ export function createAutomationBackend({
                     if (!focusedFill) throw createValidationError('Focused fill requires Cabin desktop.', 'UNSUPPORTED_OPERATION', 501);
                     if (action === 'fill_field' || action === 'cancel_fill') {
                         if (action === 'fill_field') ensureProfileProxyRunning(env);
-                        return {action,profileId:env.id,...await focusedFill.run(input)};
+                        const result = await trackProfileActivity(env.id, () => focusedFill.run(input));
+                        return { action, profileId: env.id, ...result };
                     }
                 }
                 if (action === 'fill_check') {
@@ -1261,6 +1288,7 @@ export function createAutomationBackend({
                     profileId: input.profileId,
                     name: input.name,
                 });
+                assertAgentControl(env.id);
                 if (!env.proxyId) {
                     throw createValidationError(
                         `Profile "${env.name}" is not bound to a managed proxy`,
@@ -1278,7 +1306,9 @@ export function createAutomationBackend({
                         501,
                     );
                 }
-                const rotated = await proxyManager.rotateProxyIp(env.proxyId);
+                const rotated = await trackProfileActivity(env.id, () =>
+                    proxyManager.rotateProxyIp(env.proxyId),
+                );
                 const latestSummary =
                     getProxySummaryMap().get(env.proxyId) || null;
                 const mergedSummary = latestSummary
@@ -1348,6 +1378,7 @@ export function createAutomationBackend({
                     profileId: input.profileId,
                     name: input.name,
                 });
+                assertPageAccess(env.id);
                 if (!env.isRunning) {
                     throw createValidationError(
                         `Profile "${env.name}" is not running. Call start_profile first.`,
@@ -1365,10 +1396,10 @@ export function createAutomationBackend({
                         501,
                     );
                 }
-                const exported = await chromeManager.exportEnvironmentCookies(
-                    env.id,
-                    input.format || 'json',
+                const exported = await trackProfileActivity(env.id, () =>
+                    chromeManager.exportEnvironmentCookies(env.id, input.format || 'json'),
                 );
+                assertPageAccess(env.id);
                 return {
                     action: 'export_cookies',
                     profileId: env.id,
@@ -1384,6 +1415,7 @@ export function createAutomationBackend({
                     profileId: input.profileId,
                     name: input.name,
                 });
+                assertPageAccess(env.id);
                 if (!env.isRunning) {
                     throw createValidationError(
                         `Profile "${env.name}" is not running. Call start_profile first.`,
@@ -1401,9 +1433,8 @@ export function createAutomationBackend({
                         501,
                     );
                 }
-                const imported = await chromeManager.importEnvironmentCookies(
-                    env.id,
-                    input.cookiesText,
+                const imported = await trackProfileActivity(env.id, () =>
+                    chromeManager.importEnvironmentCookies(env.id, input.cookiesText),
                 );
                 return {
                     action: 'import_cookies',
@@ -1446,6 +1477,7 @@ export function createAutomationBackend({
             }
 
             const { env } = await findProfileBySelector({ profileId, name });
+            assertAgentControl(env.id);
             if (!env.isRunning) {
                 throw createValidationError(
                     `Profile "${env.name}" is not running. Call start_profile first.`,
@@ -1455,6 +1487,7 @@ export function createAutomationBackend({
             }
             ensureProfileProxyRunning(env);
             await waitForReadyInternalConnection(env.id, null, 4000);
+            assertAgentControl(env.id);
 
             activeProfileId = env.id;
             cdpGuard?.disconnectActiveSlotSessions?.(

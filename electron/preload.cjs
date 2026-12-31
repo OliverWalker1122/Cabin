@@ -11,6 +11,8 @@ const VALID_EVENT_CHANNELS = [
     'vault-locked',
     'vault-changed',
     'profile-assistance-changed',
+    'assistance-activity',
+    'preview-closed',
 ];
 
 try {
@@ -21,6 +23,28 @@ try {
             cancel: ticket => ipcRenderer.invoke('profiles:cancel-import', ticket),
             apply: (ticket, selection) =>
                 ipcRenderer.invoke('profiles:apply-import', ticket, selection),
+        },
+        preview: {
+            watch: (id, profiles, enlarged = false) =>
+                ipcRenderer.invoke('preview:watch', id, profiles, enlarged),
+            stop: id => ipcRenderer.invoke('preview:stop', id),
+            action: request => ipcRenderer.invoke('preview:action', request),
+            onPointer: callback => {
+                const receive = (_, pointer) => callback(pointer);
+                ipcRenderer.on('preview:pointer', receive);
+                return () => ipcRenderer.removeListener('preview:pointer', receive);
+            },
+            onFrame: callback => {
+                const receive = (_, frame) => {
+                    callback(frame);
+                    if (frame.state === 'live' || frame.state === 'background') {
+                        const { watchId, profileId, generation, seq } = frame;
+                        ipcRenderer.send('preview:ack', { watchId, profileId, generation, seq });
+                    }
+                };
+                ipcRenderer.on('preview:frame', receive);
+                return () => ipcRenderer.removeListener('preview:frame', receive);
+            },
         },
         workspace: (action, input) => ipcRenderer.invoke('workspace:command', action, input),
         profileAssistance: {

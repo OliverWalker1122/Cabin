@@ -5,6 +5,7 @@ import {
     ipcMain,
     Notification,
     powerMonitor,
+    screen,
     shell,
     safeStorage,
 } from 'electron';
@@ -43,6 +44,9 @@ import { registerVaultIpc } from './ipc/vaultIpc.js';
 import { VaultRepository, createDeviceKeyStore } from './repositories/vaultRepository.js';
 import { LocalVaultProvider, createVaultRegistry } from './services/vaultService.js';
 import { ProfileAssistance } from './services/profileAssistance.js';
+import { openLivePreview } from './drivers/livePreview.js';
+import { LiveWorkbench } from './services/liveWorkbench.js';
+import { registerLiveWorkbenchIpc } from './ipc/liveWorkbenchIpc.js';
 import { registerProfileImportIpc } from './ipc/profileImportIpc.js';
 import { createInlineSuggestions } from './services/inlineSuggestions.js';
 import { DesktopFill } from './services/desktopFill.js';
@@ -293,10 +297,22 @@ const vaultRegistry = createVaultRegistry({
 });
 
 app.on('browser-window-created', (_, win) => {
-    const lockMainWindow = () => {
-        if (win === windowManager.getWindow()) vaultRegistry.lockAll();
+    const pausePreviews = () => {
+        if (win !== windowManager.getWindow()) return;
+        workbench.close();
+        windowManager.send('preview-closed');
     };
-    win.on('hide', lockMainWindow);
+    const lockMainWindow = () => {
+        if (win === windowManager.getWindow()) {
+            workbench.close();
+            vaultRegistry.lockAll();
+        }
+    };
+    win.on('minimize', pausePreviews);
+    win.on('hide', () => {
+        pausePreviews();
+        if (win === windowManager.getWindow()) vaultRegistry.lockAll();
+    });
     win.on('closed', () => {
         if (win === windowManager.getWindow()) {
             lockMainWindow();
@@ -311,8 +327,14 @@ app.on('browser-window-created', (_, win) => {
 
 const profileAssistance = new ProfileAssistance({
     modeStore: new Store({ name: 'fill-preferences' }),
-    onAudit: (event: Record<string, unknown>) => auditLogService.record(event),
+    onAudit: (event: Record<string, unknown>) => {
+        windowManager.send('assistance-activity', { profileId: event.profileId, kind: event.action });
+        auditLogService.record(event);
+    },
     onChange: (notify: boolean) => {
+        for (const item of profileAssistance.pending()) {
+            if (item.reason !== 'blocked') workbench.protect(item.profileId);
+        }
         windowManager.send('profile-assistance-changed');
         if (!notify || windowManager.getWindow()?.isFocused()) return;
         if (Notification.isSupported()) {
@@ -331,9 +353,26 @@ const profileAssistance = new ProfileAssistance({
     },
 });
 
+const workbench: LiveWorkbench = new LiveWorkbench({
+    hideCursor: undefined,
+    getProcess: (id: string) => environmentService.runningProcesses.get(id),
+    proxyRunning: (id: string) => proxyService.isRunning(id),
+    pending: (id: string) => profileAssistance.isPending(id) || automationBackend.profileOperationPending(id),
+    open: openLivePreview,
+    disconnect: (id: string) => {
+        automationServer.cdpGuard.disconnectProfileSessions(
+            id,
+            'Manual control active. Wait for release in Cabin.',
+            { closeCode: 1001, status: 409, code: 'PROFILE_BUSY' },
+        );
+    },
+});
+const beginPrivateWrite = (id: string) => workbench.beginWrite(id);
+
 const desktopFill = new DesktopFill({
     getConnection: (id: string) => environmentService.getAutomationConnectionInfo(id),
     assistance: profileAssistance,
+    beginPrivateWrite,
 });
 
 const inlineSuggestions = createInlineSuggestions({
@@ -349,6 +388,7 @@ environmentService.launchService.inlineVault = {
 };
 
 const unsubscribeEnvStatus = environmentService.subscribeStatusChange(() => {
+    workbench.refresh();
     profileAssistance.prune(() => environmentService.getRunningEnvironmentSummary().ids);
     windowManager.send('chrome-status-changed');
 });
@@ -362,6 +402,7 @@ const unsubscribeProxyChanges = proxyService.subscribe(
         if (event?.kind === 'log') {
             pendingProxyNotifyLog = true;
         } else {
+            workbench.refresh();
             pendingProxyNotifyState = true;
         }
         if (proxyNotifyTimer) return;
@@ -381,6 +422,7 @@ const unsubscribeProxyChanges = proxyService.subscribe(
 const automationAppVersion = app.getVersion();
 const buildAutomationBackend = createAutomationBackend as unknown as (options: {
     chromeManager: EnvironmentService;
+    underDesktopControl: (id: string) => boolean;
     profileAssistance: ProfileAssistance;
     focusedFill: typeof desktopFill.focusedFill;
     identityBroker: ReturnType<typeof createIdentityBroker>;
@@ -394,6 +436,7 @@ const buildAutomationBackend = createAutomationBackend as unknown as (options: {
 
 const automationBackend = buildAutomationBackend({
     chromeManager: environmentService,
+    underDesktopControl: (id: string) => workbench.controlling(id),
     runtimeInfo: () => {
         const processes = app.getAppMetrics();
         return {
@@ -411,6 +454,7 @@ const automationBackend = buildAutomationBackend({
     focusedFill: desktopFill.focusedFill,
     identityBroker: createIdentityBroker({
         local: vaultRegistry.get('local'),
+        beginPrivateWrite,
         getConnection: (id: string) => environmentService.getAutomationConnectionInfo(id),
         changed: () => windowManager.send('vault-changed'),
     }),
@@ -543,6 +587,13 @@ app.whenReady().then(() => {
         ipcMain, dialog, getMainWindow: () => windowManager.getWindow(),
         rendererUrl, environmentService, proxyService,
     });
+    registerLiveWorkbenchIpc({
+        ipcMain,
+        screen,
+        getMainWindow: () => windowManager.getWindow(),
+        rendererUrl,
+        workbench,
+    });
     registerProjectIpc({
         ipcMain,
         dialog,
@@ -571,7 +622,9 @@ app.whenReady().then(() => {
     });
     const lockDesktop = () => {
         clearImport();
+        workbench.close();
         vaultRegistry.lockAll();
+        windowManager.send('preview-closed');
     };
     powerMonitor.on('lock-screen', lockDesktop);
     powerMonitor.on('suspend', lockDesktop);
@@ -754,6 +807,7 @@ async function performGracefulQuit(
 }
 
 app.on('before-quit', (event) => {
+    workbench.close();
     vaultRegistry.lockAll();
     if (quitReady) return;
     event.preventDefault();

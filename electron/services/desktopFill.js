@@ -21,12 +21,14 @@ export class DesktopFill {
     constructor({
         getConnection,
         assistance,
+        beginPrivateWrite = /** @type {null | ((profileId: string) => () => void)} */ (null),
         list = listFormOrigins,
         prepare = prepareStandardForm,
         now = Date.now,
     }) {
         this.getConnection = getConnection;
         this.assistance = assistance;
+        this.beginPrivateWrite = beginPrivateWrite;
         this.focusedFill = assistance && new FocusedFill(assistance, getConnection);
         this.list = list;
         this.prepare = prepare;
@@ -203,6 +205,7 @@ export class DesktopFill {
         clearTimeout(active.timer);
         const version = ++this.#version;
         let protectedRequest;
+        let endPrivateWrite;
         let retained = false;
         let wrapped;
         const sequential = active.fillMode === 'focused';
@@ -237,6 +240,7 @@ export class DesktopFill {
             ) {
                 throw new VaultError('invalid_cvc');
             }
+            endPrivateWrite = this.beginPrivateWrite?.(active.profileId);
             const connection = await this.getConnection(active.profileId);
             if (!connection || connection.debugPort !== active.port)
                 throw new VaultError('profile_unavailable');
@@ -291,6 +295,7 @@ export class DesktopFill {
             if (error instanceof VaultError) throw error;
             throw new VaultError(issue);
         } finally {
+            endPrivateWrite?.();
             if (!retained) active.form.close();
         }
     }
