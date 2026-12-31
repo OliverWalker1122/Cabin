@@ -13,16 +13,19 @@ import {
     Popover,
     PopoverSurface,
     PopoverTrigger,
-    Tooltip,
+    Select,
     mergeClasses,
     tokens,
 } from '@fluentui/react-components';
 import {
     AddRegular,
-    ArrowImportRegular,
     ArrowMinimizeRegular,
     ArrowResetRegular,
     ArrowSortRegular,
+    ArrowSortDownRegular,
+    ArrowSortUpRegular,
+    ArrowImportRegular,
+    PanelRightExpandRegular,
     ChevronDownRegular,
     DeleteRegular,
     DismissRegular,
@@ -37,13 +40,9 @@ import {
     TagRegular,
     WindowNewRegular,
 } from '@fluentui/react-icons';
-import type {
-    DisplayOption,
-    OptionalEnvColumn,
-    RunStatus,
-    WindowArrangeMode,
-} from '../../types';
+import type { DisplayOption, OptionalEnvColumn, WindowArrangeMode } from '../../types';
 import {
+    type EnvStatusFilter,
     type EnvSortKey,
     type EnvSortOrder,
     OPTIONAL_COLUMNS,
@@ -51,21 +50,25 @@ import {
 import { useI18n } from '../../i18n';
 import { getTagStyle } from '../../theme/semanticColors';
 import type { TagFilterMode } from '../../utils/environmentTags';
-import RunStatusFilter from '../common/RunStatusFilter';
+import EnvironmentOverview from './EnvironmentOverview';
 import type { EnvironmentsStyles } from './environmentsStyles';
 
 export interface EnvironmentsToolbarProps {
     styles: EnvironmentsStyles;
     headingTitle: string;
-    totalMemoryText: string;
+    workbenchOpen: boolean;
+    onToggleWorkbench: () => void;
+    onImportProfiles: () => void;
+    hasRequests: boolean;
+    favoritesOnly: boolean;
+    allGroups: string[];
+    onSelectGroup: (group: string) => void;
     currentGroup: string;
     narrowWindow: boolean;
     showCards: boolean;
     onShowCardsChange: (show: boolean) => void;
-    totalCount: number;
-    runningCount: number;
+    counts: Record<EnvStatusFilter, number>;
     allRunningCount: number;
-    hideCloseAll?: boolean;
     closingAll: boolean;
     tilingWindows?: boolean;
     consoleDocked?: boolean;
@@ -75,8 +78,8 @@ export interface EnvironmentsToolbarProps {
     onRefreshDisplays?: () => void;
     search: string;
     onSearchChange: (value: string) => void;
-    statusFilter: RunStatus;
-    onStatusFilterChange: (value: RunStatus) => void;
+    statusFilter: EnvStatusFilter;
+    onStatusFilterChange: (value: EnvStatusFilter) => void;
     tagStats: Array<{ tag: string; count: number }>;
     selectedTags: string[];
     onClearSelectedTags: () => void;
@@ -89,10 +92,8 @@ export interface EnvironmentsToolbarProps {
     onSortByChange: (next: EnvSortKey) => void;
     sortOrder: EnvSortOrder;
     onSortOrderChange: React.Dispatch<React.SetStateAction<EnvSortOrder>>;
-    onImportProfiles: () => void;
     onCreateClick: () => void;
     onTileWindows?: (mode?: WindowArrangeMode) => void;
-    onOpenCloseAllConfirm: () => void;
     onRequestRenameGroup?: (groupName: string) => void;
     onRequestDeleteGroup?: (groupName: string) => void;
 }
@@ -102,13 +103,17 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
     headingTitle,
     showCards,
     onShowCardsChange,
-    totalMemoryText,
+    workbenchOpen,
+    onToggleWorkbench,
+    onImportProfiles,
+    hasRequests,
+    favoritesOnly,
+    allGroups,
+    onSelectGroup,
     currentGroup,
     narrowWindow,
-    totalCount,
-    runningCount,
+    counts,
     allRunningCount,
-    hideCloseAll = false,
     closingAll,
     tilingWindows = false,
     consoleDocked = false,
@@ -132,14 +137,24 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
     onSortByChange,
     sortOrder,
     onSortOrderChange,
-    onImportProfiles,
     onCreateClick,
     onTileWindows,
-    onOpenCloseAllConfirm,
     onRequestRenameGroup,
     onRequestDeleteGroup,
 }) => {
     const { isEn, t } = useI18n();
+    const tagLabel =
+        selectedTags.length > 0
+            ? t(`标签 (${selectedTags.length})`, `Tags (${selectedTags.length})`)
+            : t('标签', 'Tags');
+    const sortOptions = [
+        ['lastUsed', t('最近使用', 'Last used')],
+        ['createdAt', t('创建时间', 'Created at')],
+        ['name', t('名称', 'Name')],
+    ] as const;
+    const sortLabel = sortOptions.find(([key]) => sortBy === key)?.[1];
+    const sortHint =
+        sortOrder === 'desc' ? t('改为升序', 'Sort ascending') : t('改为降序', 'Sort descending');
 
     return (
         <>
@@ -149,6 +164,189 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                         {headingTitle}
                     </h1>
                 </div>
+                <div className={styles.headerActions}>
+                    {allRunningCount === 0 && consoleDocked && onTileWindows && (
+                        <Button
+                            appearance="subtle"
+                            icon={<ArrowResetRegular />}
+                            disabled={tilingWindows}
+                            aria-label={t('恢复主窗口', 'Reset Window')}
+                            onClick={() => onTileWindows('reset-app-window')}
+                        >
+                            <span className="mc-env-arrange-label">
+                                {t('恢复主窗口', 'Reset Window')}
+                            </span>
+                        </Button>
+                    )}
+                    {onTileWindows && (
+                        <Menu
+                            positioning="below-end"
+                            checkedValues={{
+                                display: [
+                                    targetDisplayId !== null && targetDisplayId !== undefined
+                                        ? String(targetDisplayId)
+                                        : 'auto',
+                                ],
+                            }}
+                            onCheckedValueChange={(_, data) => {
+                                if (data.name === 'display' && onTargetDisplayChange) {
+                                    const picked = data.checkedItems[0];
+                                    onTargetDisplayChange(
+                                        !picked || picked === 'auto' ? null : Number(picked),
+                                    );
+                                }
+                            }}
+                            onOpenChange={(_, data) => {
+                                if (data.open) {
+                                    onRefreshDisplays?.();
+                                }
+                            }}
+                        >
+                            <MenuTrigger disableButtonEnhancement>
+                                <Button
+                                    appearance="secondary"
+                                    icon={<SquareMultipleRegular />}
+                                    title={t('排列浏览器窗口', 'Arrange browser windows')}
+                                    disabled={allRunningCount === 0 || tilingWindows || closingAll}
+                                    aria-label={t('排列浏览器窗口', 'Arrange browser windows')}
+                                >
+                                    <span className="mc-env-arrange-label">
+                                        {t('排列窗口', 'Arrange')}
+                                    </span>
+                                </Button>
+                            </MenuTrigger>
+                            <MenuPopover>
+                                <MenuList>
+                                    <MenuItem
+                                        icon={<GridRegular />}
+                                        onClick={() => onTileWindows('grid')}
+                                    >
+                                        {t('无缝宫格平铺', 'Seamless Grid')}
+                                    </MenuItem>
+                                    <MenuItem
+                                        icon={<SplitVerticalRegular />}
+                                        onClick={() => onTileWindows('split-grid')}
+                                    >
+                                        {t('分屏并排平铺', 'Split Beside Console')}
+                                    </MenuItem>
+                                    <MenuItem
+                                        icon={<SquareMultipleRegular />}
+                                        onClick={() => onTileWindows('stack')}
+                                    >
+                                        {t('统一尺寸堆叠', 'Uniform Stack')}
+                                    </MenuItem>
+                                    <MenuItem
+                                        icon={<WindowNewRegular />}
+                                        onClick={() => onTileWindows('cascade')}
+                                    >
+                                        {t('阶梯错位层叠', 'Cascade Windows')}
+                                    </MenuItem>
+                                    {displays.length > 1 && (
+                                        <>
+                                            <MenuDivider />
+                                            <MenuItemRadio name="display" value="auto">
+                                                {t(
+                                                    '目标屏幕：跟随主窗口',
+                                                    'Target Display: Follow Console',
+                                                )}
+                                            </MenuItemRadio>
+                                            {displays.map((d) => (
+                                                <MenuItemRadio
+                                                    key={d.id}
+                                                    name="display"
+                                                    value={String(d.id)}
+                                                >
+                                                    {isEn
+                                                        ? `${d.isPrimary ? 'Primary' : `Display ${d.index}`} (${d.width}×${d.height})`
+                                                        : `${d.isPrimary ? '主屏幕' : `副屏 ${d.index}`} (${d.width}×${d.height})`}
+                                                </MenuItemRadio>
+                                            ))}
+                                        </>
+                                    )}
+                                    <MenuDivider />
+                                    <MenuItem
+                                        icon={<ArrowMinimizeRegular />}
+                                        onClick={() => onTileWindows('minimize')}
+                                    >
+                                        {t('最小化全部窗口', 'Minimize All')}
+                                    </MenuItem>
+                                    <MenuItem
+                                        icon={<MaximizeRegular />}
+                                        onClick={() => onTileWindows('restore')}
+                                    >
+                                        {t('恢复全部窗口', 'Restore All')}
+                                    </MenuItem>
+                                    <MenuDivider />
+                                    <MenuItem
+                                        icon={<ArrowResetRegular />}
+                                        onClick={() => onTileWindows('reset-app-window')}
+                                    >
+                                        {t('恢复主窗口大小', 'Reset App Window')}
+                                    </MenuItem>
+                                </MenuList>
+                            </MenuPopover>
+                        </Menu>
+                    )}
+                    <div className={styles.createActions}>
+                        <Button
+                            appearance="primary"
+                            icon={<AddRegular className="mc-create-icon" />}
+                            onClick={onCreateClick}
+                        >
+                            {t('新建环境', 'New Profile')}
+                        </Button>
+                        <Menu positioning="below-end">
+                            <MenuTrigger disableButtonEnhancement>
+                                <Button
+                                    appearance="primary"
+                                    icon={<ChevronDownRegular />}
+                                    aria-label={t('导入环境', 'Import profiles')}
+                                    title={t('导入环境', 'Import profiles')}
+                                />
+                            </MenuTrigger>
+                            <MenuPopover>
+                                <MenuList>
+                                    <MenuItem
+                                        onClick={onImportProfiles}
+                                        icon={<ArrowImportRegular />}
+                                    >
+                                        {t('导入环境…', 'Import profiles…')}
+                                    </MenuItem>
+                                </MenuList>
+                            </MenuPopover>
+                        </Menu>
+                    </div>
+                    {!workbenchOpen && (
+                        <Button
+                            id="ai-workbench-toggle"
+                            appearance="secondary"
+                            icon={<PanelRightExpandRegular />}
+                            aria-label={t('AI 工作台', 'AI workbench')}
+                            aria-expanded={false}
+                            title={t('展开 AI 工作台', 'Expand AI workbench')}
+                            onClick={onToggleWorkbench}
+                        >
+                            <span className="mc-env-workbench-label">
+                                {t('AI 工作台', 'AI workbench')}
+                            </span>
+                            {hasRequests && (
+                                <span
+                                    className={styles.requestDot}
+                                    aria-label={t('有待处理申请', 'Pending request')}
+                                />
+                            )}
+                        </Button>
+                    )}
+                </div>
+            </div>
+            <EnvironmentOverview
+                counts={counts}
+                scoped={favoritesOnly || currentGroup !== '用户分组'}
+                value={statusFilter}
+                onChange={onStatusFilterChange}
+            />
+
+            <div className={mergeClasses('mc-env-tools', styles.toolbar)}>
                 <Input
                     className={styles.searchInput}
                     aria-label={t('搜索环境', 'Search profiles')}
@@ -164,77 +362,50 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                             />
                         ) : undefined
                     }
-                    placeholder={t('搜索环境', 'Search profiles')}
+                    placeholder={t('搜索环境、分组或地区', 'Search name, group or region')}
                     title={t(
-                        '按名称、分组、标签、代理或备注搜索',
-                        'Search by name, group, tags, proxy, or notes',
+                        '按名称、分组、标签、代理、出口 IP、地区或备注搜索',
+                        'Search by name, group, tags, proxy, exit IP, region or notes',
                     )}
                     value={search}
                     onChange={(_, data) => onSearchChange(data.value)}
                 />
-                <div className={styles.headerActions}>
-                    <Button
-                        appearance="primary"
-                        icon={<AddRegular className="mc-create-icon" />}
-                        onClick={onCreateClick}
+                {!favoritesOnly && (
+                    <Select
+                        className={styles.groupSelect}
+                        aria-label={t('筛选分组', 'Filter by group')}
+                        value={currentGroup}
+                        onChange={(_, data) => onSelectGroup(data.value)}
                     >
-                        {t('新建环境', 'New Profile')}
-                    </Button>
-                    <Menu positioning="below-end">
-                        <MenuTrigger disableButtonEnhancement>
-                            <Button
-                                appearance="primary"
-                                icon={<ChevronDownRegular />}
-                                aria-label={t('导入环境', 'Import profiles')}
-                                title={t('导入环境', 'Import profiles')}
-                            />
-                        </MenuTrigger>
-                        <MenuPopover>
-                            <MenuList>
-                                <MenuItem
-                                    onClick={onImportProfiles}
-                                    icon={<ArrowImportRegular />}
-                                >
-                                    {t('导入环境…', 'Import profiles…')}
-                                </MenuItem>
-                            </MenuList>
-                        </MenuPopover>
-                    </Menu>
-                </div>
-            </div>
-
-            <div className={styles.toolbar}>
-                <RunStatusFilter
-                    value={statusFilter}
-                    onChange={onStatusFilterChange}
-                    total={totalCount}
-                    runningCount={runningCount}
-                    runningLabel={t('运行中', 'Running')}
-                    stoppedLabel={t('未运行', 'Stopped')}
-                />
-                {totalMemoryText && (
-                    <Tooltip
-                        content={t(
-                            '运行中浏览器环境总内存占用',
-                            'Total memory used by running browser profiles',
+                        <option value="用户分组">{t('全部分组', 'All groups')}</option>
+                        {currentGroup !== '用户分组' && !allGroups.includes(currentGroup) && (
+                            <option value={currentGroup}>{currentGroup}</option>
                         )}
-                        relationship="label"
-                    >
-                        <span className={styles.toolbarMemory}>
-                            {t('总内存', 'Memory')} {totalMemoryText}
-                        </span>
-                    </Tooltip>
+                        {allGroups
+                            .filter((group) => group !== '用户分组')
+                            .map((group) => (
+                                <option key={group} value={group}>
+                                    {group}
+                                </option>
+                            ))}
+                    </Select>
                 )}
                 <div className={styles.toolbarActions}>
-                    {currentGroup !== '用户分组' &&
+                    {!favoritesOnly &&
+                        currentGroup !== '用户分组' &&
                         (onRequestRenameGroup || onRequestDeleteGroup) && (
                             <Menu positioning="below-end">
                                 <MenuTrigger disableButtonEnhancement>
                                     <Button
                                         appearance="subtle"
                                         icon={<MoreHorizontalRegular />}
+                                        size="small"
+                                        aria-label={t('管理分组', 'Manage group')}
+                                        title={t('管理分组', 'Manage group')}
                                     >
-                                        {t('管理分组', 'Manage group')}
+                                        <span className="mc-env-control-label">
+                                            {t('管理分组', 'Manage group')}
+                                        </span>
                                     </Button>
                                 </MenuTrigger>
                                 <MenuPopover>
@@ -242,26 +413,15 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                                         {onRequestRenameGroup && (
                                             <MenuItem
                                                 icon={<EditRegular />}
-                                                onClick={() =>
-                                                    onRequestRenameGroup(
-                                                        currentGroup,
-                                                    )
-                                                }
+                                                onClick={() => onRequestRenameGroup(currentGroup)}
                                             >
-                                                {t(
-                                                    '重命名分组',
-                                                    'Rename group',
-                                                )}
+                                                {t('重命名分组', 'Rename group')}
                                             </MenuItem>
                                         )}
                                         {onRequestDeleteGroup && (
                                             <MenuItem
                                                 icon={<DeleteRegular />}
-                                                onClick={() =>
-                                                    onRequestDeleteGroup(
-                                                        currentGroup,
-                                                    )
-                                                }
+                                                onClick={() => onRequestDeleteGroup(currentGroup)}
                                             >
                                                 {t('删除分组', 'Delete group')}
                                             </MenuItem>
@@ -275,18 +435,13 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                         <Popover positioning="below-end">
                             <PopoverTrigger disableButtonEnhancement>
                                 <Button
-                                    appearance={
-                                        selectedTags.length > 0
-                                            ? 'secondary'
-                                            : 'subtle'
-                                    }
+                                    appearance={selectedTags.length > 0 ? 'secondary' : 'subtle'}
+                                    size="small"
                                     icon={<TagRegular />}
+                                    aria-label={tagLabel}
+                                    title={tagLabel}
                                 >
-                                    {selectedTags.length > 0
-                                        ? isEn
-                                            ? `Tags (${selectedTags.length})`
-                                            : `标签 (${selectedTags.length})`
-                                        : t('标签', 'Tags')}
+                                    <span className="mc-env-control-label">{tagLabel}</span>
                                 </Button>
                             </PopoverTrigger>
                             <PopoverSurface>
@@ -304,10 +459,7 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                                         <div
                                             className={styles.tagModeGroup}
                                             role="group"
-                                            aria-label={t(
-                                                '标签匹配逻辑',
-                                                'Tag match mode',
-                                            )}
+                                            aria-label={t('标签匹配逻辑', 'Tag match mode')}
                                         >
                                             <button
                                                 type="button"
@@ -316,12 +468,8 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                                                     tagFilterMode === 'all' &&
                                                         styles.tagModeBtnActive,
                                                 )}
-                                                aria-pressed={
-                                                    tagFilterMode === 'all'
-                                                }
-                                                onClick={() =>
-                                                    onTagFilterModeChange('all')
-                                                }
+                                                aria-pressed={tagFilterMode === 'all'}
+                                                onClick={() => onTagFilterModeChange('all')}
                                             >
                                                 {t('全部 AND', 'All')}
                                             </button>
@@ -332,12 +480,8 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                                                     tagFilterMode === 'any' &&
                                                         styles.tagModeBtnActive,
                                                 )}
-                                                aria-pressed={
-                                                    tagFilterMode === 'any'
-                                                }
-                                                onClick={() =>
-                                                    onTagFilterModeChange('any')
-                                                }
+                                                aria-pressed={tagFilterMode === 'any'}
+                                                onClick={() => onTagFilterModeChange('any')}
                                             >
                                                 {t('任一 OR', 'Any')}
                                             </button>
@@ -359,35 +503,27 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                                     ) : (
                                         <div className={styles.tagOptionList}>
                                             {tagStats.map(({ tag, count }) => {
-                                                const active =
-                                                    selectedTags.some(
-                                                        (item) =>
-                                                            item.toLowerCase() ===
-                                                            tag.toLowerCase(),
-                                                    );
+                                                const active = selectedTags.some(
+                                                    (item) =>
+                                                        item.toLowerCase() === tag.toLowerCase(),
+                                                );
                                                 return (
                                                     <button
                                                         key={tag}
                                                         type="button"
                                                         className={mergeClasses(
                                                             styles.tagOptionChip,
-                                                            active &&
-                                                                styles.tagOptionChipActive,
+                                                            active && styles.tagOptionChipActive,
                                                         )}
                                                         style={getTagStyle(tag)}
                                                         aria-pressed={active}
-                                                        onClick={() =>
-                                                            onToggleTagFilter(
-                                                                tag,
-                                                            )
-                                                        }
+                                                        onClick={() => onToggleTagFilter(tag)}
                                                     >
                                                         <span>#{tag}</span>
                                                         <span
                                                             style={{
                                                                 opacity: 0.75,
-                                                                fontSize:
-                                                                    '11px',
+                                                                fontSize: '11px',
                                                             }}
                                                         >
                                                             {count}
@@ -410,10 +546,7 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                                                 appearance="subtle"
                                                 onClick={onClearSelectedTags}
                                             >
-                                                {t(
-                                                    '清空标签筛选',
-                                                    'Clear Tag Filter',
-                                                )}
+                                                {t('清空标签筛选', 'Clear Tag Filter')}
                                             </Button>
                                         </div>
                                     )}
@@ -421,40 +554,69 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                             </PopoverSurface>
                         </Popover>
                     )}
-
+                    <Button
+                        appearance="secondary"
+                        size="small"
+                        className="mc-env-sort"
+                        icon={
+                            sortOrder === 'desc' ? <ArrowSortDownRegular /> : <ArrowSortUpRegular />
+                        }
+                        onClick={() => onSortOrderChange(sortOrder === 'desc' ? 'asc' : 'desc')}
+                        aria-label={`${sortLabel} · ${sortHint}`}
+                        title={`${sortLabel} · ${sortHint}`}
+                    >
+                        <span className="mc-env-control-label">{sortLabel}</span>
+                    </Button>
                     <Menu positioning="below-end">
                         <MenuTrigger disableButtonEnhancement>
-                            <Button appearance="subtle" icon={<GridRegular />}>
+                            <Button size="small" appearance="secondary" icon={<GridRegular />}>
                                 {t('视图', 'View')} <ChevronDownRegular />
                             </Button>
                         </MenuTrigger>
                         <MenuPopover>
                             <MenuList checkedValues={{ layout: [showCards ? 'cards' : 'list'] }}>
-                                <MenuItemRadio name="layout" value="cards" onClick={() => onShowCardsChange(true)}>
+                                <MenuItemRadio
+                                    name="layout"
+                                    value="cards"
+                                    onClick={() => onShowCardsChange(true)}
+                                >
                                     {t('卡片和列表', 'Cards and list')}
                                 </MenuItemRadio>
-                                <MenuItemRadio name="layout" value="list" onClick={() => onShowCardsChange(false)}>
+                                <MenuItemRadio
+                                    name="layout"
+                                    value="list"
+                                    onClick={() => onShowCardsChange(false)}
+                                >
                                     {t('仅列表', 'List only')}
                                 </MenuItemRadio>
                                 <MenuDivider />
                                 <Menu>
                                     <MenuTrigger disableButtonEnhancement>
-                                        <MenuItem icon={<ArrowSortRegular />}>{t('排序方式', 'Sort by')}</MenuItem>
+                                        <MenuItem icon={<ArrowSortRegular />}>
+                                            {t('排序方式', 'Sort by')}
+                                        </MenuItem>
                                     </MenuTrigger>
                                     <MenuPopover>
                                         <MenuList>
-                                            {([
-                                                ['lastUsed', t('最近使用', 'Last used')],
-                                                ['createdAt', t('创建时间', 'Created at')],
-                                                ['name', t('名称', 'Name')],
-                                            ] as const).map(([key, label]) => (
-                                                <MenuItem key={key} onClick={() => {
-                                                    const initial = key === 'name' ? 'asc' : 'desc';
-                                                    onSortOrderChange(sortBy === key && sortOrder === initial
-                                                        ? (initial === 'asc' ? 'desc' : 'asc') : initial);
-                                                    onSortByChange(key);
-                                                }}>
-                                                    {label}{sortBy === key && (sortOrder === 'desc' ? ' ↓' : ' ↑')}
+                                            {sortOptions.map(([key, label]) => (
+                                                <MenuItem
+                                                    key={key}
+                                                    onClick={() => {
+                                                        const initial =
+                                                            key === 'name' ? 'asc' : 'desc';
+                                                        onSortOrderChange(
+                                                            sortBy === key && sortOrder === initial
+                                                                ? initial === 'asc'
+                                                                    ? 'desc'
+                                                                    : 'asc'
+                                                                : initial,
+                                                        );
+                                                        onSortByChange(key);
+                                                    }}
+                                                >
+                                                    {label}
+                                                    {sortBy === key &&
+                                                        (sortOrder === 'desc' ? ' ↓' : ' ↑')}
                                                 </MenuItem>
                                             ))}
                                         </MenuList>
@@ -463,13 +625,21 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                                 {!narrowWindow && (
                                     <Menu>
                                         <MenuTrigger disableButtonEnhancement>
-                                            <MenuItem icon={<TableSettingsRegular />}>{t('显示列', 'Show columns')}</MenuItem>
+                                            <MenuItem icon={<TableSettingsRegular />}>
+                                                {t('显示列', 'Show columns')}
+                                            </MenuItem>
                                         </MenuTrigger>
                                         <MenuPopover>
                                             <MenuList checkedValues={{ columns: optionalColumns }}>
-                                                {OPTIONAL_COLUMNS.map(col => (
-                                                    <MenuItemCheckbox key={col.key} name="columns" value={col.key}
-                                                        onClick={() => onToggleOptionalColumn(col.key)}>
+                                                {OPTIONAL_COLUMNS.map((col) => (
+                                                    <MenuItemCheckbox
+                                                        key={col.key}
+                                                        name="columns"
+                                                        value={col.key}
+                                                        onClick={() =>
+                                                            onToggleOptionalColumn(col.key)
+                                                        }
+                                                    >
                                                         {isEn ? col.en : col.zh}
                                                     </MenuItemCheckbox>
                                                 ))}
@@ -480,168 +650,6 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                             </MenuList>
                         </MenuPopover>
                     </Menu>
-                    {allRunningCount === 0 && consoleDocked && onTileWindows && (
-                        <Button
-                            appearance="subtle"
-                            icon={<ArrowResetRegular />}
-                            disabled={tilingWindows}
-                            aria-label={t('恢复主窗口', 'Reset Window')}
-                            onClick={() => onTileWindows('reset-app-window')}
-                        >
-                            {t('恢复主窗口', 'Reset Window')}
-                        </Button>
-                    )}
-                    {onTileWindows && (
-                        <Menu
-                            positioning="below-end"
-                            checkedValues={{
-                                display: [
-                                    targetDisplayId !== null &&
-                                    targetDisplayId !== undefined
-                                        ? String(targetDisplayId)
-                                        : 'auto',
-                                ],
-                            }}
-                            onCheckedValueChange={(_, data) => {
-                                if (
-                                    data.name === 'display' &&
-                                    onTargetDisplayChange
-                                ) {
-                                    const picked = data.checkedItems[0];
-                                    onTargetDisplayChange(
-                                        !picked || picked === 'auto'
-                                            ? null
-                                            : Number(picked),
-                                    );
-                                }
-                            }}
-                            onOpenChange={(_, data) => {
-                                if (data.open) {
-                                    onRefreshDisplays?.();
-                                }
-                            }}
-                        >
-                            <MenuTrigger disableButtonEnhancement>
-                                <Button
-                                    appearance="subtle"
-                                    icon={<SquareMultipleRegular />}
-                                    disabled={allRunningCount === 0 || tilingWindows || closingAll}
-                                    aria-label={t('排列浏览器窗口', 'Arrange browser windows')}
-                                >
-                                    {t('排列浏览器窗口', 'Arrange browser windows')}
-                                    <ChevronDownRegular
-                                        style={{
-                                            marginLeft: '4px',
-                                            fontSize: '12px',
-                                        }}
-                                    />
-                                </Button>
-                            </MenuTrigger>
-                            <MenuPopover>
-                                <MenuList>
-                                    <MenuItem
-                                        icon={<GridRegular />}
-                                        onClick={() => onTileWindows('grid')}
-                                    >
-                                        {t('无缝宫格平铺', 'Seamless Grid')}
-                                    </MenuItem>
-                                    <MenuItem
-                                        icon={<SplitVerticalRegular />}
-                                        onClick={() =>
-                                            onTileWindows('split-grid')
-                                        }
-                                    >
-                                        {t(
-                                            '分屏并排平铺',
-                                            'Split Beside Console',
-                                        )}
-                                    </MenuItem>
-                                    <MenuItem
-                                        icon={<SquareMultipleRegular />}
-                                        onClick={() => onTileWindows('stack')}
-                                    >
-                                        {t('统一尺寸堆叠', 'Uniform Stack')}
-                                    </MenuItem>
-                                    <MenuItem
-                                        icon={<WindowNewRegular />}
-                                        onClick={() => onTileWindows('cascade')}
-                                    >
-                                        {t('阶梯错位层叠', 'Cascade Windows')}
-                                    </MenuItem>
-                                    {displays.length > 1 && (
-                                        <>
-                                            <MenuDivider />
-                                            <MenuItemRadio
-                                                name="display"
-                                                value="auto"
-                                            >
-                                                {t(
-                                                    '目标屏幕：跟随主窗口',
-                                                    'Target Display: Follow Console',
-                                                )}
-                                            </MenuItemRadio>
-                                            {displays.map((d) => (
-                                                <MenuItemRadio
-                                                    key={d.id}
-                                                    name="display"
-                                                    value={String(d.id)}
-                                                >
-                                                    {isEn
-                                                        ? `${d.isPrimary ? 'Primary' : `Display ${d.index}`} (${d.width}×${d.height})`
-                                                        : `${d.isPrimary ? '主屏幕' : `副屏 ${d.index}`} (${d.width}×${d.height})`}
-                                                </MenuItemRadio>
-                                            ))}
-                                        </>
-                                    )}
-                                    <MenuDivider />
-                                    <MenuItem
-                                        icon={<ArrowMinimizeRegular />}
-                                        onClick={() =>
-                                            onTileWindows('minimize')
-                                        }
-                                    >
-                                        {t('最小化全部窗口', 'Minimize All')}
-                                    </MenuItem>
-                                    <MenuItem
-                                        icon={<MaximizeRegular />}
-                                        onClick={() => onTileWindows('restore')}
-                                    >
-                                        {t('恢复全部窗口', 'Restore All')}
-                                    </MenuItem>
-                                    <MenuDivider />
-                                    <MenuItem
-                                        icon={<ArrowResetRegular />}
-                                        onClick={() =>
-                                            onTileWindows('reset-app-window')
-                                        }
-                                    >
-                                        {t(
-                                            '恢复主窗口大小',
-                                            'Reset App Window',
-                                        )}
-                                    </MenuItem>
-                                </MenuList>
-                            </MenuPopover>
-                        </Menu>
-                    )}
-                    {allRunningCount > 0 && !hideCloseAll && (
-                        <Button
-                            appearance="subtle"
-                            icon={
-                                <DismissRegular
-                                    style={{
-                                        color: tokens.colorPaletteRedForeground1,
-                                    }}
-                                />
-                            }
-                            disabled={closingAll}
-                            onClick={onOpenCloseAllConfirm}
-                        >
-                            {isEn
-                                ? `Stop All (${allRunningCount})`
-                                : `关闭全部 (${allRunningCount})`}
-                        </Button>
-                    )}
                 </div>
             </div>
 
@@ -654,9 +662,7 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                         size="small"
                         appearance="subtle"
                         onClick={() =>
-                            onTagFilterModeChange((prev) =>
-                                prev === 'all' ? 'any' : 'all',
-                            )
+                            onTagFilterModeChange((prev) => (prev === 'all' ? 'any' : 'all'))
                         }
                     >
                         {tagFilterMode === 'all'
@@ -669,21 +675,14 @@ const EnvironmentsToolbar: React.FC<EnvironmentsToolbarProps> = ({
                             type="button"
                             className={styles.activeTagChip}
                             style={getTagStyle(tag)}
-                            title={t(
-                                '点击移除此标签筛选',
-                                'Click to remove tag filter',
-                            )}
+                            title={t('点击移除此标签筛选', 'Click to remove tag filter')}
                             onClick={() => onToggleTagFilter(tag)}
                         >
                             <span>#{tag}</span>
                             <span aria-hidden="true">×</span>
                         </button>
                     ))}
-                    <Button
-                        size="small"
-                        appearance="transparent"
-                        onClick={onClearSelectedTags}
-                    >
+                    <Button size="small" appearance="transparent" onClick={onClearSelectedTags}>
                         {t('清空', 'Clear')}
                     </Button>
                 </div>

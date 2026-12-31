@@ -48,7 +48,7 @@ function record(id, title, passed, detail = '') {
 
 const desktopChecks = [
     'ACCESS-02',
-    'WORKSPACE-01',
+    'WORKSPACE-01', 'WORKBENCH-01',
     'VAULT-01',
     'UX-01', 'UX-02', 'UX-03', 'UX-04', 'UX-05', 'UX-06', 'UX-07', 'UX-08', 'UX-09', 'UX-10',
     'E2E-00', 'E2E-01', 'E2E-02', 'E2E-03', 'E2E-04', 'E2E-05', 'E2E-06', 'E2E-07', 'E2E-08',
@@ -460,7 +460,7 @@ async function verifyNavigationHistory(cdp) {
         const button = document.querySelector('${disclosure}');
         return document.activeElement === button && button.getAttribute('aria-expanded') === 'false'
             && document.getElementById(button.getAttribute('aria-controls'))?.hidden
-            && document.querySelector('aside button[aria-label="环境"]').getAttribute('aria-current') === 'page';
+            && document.querySelector('aside button[aria-label="全部环境"]').getAttribute('aria-current') === 'page';
     })()`));
     await pressKey(cdp, 'Enter', 'Enter', 13, '\r');
     const reopened = await waitUntil(() => cdp.eval(`(() => {
@@ -510,8 +510,8 @@ async function verifyNavigationHistory(cdp) {
 
 function measureWorkspacePalette() {
     const primary = [...document.querySelectorAll('main button')].find(button => button.textContent.trim() === '新建环境');
-    const brand = document.querySelector('header img + span');
-    const navigation = document.querySelector('aside button[aria-label="环境"]');
+    const brand = document.querySelector('header [data-testid="workspace-location"] span');
+    const navigation = document.querySelector('aside button[aria-label="全部环境"]');
     const selected = document.querySelector('aside button[aria-current="page"]');
     const star = document.querySelector('table button[aria-pressed="true"] svg');
     function surface(element) {
@@ -544,16 +544,31 @@ function checkWorkspacePalette(colors, palette, mode) {
         const a = luminance(foreground), b = luminance(background);
         return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     };
-    // Color roles from the two-capsule artwork in assets/icon.svg.
-    const navy = 'rgb(16, 31, 64)', blue = 'rgb(35, 70, 113)';
-    const cyan = 'rgb(113, 214, 227)', orange = 'rgb(246, 166, 94)';
+    // Check both render modes, including native chrome's matching surface.
+    const dark = mode === 'dark';
+    const expected = {
+        professional: {
+            titleBar: dark ? 'rgb(14, 24, 43)' : 'rgb(255, 255, 255)',
+            sidebar: dark ? 'rgb(16, 30, 53)' : 'rgb(249, 251, 255)',
+            selection: dark ? 'rgb(33, 63, 112)' : 'rgb(232, 240, 255)',
+            primary: dark ? 'rgb(154, 189, 255)' : 'rgb(36, 91, 234)',
+            star: dark ? 'rgb(255, 202, 122)' : 'rgb(223, 145, 23)',
+        },
+        cabin: {
+            titleBar: dark ? 'rgb(15, 33, 34)' : 'rgb(250, 250, 244)',
+            sidebar: dark ? 'rgb(18, 38, 37)' : 'rgb(245, 246, 238)',
+            selection: dark ? 'rgb(33, 72, 62)' : 'rgb(220, 243, 230)',
+            primary: dark ? 'rgb(145, 222, 185)' : 'rgb(0, 105, 87)',
+            star: dark ? 'rgb(255, 192, 117)' : 'rgb(204, 140, 34)',
+        },
+    };
     const matches = palette === 'neutral'
         ? ['titleBar', 'sidebar', 'selection', 'primary', 'star', 'indicator'].every(key => monochrome(rgb(colors[key])))
-        : colors.titleBar === navy && colors.sidebar === navy && colors.selection === blue
-            && colors.primary === (mode === 'light' ? blue : cyan)
-            && colors.indicator === cyan && colors.star === orange;
+        : colors.indicator === colors.primary
+            && Object.entries(expected[palette]).every(([key, value]) => colors[key] === value);
     if (!matches || (luminance(colors.workspace) > 0.5) !== (mode === 'light')
         || contrast(colors.brandText, colors.titleBar) < 4.5 || contrast(colors.navText, colors.sidebar) < 4.5
+        || contrast(colors.navText, colors.selection) < 4.5
         || contrast(colors.primaryText, colors.primary) < 4.5) {
         throw new Error(`${palette}/${mode} palette or text contrast: ${JSON.stringify(colors)}`);
     }
@@ -568,9 +583,12 @@ async function verifyWorkspacePreferences(cdp, reloadUI) {
     const cards = '[aria-label="常用环境卡片"]';
     const hasCards = `Boolean(document.querySelector('${cards} article'))`;
     try {
-        await check("document.documentElement.dataset.palette === 'neutral'", '新安装为黑白灰配色');
+        await check("document.documentElement.dataset.palette === 'cabin'", '新安装使用 Cabin 配色');
         const originalMode = await cdp.eval('window.electronAPI.settings.getSettings().then(settings => settings.theme)');
         await click(star);
+        await check(`!${hasCards} && document.querySelector('${star}')?.getAttribute('aria-pressed') === 'true'`, '默认星标不挤占表格');
+        await cdp.eval(`window.__e2e.clickExact('视图', 'main button')`);
+        await check(`window.__e2e.clickExact('卡片和列表', '[role="menuitemradio"]')`, '显示星标卡片');
         await check(hasCards, '星标卡片');
         await check("document.querySelector('aside button[aria-label=\"常用环境快捷方式\"]')?.getAttribute('aria-expanded') === 'false'", '常用快捷方式默认收起');
         await click('aside button[aria-label="常用环境快捷方式"]');
@@ -606,10 +624,11 @@ async function verifyWorkspacePreferences(cdp, reloadUI) {
             return rect?.width === 80 && rect.height === 28;
         })`, '卡片与列表启动按钮同尺寸');
         const shellColors = new Set();
-        for (const palette of ['cabin', 'neutral']) {
+        const palettes = ['neutral', 'professional', 'cabin'];
+        for (const palette of palettes) {
             await click('nav button[aria-label="设置"]');
             const radio = 'input[name="theme-palette"][value="' + palette + '"]';
-            await check(`Boolean(document.querySelector('${radio}')) && document.querySelectorAll('input[name="theme-palette"]').length === 2`, '配色选择仅提供两个方案');
+            await check(`Boolean(document.querySelector('${radio}')) && document.querySelectorAll('input[name="theme-palette"]').length === ${palettes.length}`, '提供全部三套配色');
             if (await cdp.eval(`document.documentElement.dataset.theme !== 'light'`)) {
                 await click('header button[aria-label*="色"]');
                 await check(`document.documentElement.dataset.theme === 'light'`, '统一浅色基线');
@@ -618,12 +637,21 @@ async function verifyWorkspacePreferences(cdp, reloadUI) {
             await check(`document.documentElement.dataset.palette === '${palette}'`, '应用 ' + palette);
             await settleUiPaint(cdp);
             shellColors.add(await cdp.eval("getComputedStyle(document.querySelector('main').parentElement.parentElement).backgroundColor"));
-            if (palette === 'cabin') {
+            if (palette === 'cabin' || palette === 'professional') {
                 await cdp.eval(`document.querySelector('${radio}').scrollIntoView({ block: 'center' })`);
-                await captureUiFixture(cdp, 'settings-palette');
+                await captureUiFixture(cdp, palette === 'cabin' ? 'settings-palette' : 'settings-palette-professional');
             }
             await reloadUI();
             await check(`document.documentElement.dataset.palette === '${palette}' && ${hasCards}`, '重载配色 ' + palette);
+            if (palette === 'professional') {
+                await check(`(() => {
+                    const toolbar = getComputedStyle(document.querySelector('.mc-env-tools'));
+                    const table = getComputedStyle(document.querySelector('.mc-env-list'));
+                    const scene = document.querySelector('.mc-env-orbit');
+                    return toolbar.borderBottomWidth === '1px'
+                        && parseFloat(table.borderTopLeftRadius) > 0 && scene.offsetWidth > 0;
+                })()`, '蓝白主题在卡片视图中保留宇航员和独立列表边框');
+            }
             for (const mode of ['light', 'dark']) {
                 if (await cdp.eval(`document.documentElement.dataset.theme !== '${mode}'`)) {
                     await click('header button[aria-label*="色"]');
@@ -635,16 +663,16 @@ async function verifyWorkspacePreferences(cdp, reloadUI) {
                 await captureUiFixture(cdp, 'favorites-' + palette + '-' + mode);
             }
         }
-        if (shellColors.size !== 2) throw new Error('两种外壳配色应有区分');
+        if (shellColors.size !== palettes.length) throw new Error('三套外壳配色应有区分');
         await click(secondStar);
         await check(`document.querySelectorAll('${cards} article').length === 1`, '列表取消星标');
         await click(cards + ' button[aria-pressed="true"]');
         await check(`!${hasCards} && !document.querySelector('aside button[title="测试环境Alpha"]')`, '取消星标');
         await cdp.eval(`window.electronAPI.settings.getSettings().then(({ dataPath }) =>
             window.electronAPI.settings.saveSettings({ dataPath, theme: ${JSON.stringify(originalMode)} }))`);
-        record('UX-09', '常用环境、视图切换与两套配色持久化', true);
+        record('UX-09', '常用环境、视图切换与三套配色持久化', true);
     } catch (error) {
-        record('UX-09', '常用环境、视图切换与两套配色持久化', false, error.message);
+        record('UX-09', '常用环境、视图切换与三套配色持久化', false, error.message);
     } finally {
         await reloadUI();
     }
@@ -692,14 +720,13 @@ async function verifyPageControls(cdp, desktopPage) {
     };
     const navigate = async (label) => {
         await cdp.eval(`document.querySelector('aside button[aria-label^="${label}"]')?.click()`);
-        const heading = label === '环境' ? '全部环境' : label;
-        return waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent?.trim() === '${heading}'`));
+        return waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent?.trim() === '${label}'`));
     };
-    for (const page of ['环境', '代理', '回收站', '设置']) {
+    for (const page of ['全部环境', '代理', '回收站', '设置']) {
         if (!(await navigate(page))) { issues.push(`${page}: navigation`); continue; }
         if (page !== '设置') {
             await inspect(page);
-            if (page === '环境') await inspectDialog('新建环境');
+            if (page === '全部环境') await inspectDialog('新建环境');
             if (page === '代理') {
                 await inspectDialog('添加代理', [['手动填写', 'input[type="number"]'], ['粘贴配置', 'textarea[rows="11"]']]);
                 await inspectDialog('批量导入');
@@ -718,11 +745,65 @@ async function verifyPageControls(cdp, desktopPage) {
             if (tab === 'general') await inspectDialog('导出备份');
         }
     }
-    await navigate('环境');
+    await navigate('全部环境');
     record('UX-06', '所有一级页面与六个设置分类的交互控件均有可访问名称', issues.length === 0, issues.join(' | '));
 }
 
-async function verifyWindowMaterials(cdp, reloadUI) {
+// Exercise the production Electron bridge with a non-running fixture. This
+// test must not start Chrome or depend on a real user's profile.
+async function verifyWorkbenchDesktop(cdp, desktopPage) {
+    try {
+        const bridge = await cdp.eval(`(async () => {
+            const api = window.electronAPI.preview;
+            // The desktop CSP must allow JPEG object URLs without permitting
+            // external images, frame documents or blob scripts.
+            const canvas = document.createElement('canvas');
+            canvas.width = 8;
+            canvas.height = 5;
+            const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'));
+            const url = URL.createObjectURL(jpeg);
+            try {
+                const image = new Image();
+                image.src = url;
+                await image.decode();
+                if (image.naturalWidth !== 8 || image.naturalHeight !== 5) return false;
+            } finally {
+                URL.revokeObjectURL(url);
+            }
+            const watchId = crypto.randomUUID();
+            let receive;
+            const arrived = new Promise(resolve => { receive = resolve; });
+            const unsubscribe = api.onFrame(frame => {
+                if (frame.watchId === watchId) receive(frame.state === 'offline' &&
+                    frame.profileId === 'desktop-fixture' && !frame.controlled && !frame.jpeg);
+            });
+            try {
+                if (!await api.watch(watchId, ['desktop-fixture'])) return false;
+                return await Promise.race([arrived, new Promise(resolve => setTimeout(() => resolve(false), 2500))]);
+            } finally {
+                unsubscribe();
+                await api.stop(watchId);
+            }
+        })()`);
+        if (!bridge) throw new Error('桌面预览通道未返回未运行状态');
+        await desktopPage.getByRole('button', { name: 'AI 工作台', exact: true }).click();
+        if (!await waitUntil(() => cdp.eval(`!!document.querySelector('.cb-dock .cb-empty-view')
+            && !document.querySelector('button[aria-label="AI 工作台"]')
+            && document.querySelector('.cb-dock button[aria-label="关闭工作台"]')?.getAttribute('aria-expanded') === 'true'`)))
+            throw new Error('工作台未打开或显示了非测试环境');
+        await desktopPage.mouse.move(0, 0);
+        await captureUiFixture(cdp, 'workbench-empty');
+        await desktopPage.locator('.cb-dock-toggle > svg').first().click();
+        if (!await waitUntil(() => cdp.eval(`!document.querySelector('.cb-dock')`)))
+            throw new Error('工作台未关闭');
+        record('WORKBENCH-01', '工作台开关与 Electron 预览通道，未运行的环境无画面', true);
+    } catch (error) {
+        await cdp.eval(`document.querySelector('.cb-dock button[aria-label="关闭工作台"]')?.click()`);
+        record('WORKBENCH-01', '工作台开关与 Electron 预览通道，未运行的环境无画面', false, error.message);
+    }
+}
+
+async function verifyWindowMaterials(cdp, reloadUI, desktopPage) {
     const originalTheme = await cdp.eval("window.electronAPI.settings.getSettings().then(s => s.theme || 'system')");
     const startsDark = await cdp.eval("document.documentElement.dataset.theme === 'dark'");
     const systemMedia = await cdp.eval(`({
@@ -798,6 +879,7 @@ async function verifyWindowMaterials(cdp, reloadUI) {
                 await captureUiFixture(cdp, `home-${theme}`);
             }
             if (theme === 'light') {
+                await verifyWorkbenchDesktop(cdp, desktopPage);
                 await cdp.send('Emulation.setDeviceMetricsOverride', {
                     width: 740, height: 640, deviceScaleFactor: 1, mobile: false,
                 });
@@ -1171,6 +1253,15 @@ async function main() {
             `defaultLocale=${initialLocale}, switchedLocale=${savedZhLocale}, onboarding=${onboardingReady}, primary=${primary}`,
         );
 
+        // The workbench bridge and empty view also work before any environment
+        // is provisioned. The full desktop suite still runs its normal checks.
+        if (desktopOnly && process.argv.includes('--workbench-only')) {
+            await verifyWorkbenchDesktop(cdp, desktopPage);
+            recordRendererErrors();
+            reportResults(['E2E-00', 'WORKBENCH-01', 'E2E-10'], 'Desktop workbench', electronStderr);
+            return;
+        }
+
         // Helper functions injected into page for reliable React UI interactions
         const injectHelpers = async () => {
             await cdp.eval(`
@@ -1277,17 +1368,17 @@ async function main() {
         await verifyNavigationHistory(cdp);
         await reloadUI();
         await verifyWorkspacePreferences(cdp, reloadUI);
-        await verifyWindowMaterials(cdp, reloadUI);
+        await verifyWindowMaterials(cdp, reloadUI, desktopPage);
 
         const sidebarLayoutOk = await cdp.eval(`(() => {
             const nav = document.querySelector('aside[aria-label="主导航"]');
-            const header = nav.querySelector('button[aria-label="环境"]');
+            const header = nav.querySelector('button[aria-label="全部环境"]');
             const all = nav.querySelector('button[title="全部环境"]');
             const group = nav.querySelector('button[title="测试组A"]');
             if (!header || !all || !group) return false;
             const aligned = Math.abs(all.lastElementChild.getBoundingClientRect().right
                 - group.lastElementChild.getBoundingClientRect().right) < 1;
-            return header.textContent.trim() === '环境' && aligned
+            return header === all && header.textContent.trim() === '全部环境2' && aligned
                 && header.getAttribute('aria-current') === 'page' && !header.hasAttribute('aria-expanded')
                 && all.getAttribute('aria-pressed') === 'true'
                 && nav.querySelectorAll('[aria-current="page"]').length === 1;
@@ -1298,7 +1389,7 @@ async function main() {
             const filters = nav.querySelector('[aria-label="筛选环境"]');
             const group = filters?.querySelector('button[title="测试组A"]')?.parentElement;
             const entries = [...nav.querySelectorAll('nav button')];
-            if (!group || entries.length !== 6) return false;
+            if (!group || entries.length !== 8 || !nav.querySelector('button[aria-label="操作日志"]')) return false;
             const before = entries.map(button => button.getBoundingClientRect().top);
             const extra = document.createElement('div');
             for (let i = 0; i < 40; i++) extra.append(group.cloneNode(true));
@@ -1320,20 +1411,26 @@ async function main() {
         const selectionMoved = await waitUntil(() => cdp.eval(`Boolean(
             document.querySelector('aside button[title="测试组A"][aria-pressed="true"]')
             && document.querySelectorAll('aside [aria-current="page"]').length === 1)`));
-        const environments = 'aside button[aria-label="环境"]';
+        const environments = 'aside button[aria-label="全部环境"]';
         const clickNav = selector => cdp.eval(`document.querySelector(${JSON.stringify(selector)})?.click()`);
         const toggleGroups = 'aside button[aria-label="环境分组"]';
         await clickNav(toggleGroups);
         await clickNav('aside button[aria-label="代理"]');
         await waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === '代理'`));
-        await clickNav(environments);
+        const stableLabel = await cdp.eval(`document.querySelector('${environments}')?.textContent.trim() === '全部环境2'`);
+        await clickNav('header button[aria-label="后退"]');
         const returnedToGroup = await waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === '测试组A'
             && document.querySelector('${toggleGroups}').getAttribute('aria-expanded') === 'false'
-            && Boolean(document.querySelector('aside button[title="测试组A"][aria-pressed="true"]'))`));
+            && !document.querySelector('aside button[title="测试组A"]')`));
 
         await captureUiFixture(cdp, 'sidebar-collapsed');
-        await clickNav('header button[aria-label="收起导航栏"]');
-        const rail = await waitUntil(() => cdp.eval(`document.querySelector('${environments}')?.getAttribute('aria-haspopup') === 'dialog'`));
+        await clickNav('header button[aria-label="前进"]');
+        await waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === '代理'`));
+        await clickNav(environments);
+        const clearedGroup = await waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === '全部环境'`));
+        await desktopPage.getByRole('button', { name: '收起导航栏', exact: true }).click();
+        const rail = await waitUntil(() => cdp.eval(`document.querySelector('${environments}')?.getAttribute('aria-haspopup') === 'dialog'
+            && document.querySelector('#main-navigation').offsetWidth <= 64`));
         await cdp.eval(`document.querySelector('${environments}').focus()`);
         await pressKey(cdp, 'Enter', 'Enter', 13, '\r');
         const flyout = await waitUntil(() => cdp.eval(`(() => {
@@ -1349,12 +1446,12 @@ async function main() {
         await pressKey(cdp, 'Escape', 'Escape', 27);
         const dismissed = await waitUntil(() => cdp.eval(`document.querySelector('${environments}')?.getAttribute('aria-expanded') === 'false'
             && document.activeElement === document.querySelector('${environments}')`));
-        await clickNav('header button[aria-label="展开导航栏"]');
+        await desktopPage.getByRole('button', { name: '展开导航栏', exact: true }).click();
         await clickNav('aside button[title="全部环境"]');
         await clickNav(toggleGroups);
-        const navChecks = { sidebarLayoutOk, fixedNavigation, selectionMoved, returnedToGroup, rail, flyout, selectedFromRail, dismissed };
+        const navChecks = { sidebarLayoutOk, fixedNavigation, selectionMoved, stableLabel, returnedToGroup, clearedGroup, rail, flyout, selectedFromRail, dismissed };
         const navFailures = Object.keys(navChecks).filter(step => !navChecks[step]);
-        record('E2E-02a', '侧栏计数对齐、当前分组唯一、从代理返回保留收起状态、折叠栏键盘选组',
+        record('E2E-02a', '侧栏对齐、全部环境入口稳定、折叠隐藏选中项、历史保留筛选、窄栏键盘选组',
             !navFailures.length, navFailures.join(', '));
 
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
@@ -1388,7 +1485,7 @@ async function main() {
         await cdp.eval(`document.querySelector('nav button[aria-label="代理"]')?.click()`);
         const proxyPageClosed = await waitUntil(() => cdp.eval(`document.querySelector('main h1')?.textContent === '代理'
             && !document.getElementById('unified-log-workspace')`));
-        await cdp.eval(`document.querySelector('nav button[aria-label="环境"]')?.click()`);
+        await cdp.eval(`document.querySelector('nav button[aria-label="全部环境"]')?.click()`);
         const stillOpen = await waitUntil(isDockOpen);
         await toggleDock();
         await reloadUI();
@@ -3048,7 +3145,7 @@ async function main() {
         let batchBarGapOk = false;
         let proxyLayoutUnclipped = false;
         try {
-            await cdp.eval(`document.querySelector('nav button[aria-label="环境"]')?.click()`);
+            await cdp.eval(`document.querySelector('nav button[aria-label="全部环境"]')?.click()`);
             await waitUntil(() =>
                 cdp.eval(`Boolean(document.querySelector('table[aria-label="环境列表"] tbody tr:not([aria-hidden="true"])'))`),
             );
@@ -3185,7 +3282,7 @@ async function main() {
         let backupValidationOk = false;
         let titleBarRunningPillOk = false;
         try {
-            await cdp.eval(`document.querySelector('nav button[aria-label="环境"]')?.click()`);
+            await cdp.eval(`document.querySelector('nav button[aria-label="全部环境"]')?.click()`);
             await waitUntil(() =>
                 cdp.eval(`Boolean(document.querySelector('table[aria-label="环境列表"]'))`),
             );
@@ -3690,7 +3787,7 @@ async function main() {
             };
             await toggleHealthSetting(true);
 
-            await cdp.eval(`document.querySelector('nav button[aria-label="环境"]')?.click()`);
+            await cdp.eval(`document.querySelector('nav button[aria-label="全部环境"]')?.click()`);
             await waitUntil(() =>
                 cdp.eval(`Boolean(document.querySelector('aside button[title="MultiGroup"]'))`),
             );
@@ -3746,7 +3843,7 @@ async function main() {
             await cdp.eval(`document.querySelector('[data-testid="settings-tab-privacy"]').click()`);
             await toggleHealthSetting(false);
 
-            await cdp.eval(`document.querySelector('nav button[aria-label="环境"]')?.click()`);
+            await cdp.eval(`document.querySelector('nav button[aria-label="全部环境"]')?.click()`);
             await waitUntil(() =>
                 cdp.eval(`Boolean(document.querySelector('table[aria-label="环境列表"] thead input[type="checkbox"]'))`),
             );
@@ -3755,11 +3852,20 @@ async function main() {
                 cdp.eval(`window.electronAPI.chromeEnvironments.getAll().then(list => list.filter(e => e.groupName === 'MultiGroup' && e.isRunning).length === 0)`),
                 12000,
             );
+            // Navigation can reset the group filter. Never use Select all for
+            // cleanup before checking the three specific disposable rows.
+            await desktopPage.locator('select[aria-label="筛选分组"]').selectOption('MultiGroup');
+            const onlyDisposable = await waitUntil(() => cdp.eval(`(() => {
+                const rows = document.querySelectorAll('table[aria-label="环境列表"] tbody tr[data-virtual-id]');
+                return rows.length === 3 && [...rows].every(row => /MultiWin 0[123]/.test(row.innerText));
+            })()`), 5000);
+            if (!onlyDisposable) throw new Error('MultiGroup cleanup did not isolate the disposable rows');
             await cdp.eval(`document.querySelector('table[aria-label="环境列表"] thead input[type="checkbox"]')?.click()`);
-            await waitUntil(() =>
+            const threeSelected = await waitUntil(() =>
                 cdp.eval(`(document.querySelector('[aria-label="批量操作栏"]')?.innerText || '').includes('已选 3 项')`),
                 5000,
             );
+            if (!threeSelected) throw new Error('Unexpected selection during MultiGroup cleanup');
             await cdp.eval(`window.__e2e.clickByText('移入回收站', '[aria-label="批量操作栏"] button')`);
             await waitUntil(() =>
                 cdp.eval(`window.electronAPI.chromeEnvironments.getAll().then(list => list.filter(e => e.groupName === 'MultiGroup').length === 0)`),
@@ -3794,7 +3900,7 @@ async function main() {
             let proxyLogDockControlsOk = false;
             let infoTipPopoverOk = false;
             try {
-                await cdp.eval(`document.querySelector('nav button[aria-label="环境"]')?.click()`);
+                await cdp.eval(`document.querySelector('nav button[aria-label="全部环境"]')?.click()`);
                 await waitUntil(() =>
                     cdp.eval(`Boolean(document.querySelector('aside[aria-label="主导航"]'))`),
                 );
@@ -3806,7 +3912,15 @@ async function main() {
                 const expandedAsideW = await cdp.eval(`document.querySelector('aside[aria-label="主导航"]').getBoundingClientRect().width`);
                 await cdp.eval(`document.querySelector('button[aria-label="收起导航栏"]')?.click()`);
                 const collapsedOk = await waitUntil(
-                    () => cdp.eval(`document.querySelector('aside[aria-label="主导航"]').getBoundingClientRect().width < ${Math.round(expandedAsideW) - 60}`),
+                    () => cdp.eval(`(() => {
+                        const bar = document.querySelector('header[aria-label="应用顶栏"]');
+                        const icon = bar.querySelector('img.mc-cabin-mark');
+                        const controls = [...bar.querySelectorAll('[aria-label="导航控件"] button')];
+                        return document.querySelector('#main-navigation').getBoundingClientRect().width < ${Math.round(expandedAsideW) - 60}
+                            && icon?.complete && icon.naturalWidth > 0
+                            && controls.map(el => el.getAttribute('aria-label')).join(',') === '展开导航栏,后退,前进,搜索与命令'
+                            && !document.querySelector('#main-navigation img, #main-navigation button[aria-label="搜索与命令"]');
+                    })()`),
                     3000,
                 );
                 await cdp.eval(`document.querySelector('button[aria-label="展开导航栏"]')?.click()`);
@@ -3819,21 +3933,25 @@ async function main() {
                 // 2) Brand, grouped navigation and keyboard order in the title bar.
                 titleBarLayoutOk = await cdp.eval(`(() => {
                     const bar = document.querySelector('header[aria-label="应用顶栏"]');
-                    const brand = Array.from(bar.querySelectorAll('span')).find(el => el.textContent === 'Cabin');
-                    const icon = brand?.previousElementSibling;
+                    const brand = bar.querySelector('[data-testid="workspace-location"]');
+                    const icon = document.querySelector('#main-navigation img.mc-cabin-mark');
                     const group = bar.querySelector('[role="group"][aria-label="导航控件"]');
                     const controls = Array.from(group?.querySelectorAll('button') || []);
                     if (!(icon instanceof HTMLImageElement) || !icon.complete || !icon.naturalWidth ||
-                        controls.map(el => el.getAttribute('aria-label')).join(',') !== '收起导航栏,后退,前进,搜索与命令') return false;
-                    const rects = [icon, brand, ...controls].map(el => el.getBoundingClientRect());
+                        icon.nextElementSibling?.textContent !== 'Cabin' || bar.querySelector('img.mc-cabin-mark') ||
+                        brand?.querySelector('span')?.textContent !== 'Cabin' || !brand.textContent.includes('浏览器环境') ||
+                        !document.querySelector('#main-navigation button[aria-label="搜索与命令"]') ||
+                        document.querySelectorAll('button[aria-controls="main-navigation"]').length !== 1 ||
+                        controls.map(el => el.getAttribute('aria-label')).join(',') !== '收起导航栏,后退,前进') return false;
+                    const rects = [...controls, brand].map(el => el.getBoundingClientRect());
                     if (${process.platform !== 'darwin'}) {
-                        const navIcon = document.querySelector('#main-navigation button[aria-label="环境"] > span[aria-hidden="true"] > svg');
+                        const navIcon = document.querySelector('#main-navigation button[aria-label="全部环境"] > span[aria-hidden="true"] > svg');
                         if (!navIcon) throw new Error('Expanded sidebar environment icon is missing');
                         const navRect = navIcon.getBoundingClientRect();
-                        const brandX = rects[0].left + rects[0].width / 2;
+                        const toggleX = rects[0].left + rects[0].width / 2;
                         const navX = navRect.left + navRect.width / 2;
-                        if (Math.abs(brandX - navX) > 2) {
-                            throw new Error('Icon centers differ: title bar x=' + brandX + ', sidebar x=' + navX);
+                        if (Math.abs(toggleX - navX) > 2) {
+                            throw new Error('Icon centers differ: title bar x=' + toggleX + ', sidebar x=' + navX);
                         }
                     }
                     const middle = r => r.top + r.height / 2;
@@ -3862,7 +3980,7 @@ async function main() {
                     focusedLabels.push(await cdp.eval(`document.activeElement?.getAttribute('aria-label')`));
                 }
                 titleBarTabOrderOk = Boolean(historyReady && focusedLabels.join(',') === '后退,前进');
-                await cdp.eval(`document.querySelector('aside button[aria-label="环境"]').click()`);
+                await cdp.eval(`document.querySelector('aside button[aria-label="全部环境"]').click()`);
 
                 // Inspect the visible labels themselves, including inherited and button font sizes.
                 statusBarMetaOk = await cdp.eval(`(() => {
@@ -4074,23 +4192,31 @@ async function main() {
             let envBatchMoveAndProxyOk = false;
             let envSingleDeleteConfirmOk = false;
             try {
-                await cdp.eval(`document.querySelector('nav button[aria-label="环境"]')?.click()`);
-                await waitUntil(() => cdp.eval(`Boolean(document.querySelector('aside button[title="全部环境"]'))`));
-                await cdp.eval(`document.querySelector('aside button[title="全部环境"]')?.click()`);
-                await waitUntil(() =>
-                    cdp.eval(`document.querySelectorAll('table[aria-label="环境列表"] tbody tr:not([aria-hidden="true"])').length >= 2`),
-                );
+                await desktopPage.keyboard.press('Escape');
+                await desktopPage.locator('nav button[title="全部环境"]').click({ timeout: 5000 });
+                // The navigation history can restore the now empty MultiGroup.
+                await desktopPage.locator('select[aria-label="筛选分组"]').selectOption('用户分组', { timeout: 4000 });
+                const profileRows = desktopPage.locator('table[aria-label="环境列表"] tbody tr:not([aria-hidden="true"])');
+                await profileRows.nth(1).waitFor({ state: 'visible', timeout: 5000 }).catch(async () => {
+                    const counts = await desktopPage.evaluate(async () => {
+                        const profiles = await window.electronAPI.chromeEnvironments.getAll();
+                        return {
+                            total: profiles.length, beta: profiles.some(p => p.name === '测试环境Beta'),
+                            search: !!document.querySelector('input[aria-label="搜索环境"]')?.value,
+                            rows: document.querySelectorAll('tr[data-virtual-id]').length,
+                        };
+                    });
+                    throw new Error('Expected profile fixtures ' + JSON.stringify(counts));
+                });
 
                 // 1) Search filter -> empty state -> '清空筛选条件'
-                await cdp.eval(`(() => {
-                    const input = document.querySelector('input[placeholder*="搜索环境"]');
-                    if (input) window.__e2e.setReactValue(input, 'NO_SUCH_ENV_ZZZ_999');
-                })()`);
+                const search = desktopPage.getByRole('textbox', { name: '搜索环境', exact: true });
+                await search.fill('NO_SUCH_ENV_ZZZ_999', { timeout: 4000 });
                 const emptyFilterShown = await waitUntil(
                     () => cdp.eval(`window.__e2e.bodyText().includes('未找到匹配的环境')`),
                     3000,
                 );
-                await cdp.eval(`window.__e2e.clickExact('清空筛选条件', 'main button')`);
+                await desktopPage.getByRole('button', { name: '清空筛选条件', exact: true }).click({ timeout: 4000 });
                 const restoredRowsAfterReset = await waitUntil(
                     () => cdp.eval(`document.querySelectorAll('table[aria-label="环境列表"] tbody tr:not([aria-hidden="true"])').length >= 2`),
                     3000,
@@ -4110,20 +4236,15 @@ async function main() {
                 envSortMenuOk = Boolean(sortRestored);
 
                 // 3) Details Panel: TagEditor add #vip & #us + Notes edit + '保存更改'
-                await cdp.eval(`(() => {
-                    const row = Array.from(document.querySelectorAll('table[aria-label="环境列表"] tbody tr:not([aria-hidden="true"])')).find(r => (r.innerText || '').includes('测试环境Beta'));
-                    row?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-                })()`);
-                await waitUntil(() => cdp.eval(`Boolean(document.querySelector('[data-details-panel]'))`), 4000);
-                await cdp.eval(`(() => {
-                    const panel = document.querySelector('[data-details-panel]');
-                    const tagInput = panel?.querySelector('input[placeholder*="标签"], input[placeholder*="tag"]');
-                    if (tagInput) {
-                        window.__e2e.setReactValue(tagInput, 'vip, us,');
-                    }
-                    const notesTa = panel?.querySelector('textarea');
-                    if (notesTa) window.__e2e.setReactValue(notesTa, 'E2E-16 details saved note');
-                })()`);
+                const betaRow = profileRows.filter({ hasText: '测试环境Beta' }).first();
+                await betaRow.getByText('测试环境Beta', { exact: true }).first().dblclick({ timeout: 4000 });
+                const details = desktopPage.locator('aside[aria-label="环境详情"]');
+                const tagField = details.locator('input[placeholder*="标签"]');
+                for (const tag of ['vip', 'us']) {
+                    await tagField.fill(tag, { timeout: 4000 });
+                    await tagField.press('Enter');
+                }
+                await details.locator('textarea').fill('E2E-16 details saved note', { timeout: 4000 });
                 await waitUntil(
                     () => cdp.eval(`(document.querySelector('[data-details-panel]')?.innerText || '').includes('#vip') && (document.querySelector('[data-details-panel]')?.innerText || '').includes('保存更改')`),
                     3000,
@@ -4139,7 +4260,7 @@ async function main() {
                     document.querySelector('[data-details-panel] textarea')?.value === 'E2E-16 details saved note'
                 )`), 5000);
                 await cdp.eval(`window.electronAPI.chromeEnvironments.close(${JSON.stringify(refreshId)})`);
-                await cdp.eval(`window.__e2e.clickExact('保存更改', '[data-details-panel] button')`);
+                await details.getByRole('button', { name: '保存更改', exact: true }).click({ timeout: 5000 });
                 envDetailsTagSaveOk = refreshedWithDraft && await waitUntil(
                     () => cdp.eval(`window.electronAPI.chromeEnvironments.getAll().then(list => {
                         const beta = list.find(e => e.name === '测试环境Beta');
@@ -4151,12 +4272,11 @@ async function main() {
                 await waitUntil(() => cdp.eval(`!document.querySelector('[data-details-panel]')`), 3000);
 
                 // 4) Tag Filter Popover ('标签') + AND/OR toggle + clear
-                const tagBtnFound = await waitUntil(
-                    () => cdp.eval(`window.__e2e.clickByText('标签', 'main button')`),
-                    3000,
-                );
-                if (tagBtnFound) {
-                    await waitUntil(() => cdp.eval(`window.__e2e.clickByText('#vip', 'button')`), 3000);
+                const tagFilter = desktopPage.getByRole('button', { name: '标签', exact: true });
+                await tagFilter.click({ timeout: 4000 });
+                {
+                    await desktopPage.getByRole('button', { name: /#vip/ }).first().click({ timeout: 4000 });
+                    await desktopPage.keyboard.press('Escape');
                     const activeBarVisible = await waitUntil(
                         () => cdp.eval(`Boolean(document.querySelector('[aria-label="已启用标签筛选"]'))`),
                         3000,

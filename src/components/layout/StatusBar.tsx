@@ -20,18 +20,19 @@ interface StatusBarProps {
 
 const useStyles = makeStyles({
     root: {
-        height: '32px',
+        height: '36px',
         minHeight: '32px',
         flexShrink: 0,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: '12px',
-        padding: '0 14px 0 20px',
-        backgroundColor: 'var(--glass-card-inner)',
+        padding: '0 var(--mc-workspace-inset)',
+        backgroundColor: 'var(--glass-workspace)',
         borderTop: '1px solid var(--glass-border)',
         fontSize: tokens.fontSizeBase200,
-        color: tokens.colorNeutralForeground2,
+        color: tokens.colorNeutralForeground3,
+        '@media (max-height: 850px)': { height: '32px' },
     },
     left: {
         minWidth: 0,
@@ -168,10 +169,7 @@ const StatusBar: React.FC<StatusBarProps> = ({
                         type="button"
                         aria-expanded={logOpen}
                         aria-controls={logOpen ? 'unified-log-workspace' : undefined}
-                        className={mergeClasses(
-                            styles.logButton,
-                            logOpen && styles.logButtonOpen,
-                        )}
+                        className={mergeClasses(styles.logButton, logOpen && styles.logButtonOpen)}
                         onClick={onToggleLog}
                     >
                         <TextBulletListSquareRegular style={{ fontSize: '14px' }} />
@@ -186,7 +184,10 @@ const StatusBar: React.FC<StatusBarProps> = ({
                         <button
                             type="button"
                             className={styles.errorCountBtn}
-                            style={{ color: tokens.colorStatusDangerForeground1, backgroundColor: tokens.colorStatusDangerBackground1 }}
+                            style={{
+                                color: tokens.colorStatusDangerForeground1,
+                                backgroundColor: tokens.colorStatusDangerBackground1,
+                            }}
                             onClick={onJumpToErrorLog}
                             aria-label={
                                 isEn
@@ -203,29 +204,20 @@ const StatusBar: React.FC<StatusBarProps> = ({
                         </button>
                     )}
                 </div>
-                <span
-                    className={mergeClasses(styles.divider, styles.coreStatus)}
-                    aria-hidden="true"
-                />
+                <span className={mergeClasses(styles.divider, styles.coreStatus)} aria-hidden="true" />
                 <span
                     className={mergeClasses(
                         styles.coreWrap,
                         styles.coreStatus,
-                        Boolean(coreInfo && !coreInfo.available) &&
-                            styles.coreUnavailable,
+                        Boolean(coreInfo && !coreInfo.available) && styles.coreUnavailable,
                     )}
-                    title={
-                        coreInfo?.configDirectory ||
-                        t('sing-box 核心状态', 'sing-box core status')
-                    }
+                    title={coreInfo?.configDirectory || t('sing-box 核心状态', 'sing-box core status')}
                 >
                     {coreInfo && (
                         <span
                             className={mergeClasses(
                                 styles.dot,
-                                coreInfo.available
-                                    ? styles.dotGreen
-                                    : styles.dotRed,
+                                coreInfo.available ? styles.dotGreen : styles.dotRed,
                             )}
                         />
                     )}

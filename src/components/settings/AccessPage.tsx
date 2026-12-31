@@ -70,11 +70,11 @@ const useStyles = makeStyles({
     },
 });
 
-export default function AccessPage() {
+export default function AccessPage({ initialSessions = false }: { initialSessions?: boolean }) {
     const { t } = useI18n();
     const { state } = useEnvironment();
     const styles = useStyles();
-    const [section, setSection] = useState('connection');
+    const [section, setSection] = useState(initialSessions ? 'sessions' : 'connection');
     const [sessions, setSessions] = useState<AutomationSession[]>([]);
     const [client, setClient] = useState('codex');
     const [selected, setSelected] = useState('');

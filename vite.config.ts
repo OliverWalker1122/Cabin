@@ -31,6 +31,13 @@ export default defineConfig({
                     'react-vendor': ['react', 'react-dom'],
                     'fluent-icons': ['@fluentui/react-icons'],
                     'fluent-components': ['@fluentui/react-components'],
+                    // Keep the workspace a static dependency. An open desktop
+                    // must remain navigable after the on-disk build is replaced.
+                    workspace: [
+                        './src/components/environments/EnvironmentsPage.tsx',
+                        './src/components/environments/ProfileImportDialog.tsx',
+                        './src/components/layout/AiWorkbench.tsx',
+                    ],
                 },
             },
         },

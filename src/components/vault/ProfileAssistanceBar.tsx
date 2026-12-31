@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Button, makeStyles, tokens } from '@fluentui/react-components';
-import { HandLeft20Regular } from '@fluentui/react-icons';
+import { HandLeft20Regular, ShieldTaskRegular } from '@fluentui/react-icons';
 import { useI18n } from '../../i18n';
 import DesktopFillDialog from './DesktopFillDialog';
 import AssistanceMeta from './AssistanceMeta';
@@ -8,6 +9,7 @@ import { vaultError } from './vaultFields';
 import { environmentApi, profileAssistanceApi } from '../../services';
 import type { ChromeEnvironment } from '../../types';
 import type { AssistanceRequest, VaultKind } from '../../types/vault';
+import { canReviewFill } from '../../utils/assistanceStatus';
 
 const useStyles = makeStyles({
     bar: {
@@ -34,39 +36,26 @@ interface Props {
     profiles: ChromeEnvironment[];
     onOpenVault: (kind: VaultKind) => void;
     inVault: boolean;
+    requests: AssistanceRequest[];
+    intent: { requestId: string } | null;
+    host: HTMLDivElement | null;
 }
 
-export default function ProfileAssistanceBar({ profiles, onOpenVault, inVault }: Props) {
+export default function ProfileAssistanceBar({ profiles, onOpenVault, inVault, requests, intent, host }: Props) {
     const { t } = useI18n();
     const styles = useStyles();
-    const [requests, setRequests] = useState<AssistanceRequest[]>([]);
     const [error, setError] = useState('');
     const [review, setReview] = useState('');
     const [selected, setSelected] = useState('');
     const current = requests.find((item) => item.requestId === selected) || requests[0];
-    const canReview =
-        !!current?.origin &&
-        !current.filled &&
-        !current.writing &&
-        !current.expired &&
-        !current.uncertain;
+    const canReview = canReviewFill(current);
     const api = profileAssistanceApi.desktop();
 
     useEffect(() => {
-        if (!api) return;
-        let generation = 0;
-        const refresh = async () => {
-            const version = ++generation;
-            const result = await api.pending().catch(() => []);
-            if (version === generation) setRequests(result);
-        };
-        const unsubscribe = profileAssistanceApi.onChange(refresh);
-        void refresh();
-        return () => {
-            ++generation;
-            unsubscribe();
-        };
-    }, [api]);
+        if (!intent) return;
+        setSelected(intent.requestId);
+        setReview(intent.requestId);
+    }, [intent]);
 
     const currentId = current?.requestId;
     useEffect(() => setError(''), [currentId]);
@@ -106,11 +95,12 @@ export default function ProfileAssistanceBar({ profiles, onOpenVault, inVault }:
             setError(t('请手动切换到对应浏览器窗口。', 'Switch to the browser window manually.'));
     };
 
-    return (
-        <aside className={styles.bar} aria-label={t('本人处理', 'User assistance')}>
-            <HandLeft20Regular />
+    const controls = (
+        <aside className={host ? 'cb-request cb-assistance' : styles.bar} aria-label={t('本人处理', 'User assistance')}>
+            {!host && <HandLeft20Regular />}
             <div className={styles.message} role="status">
                 <strong>
+                    {host && <ShieldTaskRegular />}
                     {label} ·{' '}
                     {current.focusActive
                         ? t(
@@ -131,6 +121,7 @@ export default function ProfileAssistanceBar({ profiles, onOpenVault, inVault }:
                                 )
                               : reason}
                 </strong>
+                {host && current.origin && <div className="cb-origin">{current.origin}</div>}
                 <AssistanceMeta request={current} />
                 {current.uncertain && current.issue && current.issue !== 'form_changed' && (
                     <div className={styles.detail}>
@@ -217,6 +208,11 @@ export default function ProfileAssistanceBar({ profiles, onOpenVault, inVault }:
                             : t('已处理，继续', 'Done, resume')}
                     </Button>
                 )}
+        </aside>
+    );
+    return (
+        <>
+            {host ? createPortal(controls, host) : controls}
             {canReview && current.requestId === review && (
                 <DesktopFillDialog
                     key={current.requestId}
@@ -226,6 +222,6 @@ export default function ProfileAssistanceBar({ profiles, onOpenVault, inVault }:
                     onFilled={() => setReview('')}
                 />
             )}
-        </aside>
+        </>
     );
 }

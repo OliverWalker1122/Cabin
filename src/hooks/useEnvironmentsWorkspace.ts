@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type {
+    AutomationSession,
     ChromeEnvironment,
     DisplayOption,
     ManagedProxy,
@@ -9,6 +10,7 @@ import type {
     RunningResourceStats,
     WindowArrangeMode,
 } from '../types';
+import type { AssistanceRequest } from '../types/vault';
 import { environmentApi, kernelApi } from '../services';
 import { useNotification } from '../contexts/NotificationContext';
 import { useI18n } from '../i18n';
@@ -60,6 +62,7 @@ function loadSavedOptionalColumns(): OptionalEnvColumn[] {
 
 export type EnvSortKey = 'lastUsed' | 'createdAt' | 'name';
 export type EnvSortOrder = 'asc' | 'desc';
+export type EnvStatusFilter = RunStatus | 'connected' | 'proxyIssue';
 
 export interface EnvContextMenuState {
     env: ChromeEnvironment;
@@ -71,13 +74,13 @@ export interface UseEnvironmentsWorkspaceParams {
     environments: ChromeEnvironment[];
     allEnvironments?: ChromeEnvironment[];
     managedProxies: ManagedProxy[];
+    sessions: AutomationSession[];
+    requests: AssistanceRequest[];
     selectedEnvId: string | null;
     onSelectEnv: (id: string | null) => void;
     onToggleDetails: (open?: boolean) => void;
     onLaunch: (id: string) => Promise<boolean>;
-    onBatchLaunch?: (
-        ids: string[],
-    ) => Promise<{
+    onBatchLaunch?: (ids: string[]) => Promise<{
         launchedCount: number;
         deferredCount: number;
         failedCount: number;
@@ -90,6 +93,8 @@ export function useEnvironmentsWorkspace({
     environments,
     allEnvironments,
     managedProxies,
+    sessions,
+    requests,
     selectedEnvId,
     onSelectEnv,
     onToggleDetails,
@@ -102,18 +107,16 @@ export function useEnvironmentsWorkspace({
     const { showNotification } = useNotification();
 
     const [search, setSearch] = useState('');
-    const [statusFilter, setStatusFilter] = useState<RunStatus>('all');
+    const [statusFilter, setStatusFilter] = useState<EnvStatusFilter>('all');
     const [selectedTags, setSelectedTags] = useState<string[]>([]);
     const [tagFilterMode, setTagFilterMode] = useState<TagFilterMode>('all');
-    const [resourceStats, setResourceStats] =
-        useState<RunningResourceStats | null>(null);
+    const [resourceStats, setResourceStats] = useState<RunningResourceStats | null>(null);
     const [closeAllConfirmOpen, setCloseAllConfirmOpen] = useState(false);
     const [closingAll, setClosingAll] = useState(false);
     const [consoleDocked, setConsoleDocked] = useState(false);
     const [displays, setDisplays] = useState<DisplayOption[]>([]);
     const [targetDisplayId, setTargetDisplayId] = useState<number | null>(null);
-    const [contextMenu, setContextMenu] =
-        useState<EnvContextMenuState | null>(null);
+    const [contextMenu, setContextMenu] = useState<EnvContextMenuState | null>(null);
 
     const refreshDisplays = React.useCallback(async () => {
         try {
@@ -123,9 +126,7 @@ export function useEnvironmentsWorkspace({
                     JSON.stringify(prev) === JSON.stringify(list) ? prev : list,
                 );
                 setTargetDisplayId((prev) =>
-                    prev !== null && list.some((d) => d.id === prev)
-                        ? prev
-                        : null,
+                    prev !== null && list.some((d) => d.id === prev) ? prev : null,
                 );
             }
         } catch {
@@ -137,12 +138,10 @@ export function useEnvironmentsWorkspace({
         void refreshDisplays();
     }, [refreshDisplays]);
 
-
     const [sortBy, setSortBy] = useSavedTableValue<EnvSortKey>(
         'multichrome.env.sortBy',
         'lastUsed',
-        (value): value is EnvSortKey =>
-            ['lastUsed', 'createdAt', 'name'].includes(value as string),
+        (value): value is EnvSortKey => ['lastUsed', 'createdAt', 'name'].includes(value as string),
     );
     const [sortOrder, setSortOrder] = useSavedTableValue<EnvSortOrder>(
         'multichrome.env.sortOrder',
@@ -152,32 +151,27 @@ export function useEnvironmentsWorkspace({
     const [nameWidth, setNameWidth] = useSavedTableValue(
         'multichrome.env.nameWidth',
         196,
-        (value): value is number =>
-            typeof value === 'number' && value >= 160 && value <= 480,
+        (value): value is number => typeof value === 'number' && value >= 160 && value <= 480,
     );
     const [groupWidth, setGroupWidth] = useSavedTableValue(
-        'multichrome.env.groupWidth', 124,
+        'multichrome.env.groupWidth',
+        124,
         (value): value is number => typeof value === 'number' && value >= 88 && value <= 480,
     );
     const [proxyWidth, setProxyWidth] = useSavedTableValue(
         'multichrome.env.proxyWidth',
         184,
-        (value): value is number =>
-            typeof value === 'number' && value >= 150 && value <= 480,
+        (value): value is number => typeof value === 'number' && value >= 150 && value <= 480,
     );
-    const [optionalColumns, setOptionalColumns] = useState<OptionalEnvColumn[]>(
-        loadSavedOptionalColumns,
-    );
-    const [deleteTarget, setDeleteTarget] = useState<ChromeEnvironment | null>(
-        null,
-    );
+    const [optionalColumns, setOptionalColumns] =
+        useState<OptionalEnvColumn[]>(loadSavedOptionalColumns);
+    const [deleteTarget, setDeleteTarget] = useState<ChromeEnvironment | null>(null);
     const [healthTargetId, setHealthTargetId] = useState<string | null>(null);
     const [cookieTransfer, setCookieTransfer] = useState<{
         env: ChromeEnvironment;
         mode: 'import' | 'export';
     } | null>(null);
-    const [humanTypingEnv, setHumanTypingEnv] =
-        useState<ChromeEnvironment | null>(null);
+    const [humanTypingEnv, setHumanTypingEnv] = useState<ChromeEnvironment | null>(null);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [batchBusy, setBatchBusy] = useState(false);
     const [tilingWindows, setTilingWindows] = useState(false);
@@ -189,16 +183,46 @@ export function useEnvironmentsWorkspace({
         return map;
     }, [managedProxies]);
 
+    const requestByProfile = useMemo(
+        () => new Map(requests.map((request) => [request.profileId, request])),
+        [requests],
+    );
+    // Count profiles rather than sockets. A client label is only a hint.
+    const clientsByProfile = useMemo(() => {
+        const clients = new Map<string, string>();
+        for (const session of sessions) {
+            if (requestByProfile.get(session.profileId)?.protected) continue;
+            clients.set(session.profileId, session.client || 'CDP');
+        }
+        const scoped = new Map<string, string>();
+        for (const env of environments) {
+            const client = clients.get(env.id);
+            if (env.isRunning && client) scoped.set(env.id, client);
+        }
+        return scoped;
+    }, [environments, requestByProfile, sessions]);
+
+    const proxyIssueIds = useMemo(() => {
+        const affected = new Set<string>();
+        for (const env of environments) {
+            if (!env.proxyId) continue;
+            const proxy = proxyMap.get(env.proxyId);
+            if (
+                !proxy ||
+                proxy.status === 'error' ||
+                proxy.subscriptionState === 'missing' ||
+                (proxy.status === 'running' && proxy.exitInfo?.status === 'error')
+            )
+                affected.add(env.id);
+        }
+        return affected;
+    }, [environments, proxyMap]);
+
     const toggleOptionalColumn = (col: OptionalEnvColumn) => {
         setOptionalColumns((prev) => {
-            const next = prev.includes(col)
-                ? prev.filter((item) => item !== col)
-                : [...prev, col];
+            const next = prev.includes(col) ? prev.filter((item) => item !== col) : [...prev, col];
             try {
-                window.localStorage.setItem(
-                    COLUMNS_STORAGE_KEY,
-                    JSON.stringify(next),
-                );
+                window.localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(next));
             } catch {
                 // Ignore storage write failures
             }
@@ -240,10 +264,7 @@ export function useEnvironmentsWorkspace({
         return () => {
             cancelled = true;
             window.clearInterval(timer);
-            document.removeEventListener(
-                'visibilitychange',
-                handleVisibilityChange,
-            );
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
         };
     }, [allRunningCount]);
 
@@ -255,9 +276,7 @@ export function useEnvironmentsWorkspace({
         try {
             const rawResult = await environmentApi.closeAll();
             const closedCount =
-                typeof rawResult === 'number'
-                    ? rawResult
-                    : Number(rawResult?.closedCount) || 0;
+                typeof rawResult === 'number' ? rawResult : Number(rawResult?.closedCount) || 0;
             const failedCount =
                 typeof rawResult === 'object' && rawResult !== null
                     ? Number(rawResult.failedCount) || 0
@@ -275,7 +294,10 @@ export function useEnvironmentsWorkspace({
                           ? `Closed all ${closedCount} running profile(s)`
                           : `已关闭全部 ${closedCount} 个运行中环境`
                     : failedCount > 0
-                      ? t(`关闭失败：${failedCount} 个环境仍需检查`, `Failed to close ${failedCount} profiles`)
+                      ? t(
+                            `关闭失败：${failedCount} 个环境仍需检查`,
+                            `Failed to close ${failedCount} profiles`,
+                        )
                       : t('当前没有运行中的环境', 'No running profiles'),
             );
         } catch (error) {
@@ -305,17 +327,12 @@ export function useEnvironmentsWorkspace({
         return map;
     }, [effectiveAllEnvironments]);
 
-    const tagStats = useMemo(
-        () => collectTagStats(environments),
-        [environments],
-    );
+    const tagStats = useMemo(() => collectTagStats(environments), [environments]);
 
     const toggleTagFilter = (tag: string) => {
         const targetKey = tag.toLowerCase();
         setSelectedTags((prev) => {
-            const exists = prev.some(
-                (item) => item.toLowerCase() === targetKey,
-            );
+            const exists = prev.some((item) => item.toLowerCase() === targetKey);
             if (exists) {
                 return prev.filter((item) => item.toLowerCase() !== targetKey);
             }
@@ -323,32 +340,46 @@ export function useEnvironmentsWorkspace({
         });
     };
 
+    // Session duration updates need not re-sort unrelated views.
+    const statusScope =
+        statusFilter === 'connected'
+            ? clientsByProfile
+            : statusFilter === 'proxyIssue'
+              ? proxyIssueIds
+              : undefined;
     const filtered = useMemo(() => {
         const keyword = search.trim().toLowerCase();
-        const byStatus =
-            statusFilter === 'running'
-                ? environments.filter((env) => env.isRunning)
-                : statusFilter === 'stopped'
-                  ? environments.filter((env) => !env.isRunning)
-                  : environments;
+        const byStatus = statusScope
+            ? environments.filter((env) => statusScope.has(env.id))
+            : statusFilter === 'running'
+              ? environments.filter((env) => env.isRunning)
+              : statusFilter === 'stopped'
+                ? environments.filter((env) => !env.isRunning)
+                : environments;
         const byTags =
             selectedTags.length > 0
-                ? byStatus.filter((env) =>
-                      matchesTagFilter(env.tags, selectedTags, tagFilterMode),
-                  )
+                ? byStatus.filter((env) => matchesTagFilter(env.tags, selectedTags, tagFilterMode))
                 : byStatus;
         const matched = keyword
             ? byTags.filter((env) => {
-                  const proxyName = env.proxyId
-                      ? proxyMap.get(env.proxyId)?.name || ''
-                      : '';
+                  const proxy = env.proxyId ? proxyMap.get(env.proxyId) : undefined;
+                  const exit =
+                      proxy?.status === 'running' && proxy.exitInfo?.status === 'ready'
+                          ? proxy.exitInfo
+                          : undefined;
                   return [
                       env.name,
                       env.groupName,
                       env.notes,
                       env.proxyLabel,
                       env.proxy,
-                      proxyName,
+                      proxy?.name,
+                      exit?.ip,
+                      exit?.ipv6,
+                      exit?.country,
+                      exit?.countryCode,
+                      exit?.region,
+                      exit?.city,
                       env.id,
                       ...(env.tags || []),
                   ]
@@ -362,13 +393,9 @@ export function useEnvironmentsWorkspace({
             if (sortBy === 'name') {
                 cmp = a.name.localeCompare(b.name, 'zh-CN');
             } else if (sortBy === 'createdAt') {
-                cmp =
-                    new Date(a.createdAt || 0).getTime() -
-                    new Date(b.createdAt || 0).getTime();
+                cmp = new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
             } else {
-                cmp =
-                    new Date(a.lastUsed || 0).getTime() -
-                    new Date(b.lastUsed || 0).getTime();
+                cmp = new Date(a.lastUsed || 0).getTime() - new Date(b.lastUsed || 0).getTime();
             }
             return sortOrder === 'desc' ? -cmp : cmp;
         });
@@ -376,6 +403,7 @@ export function useEnvironmentsWorkspace({
         environments,
         search,
         statusFilter,
+        statusScope,
         selectedTags,
         tagFilterMode,
         sortBy,
@@ -397,7 +425,7 @@ export function useEnvironmentsWorkspace({
         isVirtualized,
         scrollToIndex,
     } = useVirtualRows(filtered, {
-        rowHeight: 50,
+        rowHeight: 58,
         overscan: 8,
         threshold: 80,
     });
@@ -408,7 +436,6 @@ export function useEnvironmentsWorkspace({
         () => onToggleDetails(true),
         scrollToIndex,
     );
-
 
     const handleRunToggle = async (env: ChromeEnvironment) => {
         if (busyId) return;
@@ -424,10 +451,7 @@ export function useEnvironmentsWorkspace({
         }
     };
 
-    const openContextMenu = (
-        event: React.MouseEvent,
-        env: ChromeEnvironment,
-    ) => {
+    const openContextMenu = (event: React.MouseEvent, env: ChromeEnvironment) => {
         event.preventDefault();
         onSelectEnv(env.id);
         const row = event.currentTarget as HTMLElement;
@@ -453,8 +477,7 @@ export function useEnvironmentsWorkspace({
     const toggleSelectAllFiltered = () => {
         const filteredIds = filtered.map((item) => item.id);
         const allSelected =
-            filteredIds.length > 0 &&
-            filteredIds.every((id) => selectedIds.has(id));
+            filteredIds.length > 0 && filteredIds.every((id) => selectedIds.has(id));
         if (allSelected) {
             setSelectedIds((prev) => {
                 const next = new Set(prev);
@@ -504,9 +527,7 @@ export function useEnvironmentsWorkspace({
             if (launched > 0) {
                 showNotification(
                     'success',
-                    isEn
-                        ? `Launched ${launched} profile(s)`
-                        : `已启动 ${launched} 个环境`,
+                    isEn ? `Launched ${launched} profile(s)` : `已启动 ${launched} 个环境`,
                 );
             }
         } finally {
@@ -516,9 +537,7 @@ export function useEnvironmentsWorkspace({
 
     const handleBatchStopSelected = async () => {
         if (batchBusy || activeSelectedIds.length === 0) return;
-        const targets = environments.filter(
-            (e) => activeSelectedIds.includes(e.id) && e.isRunning,
-        );
+        const targets = environments.filter((e) => activeSelectedIds.includes(e.id) && e.isRunning);
         if (targets.length === 0) return;
         setBatchBusy(true);
         try {
@@ -534,8 +553,10 @@ export function useEnvironmentsWorkspace({
             const stopped = results.filter(Boolean).length;
             showNotification(
                 stopped === targets.length ? 'success' : stopped ? 'warning' : 'error',
-                t(`已关闭 ${stopped} 个环境，失败 ${targets.length - stopped} 个`,
-                  `Stopped ${stopped} profiles, ${targets.length - stopped} failed`),
+                t(
+                    `已关闭 ${stopped} 个环境，失败 ${targets.length - stopped} 个`,
+                    `Stopped ${stopped} profiles, ${targets.length - stopped} failed`,
+                ),
             );
         } finally {
             setBatchBusy(false);
@@ -586,9 +607,7 @@ export function useEnvironmentsWorkspace({
         } catch (err) {
             showNotification(
                 'error',
-                err instanceof Error
-                    ? err.message
-                    : t('批量操作失败', 'Batch action failed'),
+                err instanceof Error ? err.message : t('批量操作失败', 'Batch action failed'),
             );
         } finally {
             setBatchBusy(false);
@@ -600,24 +619,17 @@ export function useEnvironmentsWorkspace({
         envIds?: string[],
         explicitDisplayId?: number | null,
     ) => {
-        if (
-            tilingWindows ||
-            (allRunningCount === 0 && mode !== 'reset-app-window')
-        ) {
+        if (tilingWindows || (allRunningCount === 0 && mode !== 'reset-app-window')) {
             return;
         }
         setTilingWindows(true);
         try {
             const chosenDisplay =
-                explicitDisplayId !== undefined
-                    ? explicitDisplayId
-                    : targetDisplayId;
+                explicitDisplayId !== undefined ? explicitDisplayId : targetDisplayId;
             const res = await environmentApi.tileWindows({
                 mode,
                 envIds,
-                ...(typeof chosenDisplay === 'number'
-                    ? { displayId: chosenDisplay }
-                    : {}),
+                ...(typeof chosenDisplay === 'number' ? { displayId: chosenDisplay } : {}),
             });
             if (typeof res.consoleDocked === 'boolean') {
                 setConsoleDocked(res.consoleDocked);
@@ -651,18 +663,12 @@ export function useEnvironmentsWorkspace({
                         : `已阶梯层叠 ${n} 个运行中窗口`;
                 }
                 if (mode === 'minimize') {
-                    return isEn
-                        ? `Minimized ${n} running window(s)`
-                        : `已最小化 ${n} 个运行中窗口`;
+                    return isEn ? `Minimized ${n} running window(s)` : `已最小化 ${n} 个运行中窗口`;
                 }
                 if (mode === 'restore') {
-                    return isEn
-                        ? `Restored ${n} running window(s)`
-                        : `已恢复 ${n} 个运行中窗口`;
+                    return isEn ? `Restored ${n} running window(s)` : `已恢复 ${n} 个运行中窗口`;
                 }
-                return isEn
-                    ? `Tiled ${n} running window(s)`
-                    : `已宫格排列 ${n} 个运行中窗口`;
+                return isEn ? `Tiled ${n} running window(s)` : `已宫格排列 ${n} 个运行中窗口`;
             })();
 
             setTilingWindows(false);
@@ -670,18 +676,13 @@ export function useEnvironmentsWorkspace({
                 n > 0 ? 'success' : 'info',
                 n > 0
                     ? successText
-                    : t(
-                          '暂无可排列的浏览器窗口',
-                          'No browser windows available to arrange',
-                      ),
+                    : t('暂无可排列的浏览器窗口', 'No browser windows available to arrange'),
             );
         } catch (err) {
             setTilingWindows(false);
             showNotification(
                 'error',
-                err instanceof Error
-                    ? err.message
-                    : t('窗口排列失败', 'Failed to arrange windows'),
+                err instanceof Error ? err.message : t('窗口排列失败', 'Failed to arrange windows'),
             );
         } finally {
             setTilingWindows(false);
@@ -752,6 +753,9 @@ export function useEnvironmentsWorkspace({
         handleFocusWindow,
         busyId,
         proxyMap,
+        clientsByProfile,
+        requestByProfile,
+        proxyIssueIds,
         proxyUsageMap,
         tagStats,
         filtered,

@@ -14,35 +14,70 @@ const useStyles = makeStyles({
     },
     launch: { '&:not(:disabled) svg': { color: tokens.colorBrandForeground1 } },
     stop: { '&:not(:disabled) svg': { color: tokens.colorPaletteRedForeground1 } },
+    iconOnly: {
+        width: '28px',
+        minWidth: '28px',
+        paddingInline: '4px',
+    },
 });
 
 interface Props {
     name: string;
     running: boolean;
     busy: boolean;
+    compact?: boolean;
+    iconsOnly?: boolean;
     disabled?: boolean;
     onRunToggle: () => void;
     onLocate: () => void;
 }
 
-export default function EnvironmentQuickActions({ name, running, busy, disabled, onRunToggle, onLocate }: Props) {
+export default function EnvironmentQuickActions({
+    name,
+    running,
+    busy,
+    disabled,
+    compact,
+    iconsOnly,
+    onRunToggle,
+    onLocate,
+}: Props) {
     const styles = useStyles();
     const { t } = useI18n();
+    const label = busy ? t('处理中', 'Working') : running ? t('停止', 'Stop') : t('启动', 'Launch');
     return (
         <>
-            <Button size="small" appearance="secondary"
-                className={mergeClasses(styles.action, running ? styles.stop : styles.launch)}
-                icon={busy ? undefined : running ? <StopFilled /> : <PlayFilled />}
-                disabled={busy || disabled} onClick={onRunToggle}>
-                {busy ? t('处理中', 'Working') : running ? t('停止', 'Stop') : t('启动', 'Launch')}
+            <Button
+                size="small"
+                appearance="secondary"
+                className={mergeClasses(
+                    styles.action,
+                    running ? styles.stop : styles.launch,
+                    iconsOnly && styles.iconOnly,
+                )}
+                icon={busy && !iconsOnly ? undefined : running ? <StopFilled /> : <PlayFilled />}
+                aria-label={iconsOnly ? `${label} ${name}` : undefined}
+                title={iconsOnly ? label : undefined}
+                disabled={busy || disabled}
+                onClick={onRunToggle}
+            >
+                {iconsOnly ? undefined : label}
             </Button>
             {running && (
-                <Button size="small" appearance="secondary" className={styles.action}
-                    icon={<TargetRegular />} disabled={busy}
+                <Button
+                    size="small"
+                    appearance="secondary"
+                    className={mergeClasses(styles.action, compact && styles.iconOnly)}
+                    icon={<TargetRegular />}
+                    disabled={busy}
                     aria-label={t(`定位窗口 ${name}`, `Locate window ${name}`)}
-                    title={t(`将 ${name} 的浏览器窗口置于前台`, `Bring the browser window for ${name} to the front`)}
-                    onClick={onLocate}>
-                    {t('定位', 'Locate')}
+                    title={t(
+                        `将 ${name} 的浏览器窗口置于前台`,
+                        `Bring the browser window for ${name} to the front`,
+                    )}
+                    onClick={onLocate}
+                >
+                    {compact ? undefined : t('定位', 'Locate')}
                 </Button>
             )}
         </>

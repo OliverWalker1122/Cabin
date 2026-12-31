@@ -24,17 +24,19 @@ import {
     type FluentIcon,
     Folder16Filled,
     Folder16Regular,
-    FolderMultiple16Regular,
     Globe20Filled,
     Globe20Regular,
     Grid16Filled,
     Grid16Regular,
+    History20Regular,
     LockClosed20Filled,
     LockClosed20Regular,
     PlugConnected20Filled,
     PlugConnected20Regular,
     MoreHorizontalRegular,
+    Search16Regular,
     Star16Filled,
+    Star16Regular,
     Window16Regular,
     Settings20Filled,
     Settings20Regular,
@@ -43,7 +45,9 @@ import {
 } from '@fluentui/react-icons';
 import { useSavedTableValue } from '../../hooks/useTableWorkspace';
 import { useI18n } from '../../i18n';
-import { getGroupStyle } from '../../theme/semanticColors';
+import { systemApi } from '../../services';
+import { getGroupTone } from '../../theme/semanticColors';
+import AppBrandIcon from '../common/AppBrandIcon';
 
 export type NavSection = 'environments' | 'proxies' | 'vault' | 'access' | 'trash' | 'settings';
 
@@ -66,33 +70,81 @@ interface NavigationSidebarProps {
     onRequestDeleteGroup: (group: string) => void;
     settingsBadge?: boolean;
     settingsBadgeTooltip?: string;
+    onSearch?: () => void;
+    onOpenLogs?: () => void;
+    sessionCount?: number;
 }
 
 const useStyles = makeStyles({
     sidebar: {
-        width: 'clamp(204px, 18.5vw, 228px)',
-        minWidth: '204px',
+        width: '208px',
+        minWidth: 0,
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        backgroundColor: 'transparent',
-        padding: '18px 10px 8px',
+        backgroundColor: 'var(--sidebar-fill)',
+        padding: '0 12px 12px',
         flexShrink: 0,
-        transitionProperty: 'width, min-width',
+        transitionProperty: 'width',
         transitionDuration: '140ms',
         transitionTimingFunction: 'cubic-bezier(0.2, 0, 0, 1)',
         overflow: 'hidden',
+        '@media (max-height: 680px)': { paddingBottom: '6px' },
     },
     sidebarCollapsed: {
-        width: '56px',
-        minWidth: '56px',
-        padding: '12px 6px 8px',
+        width: '62px',
+        padding: '14px 8px 10px',
+    },
+    wordmark: {
+        flexShrink: 0,
+        display: 'flex',
+        alignItems: 'center',
+        height: '73px',
+        paddingInline: '9px',
+        gap: '10px',
+        color: tokens.colorNeutralForeground1,
+        fontFamily: 'var(--mc-font-display)',
+        fontWeight: 700,
+        fontSize: '23px',
+        letterSpacing: '-1px',
+        '@media (max-height: 850px)': { height: '63px' },
+        '@media (max-height: 680px)': { height: '49px' },
+    },
+    search: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        paddingInline: '10px',
+        border: '1px solid var(--glass-border)',
+        borderRadius: '7px',
+        color: tokens.colorNeutralForeground3,
+        backgroundColor: 'var(--glass-card)',
+        cursor: 'pointer',
+        fontFamily: 'inherit',
+        fontSize: '12px',
+        whiteSpace: 'nowrap',
+        height: '34px',
+        flexShrink: 0,
+        ':hover': { border: '1px solid ' + tokens.colorNeutralStroke1Hover },
+        ':focus-visible': { outline: '2px solid ' + tokens.colorStrokeFocus2 },
+        '& kbd': { marginLeft: 'auto', fontFamily: 'inherit', fontSize: '11px' },
+        '@media (max-height: 680px)': { height: '30px' },
     },
     topNav: {
         flexShrink: 0,
         display: 'flex',
         flexDirection: 'column',
-        gap: '3px',
+        gap: '2px',
+        '@media (max-height: 680px)': { paddingTop: '6px' },
+    },
+    caption: {
+        padding: '21px 10px 6px',
+        fontSize: '12px',
+        lineHeight: '18px',
+        color: 'var(--shell-foreground-muted)',
+        fontWeight: 500,
+        '@media (max-height: 850px)': { paddingBlock: '13px 4px' },
+        '@media (max-height: 680px)': { display: 'none' },
     },
     bottomNav: {
         flexShrink: 0,
@@ -102,24 +154,27 @@ const useStyles = makeStyles({
         display: 'flex',
         flexDirection: 'column',
         gap: '2px',
+        '@media (max-height: 680px)': { paddingTop: '4px' },
     },
     navItem: {
         position: 'relative',
         display: 'flex',
         alignItems: 'center',
         gap: '10px',
-        height: '40px',
+        height: '38px',
         width: '100%',
         padding: '0 10px',
         borderRadius: tokens.borderRadiusMedium,
         border: 'none',
         backgroundColor: 'transparent',
-        color: tokens.colorNeutralForeground1,
+        color: tokens.colorNeutralForeground2,
         fontSize: tokens.fontSizeBase200,
         fontWeight: tokens.fontWeightRegular,
         fontFamily: 'inherit',
         cursor: 'pointer',
         textAlign: 'left',
+        '@media (max-height: 850px)': { height: '35px' },
+        '@media (max-height: 680px)': { height: '31px' },
         transitionProperty: 'background-color, color',
         transitionDuration: '120ms',
         '&:hover': {
@@ -156,23 +211,24 @@ const useStyles = makeStyles({
         '&::before': {
             content: '""',
             position: 'absolute',
-            left: '2px',
+            left: '0',
             top: '50%',
             transform: 'translateY(-50%)',
             height: '16px',
-            width: '3px',
+            width: '2px',
             borderRadius: '999px',
             backgroundColor: tokens.colorBrandBackground,
         },
     },
     navIcon: {
-        fontSize: '20px',
-        width: '20px',
-        height: '20px',
+        fontSize: '18px',
+        width: '18px',
+        height: '18px',
         flexShrink: 0,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        '& svg': { width: '18px', height: '18px' },
     },
     navLabel: {
         flex: 1,
@@ -182,7 +238,7 @@ const useStyles = makeStyles({
         whiteSpace: 'nowrap',
     },
     navCount: {
-        fontSize: tokens.fontSizeBase200,
+        fontSize: '12px',
         color: 'var(--shell-foreground-muted)',
         fontVariantNumeric: 'tabular-nums',
         fontWeight: 400,
@@ -208,15 +264,11 @@ const useStyles = makeStyles({
     },
     filters: {
         minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        paddingTop: '10px',
-        marginTop: '10px',
         overflowY: 'auto',
         overflowX: 'hidden',
         overscrollBehavior: 'contain',
         marginBottom: '8px',
-        borderTop: '1px solid ' + tokens.colorNeutralStroke2,
+        scrollbarWidth: 'thin',
     },
     filterActive: {
         fontWeight: 600,
@@ -224,17 +276,29 @@ const useStyles = makeStyles({
         backgroundColor: 'var(--shell-selection-fill)',
         ':hover': { backgroundColor: 'var(--shell-selection-fill)' },
     },
-    shortcuts: { paddingLeft: '12px' },
-    groupChevron: {
-        gridColumn: '2',
-        gridRow: '1',
-        justifySelf: 'end',
-        marginRight: '6px',
+    shortcuts: {
+        paddingLeft: '12px',
+        maxHeight: '108px',
+        overflowY: 'auto',
+        overscrollBehavior: 'contain',
+        scrollbarWidth: 'thin',
+        '@media (max-height: 780px)': { maxHeight: '68px' },
+        '@media (max-height: 630px)': { maxHeight: '36px' },
     },
     groupToggle: {
-        marginTop: '4px',
-        fontWeight: 600,
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0, 1fr) 28px minmax(32px, max-content)',
+        gap: 0,
+        padding: '0 0 0 10px',
+        '& svg': { justifySelf: 'center' },
+        marginTop: '14px',
+        minHeight: '30px',
+        flexShrink: 0,
+        fontSize: '12px',
+        fontWeight: 500,
         color: 'var(--shell-foreground-muted)',
+        '@media (max-height: 850px)': { marginTop: '9px' },
+        '@media (max-height: 680px)': { marginTop: '3px' },
     },
     shortcutToggle: {
         gridColumn: '2',
@@ -259,7 +323,6 @@ const useStyles = makeStyles({
     },
     disclosureLabel: { gridRow: '1', gridColumn: '2', marginRight: '28px' },
     groupItems: {
-        paddingLeft: '12px',
         display: 'flex',
         flexDirection: 'column',
         gap: '2px',
@@ -271,17 +334,19 @@ const useStyles = makeStyles({
         gridColumn: '1 / -1',
         gridRow: '1',
         alignItems: 'center',
-        height: '36px',
+        height: '38px',
         width: '100%',
         padding: 0,
         borderRadius: tokens.borderRadiusMedium,
         border: 'none',
         backgroundColor: 'transparent',
-        color: tokens.colorNeutralForeground1,
+        color: tokens.colorNeutralForeground2,
         fontSize: tokens.fontSizeBase200,
         fontFamily: 'inherit',
         cursor: 'pointer',
         textAlign: 'left',
+        '@media (max-height: 850px)': { height: '35px' },
+        '@media (max-height: 680px)': { height: '31px' },
         '&:hover': {
             backgroundColor: tokens.colorSubtleBackgroundHover,
             color: tokens.colorNeutralForeground1,
@@ -292,18 +357,15 @@ const useStyles = makeStyles({
         },
     },
     groupIcon: {
-        width: '24px',
-        height: '24px',
-        boxSizing: 'border-box',
-        padding: '4px',
-        borderRadius: '7px',
+        width: '18px',
+        height: '18px',
         justifySelf: 'end',
-        marginRight: '7px',
+        marginRight: '10px',
     },
     groupRow: {
         position: 'relative',
         display: 'grid',
-        gridTemplateColumns: '42px minmax(0, 1fr) minmax(32px, max-content)',
+        gridTemplateColumns: '38px minmax(0, 1fr) minmax(32px, max-content)',
         alignItems: 'center',
         minWidth: 0,
         flexShrink: 0,
@@ -322,6 +384,11 @@ const useStyles = makeStyles({
         maxHeight: 'min(460px, calc(100vh - 80px))',
         overflowY: 'auto',
         padding: '10px',
+    },
+    flyoutGroups: {
+        borderTop: '1px solid var(--glass-border)',
+        marginTop: '8px',
+        paddingTop: '8px',
     },
     groupSurfaceTitle: {
         margin: '0 8px 8px',
@@ -344,7 +411,8 @@ const useStyles = makeStyles({
         transitionDuration: '100ms',
     },
     groupCount: {
-        padding: '0 10px 0 4px',
+        marginRight: '10px',
+        paddingLeft: '4px',
     },
     activeCount: {
         color: 'inherit',
@@ -370,12 +438,16 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
     onRequestDeleteGroup,
     settingsBadge = false,
     settingsBadgeTooltip,
+    onSearch,
+    onOpenLogs,
+    sessionCount,
 }) => {
     const styles = useStyles();
     const { t } = useI18n();
     const groupListId = useId();
     const flyoutId = useId();
     const shortcutsId = useId();
+    const isMac = systemApi.getPlatform() === 'darwin';
     const [groupsExpanded, setGroupsExpanded] = useSavedTableValue(
         'multichrome.nav.profileGroups',
         false,
@@ -405,13 +477,15 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
         onSelectFavorites(id);
         setGroupPopoverOpen(false);
     };
-    const favoriteActive = activeSection === 'environments' && favoritesOnly;
+    const profilesActive = activeSection === 'environments';
+    const allActive = profilesActive && !favoritesOnly && currentGroup === '用户分组';
+    const favoriteActive = profilesActive && favoritesOnly;
+    const allProfilesLabel = t('全部环境', 'All Profiles');
     const renderGroup = (group: string) => {
         const isAll = group === '用户分组';
-        const label = isAll ? t('全部环境', 'All Profiles') : group;
+        const label = isAll ? allProfilesLabel : group;
         const count = isAll ? environmentCount : groupCounts[group] || 0;
-        const isActive =
-            activeSection === 'environments' && !favoritesOnly && currentGroup === group;
+        const isActive = activeSection === 'environments' && !favoritesOnly && currentGroup === group;
         const GroupIcon = isAll
             ? isActive
                 ? Grid16Filled
@@ -420,10 +494,7 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
               ? Folder16Filled
               : Folder16Regular;
         return (
-            <div
-                key={group}
-                className={mergeClasses(styles.groupRow, !isAll && styles.editableGroup)}
-            >
+            <div key={group} className={mergeClasses(styles.groupRow, !isAll && styles.editableGroup)}>
                 <button
                     type="button"
                     className={mergeClasses(styles.groupItem, isActive && styles.filterActive)}
@@ -433,7 +504,11 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
                 >
                     <GroupIcon
                         className={styles.groupIcon}
-                        style={isAll ? undefined : { color: getGroupStyle(group).color }}
+                        style={
+                            isAll
+                                ? undefined
+                                : { color: `var(--tone-${getGroupTone(group)}-foreground)` }
+                        }
                     />
                     <span className={mergeClasses(styles.navLabel, 'mc-group-label')}>{label}</span>
                     <span
@@ -504,25 +579,19 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
 
     const groupLabel = t('环境分组', 'Profile groups');
     const shortcutLabel = t('常用环境快捷方式', 'Favorite profile shortcuts');
-    const GroupChevron = groupsExpanded ? ChevronDown16Regular : ChevronRight16Regular;
+    const GroupToggleIcon = groupsExpanded ? ChevronDown16Regular : ChevronRight16Regular;
+    const FavoriteIcon = favoriteActive ? Star16Filled : Star16Regular;
     const FavoriteChevron = shortcutsExpanded ? ChevronDown16Regular : ChevronRight16Regular;
-    const renderGroups = (flyout: boolean) => (
+    const renderFavorites = () => (
         <>
-            {renderGroup('用户分组')}
             <div className={styles.groupRow}>
                 <button
                     type="button"
-                    className={mergeClasses(
-                        styles.groupItem,
-                        favoriteActive && styles.filterActive,
-                    )}
+                    className={mergeClasses(styles.groupItem, favoriteActive && styles.filterActive)}
                     aria-pressed={favoriteActive}
                     onClick={() => showFavorites()}
                 >
-                    <Star16Filled
-                        className={styles.groupIcon}
-                        style={{ color: 'var(--decoration-warm-foreground)' }}
-                    />
+                    <FavoriteIcon className={styles.groupIcon} />
                     <span
                         className={mergeClasses(
                             styles.navLabel,
@@ -567,38 +636,6 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
                         ))}
                 </div>
             )}
-            {visibleGroups.length > 0 && !flyout && (
-                <div className={styles.groupRow}>
-                    <button
-                        type="button"
-                        className={mergeClasses(styles.groupItem, styles.groupToggle)}
-                        aria-label={groupLabel}
-                        aria-controls={groupListId}
-                        aria-expanded={groupsExpanded}
-                        onClick={() => setGroupsExpanded((value) => !value)}
-                    >
-                        <FolderMultiple16Regular className={styles.groupIcon} />
-                        <span className={mergeClasses(styles.navLabel, styles.disclosureLabel)}>
-                            {groupLabel}
-                        </span>
-                        <GroupChevron className={styles.groupChevron} />
-                        <span className={mergeClasses(styles.navCount, styles.groupCount)}>
-                            {visibleGroups.length}
-                        </span>
-                    </button>
-                </div>
-            )}
-            <div id={groupListId} hidden={!flyout && !groupsExpanded}>
-                {(flyout || groupsExpanded) && (
-                    <div className={styles.groupItems}>{visibleGroups.map(renderGroup)}</div>
-                )}
-            </div>
-            {!flyout &&
-                !groupsExpanded &&
-                !favoritesOnly &&
-                visibleGroups.includes(currentGroup) && (
-                    <div className={styles.groupItems}>{renderGroup(currentGroup)}</div>
-                )}
         </>
     );
 
@@ -613,36 +650,35 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
         const isEnvironments = id === 'environments';
         const flyout = isEnvironments && collapsed;
         const active = activeSection === id;
-        const Icon = active ? icons[1] : icons[0];
+        const allProfiles = isEnvironments && !collapsed;
+        const selected = allProfiles ? allActive : active;
+        const Icon = selected ? icons[1] : icons[0];
         const button = (
             <button
                 type="button"
                 aria-current={active ? 'page' : undefined}
+                aria-pressed={allProfiles ? allActive : undefined}
                 aria-expanded={flyout ? groupPopoverOpen : undefined}
                 aria-controls={flyout && groupPopoverOpen ? flyoutId : undefined}
                 aria-haspopup={collapsed && isEnvironments ? 'dialog' : undefined}
                 aria-label={dotTooltip ? `${label} (${dotTooltip})` : label}
-                title={showDot && dotTooltip ? dotTooltip : undefined}
+                title={allProfiles ? allProfilesLabel : showDot && dotTooltip ? dotTooltip : undefined}
                 className={mergeClasses(
                     styles.navItem,
                     collapsed && styles.navItemCollapsed,
-                    active && styles.activeItem,
+                    selected && styles.activeItem,
                 )}
-                onClick={() => onSelectSection(id)}
+                onClick={() => (allProfiles ? selectGroup('用户分组') : onSelectSection(id))}
             >
                 <span className={styles.navIcon} aria-hidden="true">
                     <Icon />
                 </span>
-                {collapsed && showDot && (
-                    <span className={styles.navDotCollapsed} aria-hidden="true" />
-                )}
+                {collapsed && showDot && <span className={styles.navDotCollapsed} aria-hidden="true" />}
                 {!collapsed && (
                     <>
                         <span className={styles.navLabel}>{label}</span>
                         {showDot && <span className={styles.navDot} aria-hidden="true" />}
-                        {typeof count === 'number' && (
-                            <span className={styles.navCount}>{count}</span>
-                        )}
+                        {typeof count === 'number' && <span className={styles.navCount}>{count}</span>}
                     </>
                 )}
             </button>
@@ -664,7 +700,13 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
                         aria-label={t('选择环境分组', 'Select profile group')}
                     >
                         <p className={styles.groupSurfaceTitle}>{t('环境分组', 'Groups')}</p>
-                        {renderGroups(true)}
+                        {renderGroup('用户分组')}
+                        {renderFavorites()}
+                        {visibleGroups.length > 0 && (
+                            <div className={mergeClasses(styles.groupItems, styles.flyoutGroups)}>
+                                {visibleGroups.map(renderGroup)}
+                            </div>
+                        )}
                     </PopoverSurface>
                 </Popover>
             );
@@ -692,66 +734,133 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
         );
     };
 
+    const logLabel = t('操作日志', 'Activity log');
+    const logButton = (
+        <button
+            type="button"
+            className={mergeClasses(styles.navItem, collapsed && styles.navItemCollapsed)}
+            aria-label={logLabel}
+            onClick={onOpenLogs}
+        >
+            <span className={styles.navIcon} aria-hidden="true">
+                <History20Regular />
+            </span>
+            {!collapsed && <span className={styles.navLabel}>{logLabel}</span>}
+        </button>
+    );
+
     return (
-        <>
-            <aside
-                id="main-navigation"
-                aria-label={t('主导航', 'Main navigation')}
-                className={mergeClasses(
-                    styles.sidebar,
-                    'mc-shell-chrome',
-                    collapsed && styles.sidebarCollapsed,
-                )}
-            >
-                <nav className={styles.topNav} aria-label={t('核心功能', 'Primary')}>
-                    {renderPrimaryItem('environments', t('环境', 'Profiles'), [
-                        WindowMultiple20Regular,
-                        WindowMultiple20Filled,
-                    ])}
-
-                    {renderPrimaryItem(
-                        'proxies',
-                        t('代理', 'Proxies'),
-                        [Globe20Regular, Globe20Filled],
-                        proxyCount,
+        <aside
+            id="main-navigation"
+            aria-label={t('主导航', 'Main navigation')}
+            className={mergeClasses(
+                styles.sidebar,
+                'mc-shell-chrome',
+                collapsed && styles.sidebarCollapsed,
+            )}
+        >
+            {!collapsed && (
+                <>
+                    <div className={styles.wordmark}>
+                        <AppBrandIcon size={32} />
+                        <span>Cabin</span>
+                    </div>
+                    {onSearch && (
+                        <button
+                            type="button"
+                            className={styles.search}
+                            aria-label={t('搜索与命令', 'Search & commands')}
+                            aria-keyshortcuts={isMac ? 'Meta+k' : 'Control+k'}
+                            onClick={onSearch}
+                        >
+                            <Search16Regular />
+                            {t('搜索与命令', 'Search')}
+                            <kbd>{isMac ? '⌘ K' : 'Ctrl K'}</kbd>
+                        </button>
                     )}
-                    {renderPrimaryItem('vault', t('保险库', 'Vault'), [
-                        LockClosed20Regular,
-                        LockClosed20Filled,
-                    ])}
-                    {renderPrimaryItem('access', t('AI 接入', 'AI access'), [
-                        PlugConnected20Regular,
-                        PlugConnected20Filled,
-                    ])}
-                </nav>
-
-                {!collapsed && activeSection === 'environments' && (
+                </>
+            )}
+            <nav className={styles.topNav} aria-label={t('核心功能', 'Primary')}>
+                {!collapsed && <div className={styles.caption}>{t('工作空间', 'Workspace')}</div>}
+                {renderPrimaryItem(
+                    'environments',
+                    allProfilesLabel,
+                    [WindowMultiple20Regular, WindowMultiple20Filled],
+                    environmentCount,
+                )}
+                {!collapsed && renderFavorites()}
+                {renderPrimaryItem(
+                    'proxies',
+                    t('代理', 'Proxies'),
+                    [Globe20Regular, Globe20Filled],
+                    proxyCount,
+                )}
+                {renderPrimaryItem('vault', t('保险库', 'Vault'), [
+                    LockClosed20Regular,
+                    LockClosed20Filled,
+                ])}
+                {!collapsed && <div className={styles.caption}>{t('自动化', 'Automation')}</div>}
+                {renderPrimaryItem(
+                    'access',
+                    t('AI 接入', 'AI access'),
+                    [PlugConnected20Regular, PlugConnected20Filled],
+                    sessionCount || undefined,
+                )}
+                {onOpenLogs &&
+                    (collapsed ? (
+                        <Tooltip content={logLabel} relationship="label" positioning="after">
+                            {logButton}
+                        </Tooltip>
+                    ) : (
+                        logButton
+                    ))}
+            </nav>
+            {!collapsed && visibleGroups.length > 0 && (
+                <>
+                    <button
+                        type="button"
+                        className={mergeClasses(styles.navItem, styles.groupToggle)}
+                        aria-label={groupLabel}
+                        aria-controls={groupListId}
+                        aria-expanded={groupsExpanded}
+                        onClick={() => setGroupsExpanded((value) => !value)}
+                    >
+                        <span className={styles.navLabel}>{groupLabel}</span>
+                        <GroupToggleIcon />
+                        <span className={mergeClasses(styles.navCount, styles.groupCount)}>
+                            {visibleGroups.length}
+                        </span>
+                    </button>
                     <div
+                        id={groupListId}
                         role="group"
                         aria-label={t('筛选环境', 'Filter profiles')}
                         className={styles.filters}
+                        hidden={!groupsExpanded}
                     >
-                        {renderGroups(false)}
+                        {groupsExpanded && (
+                            <div className={styles.groupItems}>{visibleGroups.map(renderGroup)}</div>
+                        )}
                     </div>
+                </>
+            )}
+            <nav className={styles.bottomNav} aria-label={t('系统工具', 'System')}>
+                {renderPrimaryItem(
+                    'trash',
+                    t('回收站', 'Trash'),
+                    [Delete20Regular, Delete20Filled],
+                    trashCount > 0 ? trashCount : undefined,
                 )}
-                <nav className={styles.bottomNav} aria-label={t('系统工具', 'System')}>
-                    {renderPrimaryItem(
-                        'trash',
-                        t('回收站', 'Trash'),
-                        [Delete20Regular, Delete20Filled],
-                        trashCount > 0 ? trashCount : undefined,
-                    )}
-                    {renderPrimaryItem(
-                        'settings',
-                        t('设置', 'Settings'),
-                        [Settings20Regular, Settings20Filled],
-                        undefined,
-                        settingsBadge,
-                        settingsBadgeTooltip,
-                    )}
-                </nav>
-            </aside>
-        </>
+                {renderPrimaryItem(
+                    'settings',
+                    t('设置', 'Settings'),
+                    [Settings20Regular, Settings20Filled],
+                    undefined,
+                    settingsBadge,
+                    settingsBadgeTooltip,
+                )}
+            </nav>
+        </aside>
     );
 };
 

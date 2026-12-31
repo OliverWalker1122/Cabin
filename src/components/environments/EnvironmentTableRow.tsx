@@ -14,6 +14,9 @@ import {
     tokens,
 } from '@fluentui/react-components';
 import {
+    CodeRegular,
+    PlugConnectedRegular,
+    LockClosedRegular,
     CopyRegular,
     DeleteRegular,
     DocumentTextRegular,
@@ -29,15 +32,14 @@ import EnvironmentQuickActions from './EnvironmentQuickActions';
 import PrivacyBadge from './PrivacyBadge';
 import FavoriteButton from './FavoriteButton';
 import dayjs from 'dayjs';
-import type {
-    ChromeEnvironment,
-    ManagedProxy,
-    OptionalEnvColumn,
-} from '../../types';
+import type { ChromeEnvironment, ManagedProxy, OptionalEnvColumn } from '../../types';
 import { formatMemoryBytes } from '../../hooks/useEnvironmentsWorkspace';
 import { useI18n } from '../../i18n';
 import { getGroupStyle } from '../../theme/semanticColors';
-import { formatProxyDisplayName } from '../../utils/proxyEditor';
+import type { AssistanceRequest } from '../../types/vault';
+import { assistanceStatus, canReviewFill, clientLabel } from '../../utils/assistanceStatus';
+import EnvironmentProxyCell from './EnvironmentProxyCell';
+import ProfileMark from './ProfileMark';
 import type { EnvironmentsStyles } from './environmentsStyles';
 
 export interface EnvironmentTableRowProps {
@@ -48,7 +50,14 @@ export interface EnvironmentTableRowProps {
     favorite: boolean;
     onToggleFavorite: () => void;
     checked: boolean;
-    narrowWindow: boolean;
+    compactActions: boolean;
+    iconsOnly: boolean;
+    showAgentCol: boolean;
+    client?: string;
+    request?: AssistanceRequest;
+    onReviewRequest?: (requestId: string) => void;
+    proxyIssue: boolean;
+    duplicateExitCount?: number;
     showGroupCol: boolean;
     showProxyCol: boolean;
     showLastUsedCol: boolean;
@@ -81,7 +90,14 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
     checked,
     favorite,
     onToggleFavorite,
-    narrowWindow,
+    compactActions,
+    iconsOnly,
+    showAgentCol,
+    client,
+    request,
+    onReviewRequest,
+    proxyIssue,
+    duplicateExitCount,
     showGroupCol,
     showProxyCol,
     showLastUsedCol,
@@ -112,27 +128,56 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
         : updateAvailable && (env.kernelUpdatePolicy || 'notify') === 'notify'
             ? t('可升级', 'Update available') : '';
 
-    const proxyDisplay = env.proxyId
-        ? boundProxy
-            ? formatProxyDisplayName(boundProxy, t)
-            : t('代理已失效', 'Proxy Missing')
-        : env.proxyLabel || env.proxy || t('全局默认', 'Global Default');
-    const boundProtocolLabel = boundProxy
-        ? boundProxy.protocol === 'direct'
-            ? t('直连', 'Direct')
-            : boundProxy.protocol.toUpperCase()
-        : '';
-    const proxySub = env.proxyId
-        ? boundProxy
-            ? boundProxy.status === 'running'
-                ? `${boundProtocolLabel} · ${t('本地服务已启动', 'Running')}`
-                : boundProxy.status === 'error'
-                  ? `${boundProtocolLabel} · ${t('启动异常', 'Error')}`
-                  : `${boundProtocolLabel} · ${t('按需启动', 'On demand')}`
-            : t('请重新分配', 'Reassign required')
-        : env.proxy
-          ? t('手动代理', 'Manual proxy')
-          : '';
+    const reviewing = canReviewFill(request);
+    const statusTitle = request
+        ? assistanceStatus(request, t)
+        : proxyIssue
+          ? t('代理异常', 'Proxy issue')
+          : env.isRunning
+            ? t('运行中', 'Running')
+            : t('未运行', 'Stopped');
+    const status = request
+        ? assistanceStatus(request, t, 'short')
+        : proxyIssue && !showAgentCol
+          ? t('代理异常', 'Error')
+          : statusTitle;
+    const paused = request?.protected;
+    const agent = paused ? t('已暂停', 'Paused') : client ? clientLabel(client) : '';
+    const agentLabel =
+        paused && request.clientId ? `${clientLabel(request.clientId)} · ${agent}` : agent;
+    const session = agent ? (
+        <span className={mergeClasses(styles.agent, paused && styles.muted)} title={agentLabel}>
+            {paused ? (
+                <LockClosedRegular />
+            ) : client === 'Pi' ? (
+                <span aria-hidden="true">π</span>
+            ) : client === 'Codex' ? (
+                <CodeRegular />
+            ) : (
+                <PlugConnectedRegular />
+            )}
+            <span className={styles.clippedLabel}>{agent}</span>
+        </span>
+    ) : null;
+    const proxy = (
+        <EnvironmentProxyCell
+            styles={styles}
+            env={env}
+            proxy={boundProxy}
+            sharedProfiles={sharedProxyEnvs}
+            duplicateExits={duplicateExitCount}
+            issue={proxyIssue}
+            compact={!showProxyCol}
+        />
+    );
+    const caption =
+        (!activeOptionalCols.includes('notes') && env.notes) || (!showGroupCol && env.groupName);
+    const hasTags = Array.isArray(env.tags) && env.tags.length > 0;
+    const statusClass = mergeClasses(
+        styles.status,
+        request || proxyIssue ? styles.warning : env.isRunning && styles.running,
+    );
+    const memory = env.isRunning ? formatMemoryBytes(memoryBytes) : '';
 
     return (
         <tr
@@ -160,162 +205,98 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
                 <Checkbox
                     checked={checked}
                     style={{ marginLeft: '-2px' }}
-                    aria-label={
-                        isEn
-                            ? `Select ${env.name}`
-                            : `选择 ${env.name}`
-                    }
+                    aria-label={isEn ? `Select ${env.name}` : `选择 ${env.name}`}
                     onChange={onToggleChecked}
                 />
             </td>
             <td className={styles.td}>
-                <div className={styles.nameTextWrap}>
-                    <span className={styles.namePrimary} title={env.name}>
-                        <FavoriteButton name={env.name} checked={favorite} onToggle={onToggleFavorite} />
-                        <span className={styles.clippedLabel}>{env.name}</span>
-                        <PrivacyBadge engine={env.browserEngine} />
-                        {updateHint && <Badge appearance="tint" size="small"
-                            color={env.failedKernelId ? 'warning' : 'brand'}>{updateHint}</Badge>}
-                    </span>
-                    {Array.isArray(env.tags) && env.tags.length > 0 && (
-                        <div className={styles.rowTagsWrap}>
-                            {env.tags.slice(0, 3).map((tag) => (
-                                <button
-                                    key={tag}
-                                    type="button"
-                                    className={styles.rowTagChip}
-                                    title={t(
-                                        `按标签 #${tag} 筛选`,
-                                        `Filter by tag #${tag}`,
-                                    )}
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        onToggleTagFilter(tag);
-                                    }}
-                                >
-                                    #{tag}
-                                </button>
-                            ))}
-                            {env.tags.length > 3 && (
-                                <Tooltip
-                                    content={env.tags
-                                        .map((tag) => `#${tag}`)
-                                        .join(' ')}
-                                    relationship="label"
-                                >
-                                    <span className={styles.rowTagMore}>
-                                        +{env.tags.length - 3}
-                                    </span>
-                                </Tooltip>
-                            )}
-                        </div>
-                    )}
-                    {(narrowWindow || (env.notes && !activeOptionalCols.includes('notes'))) && (
-                        <span
-                            className={styles.nameSub}
-                            style={
-                                narrowWindow &&
-                                env.proxyId &&
-                                sharedProxyEnvs.length > 1
-                                    ? {
-                                          display: 'inline-flex',
-                                          alignItems: 'center',
-                                          gap: '4px',
-                                          maxWidth: '100%',
-                                      }
-                                    : undefined
-                            }
-                        >
-                            <span
-                                style={{
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap',
-                                }}
-                            >
-                                {narrowWindow
-                                    ? `${env.groupName} · ${proxyDisplay}`
-                                    : env.notes}
-                            </span>
-                            {narrowWindow &&
-                                env.proxyId &&
-                                sharedProxyEnvs.length > 1 && (
-                                    <Tooltip
-                                        content={
-                                            isEn
-                                                ? `Proxy reuse warning: ${sharedProxyEnvs.length} profiles share this proxy (${sharedProxyEnvs.map((e) => e.name).join(', ')})`
-                                                : `代理查重提醒：共 ${sharedProxyEnvs.length} 个环境共用此代理（${sharedProxyEnvs.map((e) => e.name).join('、')}）`
-                                        }
-                                        relationship="description"
-                                    >
-                                        <span
-                                            style={{
-                                                fontSize: '12px',
-                                                fontWeight: 600,
-                                                padding: '0 4px',
-                                                borderRadius: '4px',
-                                                flexShrink: 0,
-                                                backgroundColor:
-                                                    tokens.colorPaletteYellowBackground1,
-                                                color: tokens.colorPaletteYellowForeground2,
-                                            }}
-                                        >
-                                            {isEn ? 'Shared×' : '共用×'}
-                                            {sharedProxyEnvs.length}
-                                        </span>
-                                    </Tooltip>
-                                )}
+                <div className={styles.identity}>
+                    <ProfileMark id={env.id} />
+                    <div className={styles.nameTextWrap}>
+                        <span className={styles.namePrimary} title={env.name}>
+                            <span className={styles.clippedLabel}>{env.name}</span>
+                            <FavoriteButton
+                                name={env.name}
+                                checked={favorite}
+                                onToggle={onToggleFavorite}
+                            />
                         </span>
-                    )}
+                        {(env.browserEngine === 'fingerprint-chromium' || hasTags || caption) && (
+                            <div className={styles.rowTagsWrap}>
+                                <PrivacyBadge engine={env.browserEngine} />
+                                {updateHint && <Badge appearance="tint" size="small"
+                                    color={env.failedKernelId ? 'warning' : 'brand'}>{updateHint}</Badge>}
+                                {hasTags ? (
+                                    <>
+                                        {env.tags.slice(0, 3).map((tag) => (
+                                            <button
+                                                key={tag}
+                                                type="button"
+                                                className={styles.rowTagChip}
+                                                title={t(
+                                                    `按标签 #${tag} 筛选`,
+                                                    `Filter by tag #${tag}`,
+                                                )}
+                                                onDoubleClick={(event) => event.stopPropagation()}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    onToggleTagFilter(tag);
+                                                }}
+                                            >
+                                                #{tag}
+                                            </button>
+                                        ))}
+                                        {env.tags.length > 3 && (
+                                            <Tooltip
+                                                content={env.tags.map((tag) => `#${tag}`).join(' ')}
+                                                relationship="label"
+                                            >
+                                                <span className={styles.rowTagMore}>
+                                                    +{env.tags.length - 3}
+                                                </span>
+                                            </Tooltip>
+                                        )}
+                                    </>
+                                ) : (
+                                    caption && (
+                                        <span className={styles.nameSub} title={caption}>
+                                            {caption}
+                                        </span>
+                                    )
+                                )}
+                            </div>
+                        )}
+                        {!showProxyCol && proxy}
+                    </div>
                 </div>
             </td>
             <td className={styles.td}>
-                <div
-                    style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '2px',
-                        alignItems: 'flex-start',
-                        lineHeight: '14px',
-                    }}
-                >
-                    <div
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            flexWrap: 'wrap',
-                        }}
-                    >
-                        {env.isRunning ? (
-                            <>
-                                <Badge appearance="tint" color="success" size="small">
-                                    {t('运行中', 'Running')}
-                                </Badge>
-                                {(env.activeCdpSessions ?? 0) > 0 && (
-                                    <Badge appearance="tint" color="brand" size="small">
-                                        {t('AI 控制中', 'AI Active')}
-                                    </Badge>
-                                )}
-                            </>
-                        ) : (
-                            <span className={styles.statusStopped}>
-                                {t('未运行', 'Stopped')}
-                            </span>
-                        )}
-                    </div>
-                    {env.isRunning && memoryBytes && (
-                        <span
-                            style={{
-                                fontSize: 'var(--mc-font-size-meta)',
-                                lineHeight: tokens.lineHeightBase200,
-                                color: tokens.colorNeutralForeground3,
-                                fontVariantNumeric: 'tabular-nums',
+                <div className={styles.nameTextWrap}>
+                    {request && reviewing && onReviewRequest ? (
+                        <button
+                            type="button"
+                            className={mergeClasses(statusClass, styles.review)}
+                            title={statusTitle}
+                            aria-label={t(
+                                `核对 ${env.name} 的填写申请`,
+                                `Review fill for ${env.name}`,
+                            )}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onReviewRequest(request.requestId);
                             }}
                         >
-                            {formatMemoryBytes(memoryBytes)}
+                            <span className={styles.clippedLabel}>{status}</span>
+                        </button>
+                    ) : (
+                        <span className={statusClass} title={statusTitle}>
+                            <span className={styles.clippedLabel}>{status}</span>
                         </span>
                     )}
+                    {!showAgentCol && session
+                        ? session
+                        : memory && <span className={styles.memory}>{memory}</span>}
                 </div>
             </td>
             {showGroupCol && (
@@ -326,143 +307,59 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
                         title={env.groupName}
                     >
                         <span aria-hidden="true" className={styles.groupDot} />
-                        <span className={styles.clippedLabel}>
-                            {env.groupName}
-                        </span>
+                        <span className={styles.clippedLabel}>{env.groupName}</span>
                     </span>
                 </td>
             )}
-            {showProxyCol && (
-                <td
-                    className={styles.td}
-                    title={`${proxyDisplay}${proxySub ? ` (${proxySub})` : ''}`}
-                >
-                    <div className={styles.nameTextWrap}>
-                        <div
-                            style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                minWidth: 0,
-                            }}
-                        >
-                            <span
-                                className={styles.clippedLabel}
-                                style={{
-                                    color:
-                                        env.proxyId ||
-                                        env.proxy ||
-                                        env.proxyLabel
-                                            ? undefined
-                                            : tokens.colorNeutralForeground3,
-                                }}
-                            >
-                                {proxyDisplay}
-                            </span>
-                            {env.proxyId && sharedProxyEnvs.length > 1 && (
-                                <Tooltip
-                                    content={
-                                        isEn
-                                            ? `Proxy reuse warning: ${sharedProxyEnvs.length} profiles share this proxy (${sharedProxyEnvs.map((e) => e.name).join(', ')})`
-                                            : `代理查重提醒：共 ${sharedProxyEnvs.length} 个环境共用此代理（${sharedProxyEnvs.map((e) => e.name).join('、')}）`
-                                    }
-                                    relationship="description"
-                                >
-                                    <span
-                                        style={{
-                                            fontSize: '12px',
-                                            fontWeight: 600,
-                                            padding: '0 4px',
-                                            borderRadius: '4px',
-                                            flexShrink: 0,
-                                            backgroundColor:
-                                                tokens.colorPaletteYellowBackground1,
-                                            color: tokens.colorPaletteYellowForeground2,
-                                        }}
-                                    >
-                                        {isEn ? 'Shared×' : '共用×'}
-                                        {sharedProxyEnvs.length}
-                                    </span>
-                                </Tooltip>
-                            )}
-                        </div>
-                        {proxySub && (
-                            <span
-                                className={styles.proxySubRow}
-                                style={
-                                    boundProxy?.status === 'error'
-                                        ? {
-                                              color: tokens.colorStatusDangerForeground1,
-                                          }
-                                        : undefined
-                                }
-                            >
-                                {boundProxy?.status === 'running' && (
-                                    <span className={styles.miniGreenDot} />
-                                )}
-                                <span
-                                    style={{
-                                        overflow: 'hidden',
-                                        textOverflow: 'ellipsis',
-                                    }}
-                                >
-                                    {proxySub}
-                                </span>
-                            </span>
-                        )}
-                    </div>
-                </td>
+            {showProxyCol && <td className={styles.td}>{proxy}</td>}
+            {showAgentCol && (
+                <td className={styles.td}>{session || <span className={styles.muted}>—</span>}</td>
             )}
             {activeOptionalCols.includes('timezone') && (
-                <td
-                    className={mergeClasses(styles.td, styles.muted)}
-                    title={env.timezone || ''}
-                >
+                <td className={mergeClasses(styles.td, styles.muted)} title={env.timezone || ''}>
                     {env.timezone || '-'}
                 </td>
             )}
             {activeOptionalCols.includes('language') && (
-                <td className={mergeClasses(styles.td, styles.muted)}>
-                    {env.language || '-'}
-                </td>
+                <td className={mergeClasses(styles.td, styles.muted)}>{env.language || '-'}</td>
             )}
             {activeOptionalCols.includes('notes') && (
-                <td
-                    className={mergeClasses(styles.td, styles.muted)}
-                    title={env.notes || ''}
-                >
+                <td className={mergeClasses(styles.td, styles.muted)} title={env.notes || ''}>
                     {env.notes || '-'}
                 </td>
             )}
             {activeOptionalCols.includes('createdAt') && (
                 <td className={mergeClasses(styles.td, styles.muted)}>
-                    {env.createdAt
-                        ? dayjs(env.createdAt).format('MM-DD HH:mm')
-                        : '-'}
+                    {env.createdAt ? dayjs(env.createdAt).format('MM-DD HH:mm') : '-'}
                 </td>
             )}
             {activeOptionalCols.includes('id') && (
-                <td
-                    className={mergeClasses(styles.td, styles.mono)}
-                    title={env.id}
-                >
+                <td className={mergeClasses(styles.td, styles.mono)} title={env.id}>
                     {env.id.slice(0, 8)}
                 </td>
             )}
             {showLastUsedCol && (
                 <td className={mergeClasses(styles.td, styles.muted)}>
-                    {env.lastUsed
-                        ? dayjs(env.lastUsed).format('MM-DD HH:mm')
-                        : '-'}
+                    {env.lastUsed ? dayjs(env.lastUsed).format('MM-DD HH:mm') : '-'}
                 </td>
             )}
             <td
                 className={mergeClasses(styles.td, styles.actionsTd)}
                 onClick={(event) => event.stopPropagation()}
             >
-                <div className={styles.actionCell} onDoubleClick={event => event.stopPropagation()}>
-                    <EnvironmentQuickActions name={env.name} running={Boolean(env.isRunning)}
-                        busy={busy} onRunToggle={onRunToggle} onLocate={onLocate} />
+                <div
+                    className={styles.actionCell}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                >
+                    <EnvironmentQuickActions
+                        name={env.name}
+                        running={Boolean(env.isRunning)}
+                        compact={compactActions}
+                        iconsOnly={iconsOnly}
+                        busy={busy}
+                        onRunToggle={onRunToggle}
+                        onLocate={onLocate}
+                    />
                     <Menu positioning="below-end">
                         <MenuTrigger disableButtonEnhancement>
                             <Button
@@ -471,22 +368,14 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
                                 className="mc-environment-row-menu"
                                 icon={<MoreHorizontalRegular />}
                                 aria-label={
-                                    isEn
-                                        ? `More actions for ${env.name}`
-                                        : `更多操作 ${env.name}`
+                                    isEn ? `More actions for ${env.name}` : `更多操作 ${env.name}`
                                 }
                             />
                         </MenuTrigger>
                         <MenuPopover>
                             <MenuList>
                                 <MenuItem
-                                    icon={
-                                        env.isRunning ? (
-                                            <StopRegular />
-                                        ) : (
-                                            <PlayRegular />
-                                        )
-                                    }
+                                    icon={env.isRunning ? <StopRegular /> : <PlayRegular />}
                                     onClick={onRunToggle}
                                 >
                                     {env.isRunning
@@ -518,25 +407,17 @@ const EnvironmentTableRow: React.FC<EnvironmentTableRowProps> = ({
                                     </MenuItem>
                                 )}
                                 {onClone && (
-                                    <MenuItem
-                                        icon={<CopyRegular />}
-                                        onClick={onClone}
-                                    >
+                                    <MenuItem icon={<CopyRegular />} onClick={onClone}>
                                         {t('克隆环境', 'Clone')}
                                     </MenuItem>
                                 )}
-                                <MenuItem
-                                    icon={<FolderOpenRegular />}
-                                    onClick={onOpenDataDir}
-                                >
+                                <MenuItem icon={<FolderOpenRegular />} onClick={onOpenDataDir}>
                                     {t('打开数据目录', 'Open Folder')}
                                 </MenuItem>
                                 {env.proxyId && (
                                     <MenuItem
                                         icon={<DocumentTextRegular />}
-                                        onClick={() =>
-                                            onInspectProxyLogs(env.proxyId!)
-                                        }
+                                        onClick={() => onInspectProxyLogs(env.proxyId!)}
                                     >
                                         {t('查看代理日志', 'Proxy Logs')}
                                     </MenuItem>

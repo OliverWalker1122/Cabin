@@ -56,6 +56,7 @@ async function openPackagedWindow(check) {
 
 try {
     await openPackagedWindow(async window => {
+        await window.locator('html[data-palette="cabin"]').waitFor();
         await window.getByRole('button', { name: 'New Profile', exact: true }).first().click();
         const dialog = window.getByRole('dialog');
         await dialog.getByRole('textbox', { name: /Profile Name/ }).fill(profileName);
@@ -63,12 +64,12 @@ try {
         await dialog.getByRole('button', { name: 'Create', exact: true }).click();
         await window.getByRole('row').filter({ hasText: profileName }).waitFor();
         await window.getByRole('button', { name: /^Settings\b/ }).click();
-        await window.locator('label').filter({ has: window.getByRole('radio', { name: 'Cabin' }) }).click();
-        await window.locator('html[data-palette="cabin"]').waitFor();
+        await window.locator('label').filter({ has: window.getByRole('radio', { name: 'Monochrome' }) }).click();
+        await window.locator('html[data-palette="neutral"]').waitFor();
     });
     await openPackagedWindow(async window => {
         await window.getByRole('row').filter({ hasText: profileName }).waitFor();
-        await window.locator('html[data-palette="cabin"]').waitFor();
+        await window.locator('html[data-palette="neutral"]').waitFor();
         assert.ok(await window.evaluate(() => ['previewFill','confirmFill','cancelFill','revealCode'].every(
             key => typeof window.electronAPI.vault?.[key] === 'function'
         )));

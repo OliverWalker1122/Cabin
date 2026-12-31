@@ -220,9 +220,9 @@ test('Batch bar has no duplicate tiling buttons and close actions use red cross 
         'EnvironmentsToolbar Stop All must not use hollow checkbox-like StopRegular',
     );
     assert.equal(
-        /hideCloseAll=\{selectedRunningCount > 0\}/.test(pageSrc),
+        /ws\.allRunningCount > 0 && selectedRunningCount === 0 && \([\s\S]*?ws\.setCloseAllConfirmOpen\(true\)/.test(pageSrc),
         true,
-        'EnvironmentsPage must hide header Stop All while batch Stop is visible (zero duplicate close buttons)',
+        'EnvironmentsPage must hide footer Stop All while batch Stop is visible (zero duplicate close buttons)',
     );
     assert.equal(
         /selectedStoppedCount > 0/.test(pageSrc) &&

@@ -45,7 +45,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
             const isEn = getStoredLocale() === 'en-US';
             const { theme, palette } = document.documentElement.dataset;
-            const activePalette = palette === 'cabin' ? palette : 'neutral';
+            const activePalette = palette === 'cabin' || palette === 'professional' ? palette : 'neutral';
             const dark = theme
                 ? theme === 'dark'
                 : window.matchMedia('(prefers-color-scheme: dark)').matches;

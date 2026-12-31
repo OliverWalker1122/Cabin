@@ -30,7 +30,9 @@ export async function verifyStorageRestore(directory) {
     fs.writeFileSync(settingsFile, JSON.stringify({ dataPath: directory, globalProxy: { enabled: true, address: legacy } }));
     const makeSettings = () => new SettingsManager({ directory, proxyAddresses: createProxyAddressStorage(storage) });
     const settings = makeSettings();
-    assert.equal(settings.getSettings().palette, 'neutral');
+    assert.equal(settings.getSettings().palette, 'cabin');
+    assert.equal(await settings.saveSettings({ dataPath: directory, palette: 'neutral' }), true);
+    assert.equal(makeSettings().getSettings().palette, 'neutral');
     for (const formerPalette of ['blue', 'sage']) {
         const previous = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
         fs.writeFileSync(settingsFile, JSON.stringify({ ...previous, palette: formerPalette }));

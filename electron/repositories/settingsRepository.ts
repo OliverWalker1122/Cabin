@@ -64,7 +64,7 @@ export interface AppSettings {
     };
     startupUrl?: string;
     theme?: ThemeMode;
-    palette?: 'neutral' | 'cabin';
+    palette?: 'neutral' | 'cabin' | 'professional';
     locale?: AppLocale;
     memorySaverMode?: boolean;
     showAiCursor?: boolean;
@@ -128,8 +128,8 @@ export class SettingsManager {
                 palette: {
                     type: 'string',
                     // Accept legacy values so settings files stay readable after upgrading.
-                    enum: ['neutral', 'cabin', 'blue', 'sage'],
-                    default: 'neutral',
+                    enum: ['neutral', 'cabin', 'professional', 'blue', 'sage'],
+                    default: 'cabin',
                 },
                 locale: {
                     type: 'string',
@@ -193,7 +193,7 @@ export class SettingsManager {
     public getAppearance(): Required<Pick<AppSettings, 'theme' | 'palette'>> {
         return {
             theme: this.store.get('theme') || 'system',
-            palette: normalizeThemePalette(this.store.get('palette')) ?? 'neutral',
+            palette: normalizeThemePalette(this.store.get('palette')) ?? 'cabin',
         };
     }
 

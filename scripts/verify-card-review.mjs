@@ -16,6 +16,11 @@ export async function verifyCardReview(browser) {
                 import {getWindowTheme} from './src/theme/win11Theme';
                 import {IdentityAccess} from './src/components/vault/VaultControls';
                 import CliApprovalHost from './src/components/settings/CliApprovalHost';
+                import {useWorkspaceActivity} from './src/hooks/useWorkspaceActivity';
+                function ApprovalFixture() {
+                    const {approval} = useWorkspaceActivity();
+                    return <CliApprovalHost request={approval}/>;
+                }
                 import CliAccessPanel from './src/components/settings/CliAccessPanel';
                 const origin = 'https://shop.example.test';
                 const card = {id:'card', kind:'card', title:'差旅卡', last4:'4242', hasCode:true};
@@ -86,7 +91,7 @@ export async function verifyCardReview(browser) {
                         return true;
                     };
                     root.render(<FluentProvider theme={getWindowTheme('cabin',list)}>
-                        <CliApprovalHost key={mode}/>
+                        <ApprovalFixture key={mode}/>
                     </FluentProvider>);
                 };
                 window.showCliAccess();

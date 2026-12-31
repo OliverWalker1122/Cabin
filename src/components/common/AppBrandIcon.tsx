@@ -7,6 +7,7 @@ interface AppBrandIconProps {
 
 const AppBrandIcon: React.FC<AppBrandIconProps> = ({ size = 18 }) => (
     <img
+        className="mc-cabin-mark"
         src={appIcon}
         alt=""
         width={size}

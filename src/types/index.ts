@@ -533,7 +533,7 @@ export interface StorageTargetInspection {
     exists: boolean;
 }
 
-export type ThemePalette = 'neutral' | 'cabin';
+export type ThemePalette = 'neutral' | 'cabin' | 'professional';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type AppLocale = 'zh-CN' | 'en-US';
 

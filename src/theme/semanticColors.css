@@ -1,14 +1,5 @@
 :root {
-    /* Colors painted in the two-capsule app icon. Previews use them in either palette. */
-    --cabin-space: #101f40;
-    --cabin-blue: #234671;
-    --cabin-ink: #183454;
-    --cabin-ice: #8dc7dd;
-    --cabin-porthole: #71d6e3;
-    --cabin-hull: #f2f7fa;
-    --cabin-orange: #f6a65e;
-
-    /* Category colors are reserved for user tags. Status messages use Fluent status tokens. */
+    /* Stable accents for user tags and folders. Status messages use Fluent status tokens. */
     --tone-green-background: #edf5e9;
     --tone-green-foreground: #456d3a;
     --tone-teal-background: #e7f4ef;
@@ -23,6 +14,7 @@
     --tone-rose-foreground: #965778;
 
     --shell-fill: #f3f3f3;
+    --sidebar-fill: var(--shell-fill);
     --glass-shell: var(--shell-fill);
     --glass-workspace: #fff;
     --glass-card: #fff;
@@ -70,36 +62,83 @@
 }
 
 :root[data-palette='cabin'] {
-    --shell-fill: var(--cabin-space);
-    --glass-workspace: var(--cabin-hull);
-    --glass-card: #ffffff;
-    --glass-card-inner: #e9f1f6;
-    --glass-pill: #e8f1f6;
-    --glass-border: rgb(24 52 84 / 20%);
-    --decoration-foreground: var(--cabin-blue);
-    --decoration-background: #e0ebf3;
-    --decoration-warm-foreground: #854a1b;
-    --decoration-warm-background: #fcf0e4;
-    --favorite-fill: var(--cabin-orange);
-    --favorite-stroke: #854a1b;
+    --shell-fill: #fafaf4;
+    --sidebar-fill: #f5f6ee;
+    --shell-foreground-muted: #506966;
+    --shell-selection-fill: #dcf3e6;
+    --glass-workspace: #fffffc;
+    --glass-card: #fffffc;
+    --glass-drawer: rgb(255 255 252 / var(--glass-opacity, 98%));
+    --glass-card-inner: #fafaf4;
+    --glass-pill: #f0f3ec;
+    --glass-border: #dde4da;
+    --glass-shadow: 0 2px 6px rgb(15 48 52 / 5%);
+    --decoration-foreground: #006957;
+    --decoration-background: #e4f1e7;
+    --decoration-warm-foreground: #914b10;
+    --decoration-warm-background: #fff0d8;
+    --favorite-fill: #cc8c22;
+    --favorite-stroke: #915413;
 }
 
 :root[data-theme='dark'][data-palette='cabin'] {
-    --glass-workspace: #152742;
-    --glass-card: #1b314d;
-    --glass-drawer: rgb(27 49 77 / var(--glass-opacity, 98%));
-    --glass-card-inner: #182d48;
-    --glass-pill: #253c57;
-    --glass-border: rgb(141 199 221 / 24%);
-    --decoration-foreground: var(--cabin-ice);
-    --decoration-background: #233c55;
-    --decoration-warm-foreground: var(--cabin-orange);
-    --decoration-warm-background: #3c302a;
+    --shell-fill: #0f2122;
+    --sidebar-fill: #122625;
+    --shell-foreground-muted: #a4beb5;
+    --shell-selection-fill: #21483e;
+    --glass-workspace: #142827;
+    --glass-card: #192f2e;
+    --glass-drawer: rgb(25 47 46 / var(--glass-opacity, 98%));
+    --glass-card-inner: #142827;
+    --glass-pill: #213b37;
+    --glass-border: #324f48;
+    --glass-shadow: 0 2px 6px rgb(0 0 0 / 20%);
+    --decoration-foreground: #91deb9;
+    --decoration-background: #20453d;
+    --decoration-warm-foreground: #ffc075;
+    --decoration-warm-background: #403424;
+    --favorite-fill: #ffc075;
     --favorite-stroke: none;
 }
 
-:root[data-palette='cabin'][data-theme='light'] button:enabled .mc-create-icon {
-    color: var(--cabin-porthole);
+:root[data-palette='professional'] {
+    --shell-fill: #fff;
+    --sidebar-fill: #f9fbff;
+    --shell-foreground-muted: #526684;
+    --shell-selection-fill: #e8f0ff;
+    --glass-workspace: #f3f6fc;
+    --glass-card: #fff;
+    --glass-drawer: rgb(255 255 255 / var(--glass-opacity, 98%));
+    --glass-card-inner: #f7f9fd;
+    --glass-pill: #f1f5fb;
+    --glass-border: #dfe7f3;
+    --glass-shadow: 0 2px 6px rgb(20 39 71 / 5%);
+    --decoration-foreground: #1c52d1;
+    --decoration-background: #e8f0ff;
+    --decoration-warm-foreground: #965008;
+    --decoration-warm-background: #fff2da;
+    --favorite-fill: #df9117;
+    --favorite-stroke: #93580c;
+}
+
+:root[data-theme='dark'][data-palette='professional'] {
+    --shell-fill: #0e182b;
+    --sidebar-fill: #101e35;
+    --shell-foreground-muted: #aabedb;
+    --shell-selection-fill: #213f70;
+    --glass-workspace: #111d32;
+    --glass-card: #172640;
+    --glass-drawer: rgb(23 38 64 / var(--glass-opacity, 98%));
+    --glass-card-inner: #122039;
+    --glass-pill: #1c2f4d;
+    --glass-border: #314562;
+    --glass-shadow: 0 2px 6px rgb(0 0 0 / 18%);
+    --decoration-foreground: #9abdff;
+    --decoration-background: #213f70;
+    --decoration-warm-foreground: #ffca7a;
+    --decoration-warm-background: #453424;
+    --favorite-fill: #ffca7a;
+    --favorite-stroke: none;
 }
 
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
@@ -114,6 +153,8 @@
     :root[data-theme],
     :root[data-palette],
     :root[data-theme][data-palette] {
+        --shell-fill: Canvas;
+        --sidebar-fill: Canvas;
         --glass-shell: Canvas;
         --favorite-fill: CanvasText;
         --favorite-stroke: none;

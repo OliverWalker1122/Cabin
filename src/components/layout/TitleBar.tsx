@@ -2,6 +2,7 @@ import React from 'react';
 import { Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import {
     ChevronLeftRegular,
+    ChevronRight12Regular,
     ChevronRightRegular,
     LocalLanguageRegular,
     PanelLeftContractRegular,
@@ -12,11 +13,13 @@ import {
 } from '@fluentui/react-icons';
 import '../../theme/windowChrome.css';
 import AppBrandIcon from '../common/AppBrandIcon';
+import type { NavSection } from './NavigationSidebar';
 import { ThemeMode } from '../../types';
 import { useI18n } from '../../i18n';
 import { systemApi } from '../../services';
 
 interface TitleBarProps {
+    activeSection: NavSection;
     themeMode: ThemeMode;
     isDark: boolean;
     onToggleTheme: () => void;
@@ -42,11 +45,13 @@ const useStyles = makeStyles({
         justifyContent: 'space-between',
         gap: '12px',
         whiteSpace: 'nowrap',
-        backgroundColor: 'transparent',
+        backgroundColor: 'var(--glass-shell)',
+        borderBottom: '1px solid var(--glass-border)',
         color: tokens.colorNeutralForeground1,
-        paddingLeft: '20px',
+        paddingLeft: '17px',
         // The overlay reports its usable width in CSS pixels, including display scaling.
-        paddingRight: 'calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100% - 138px)) + 8px)',
+        paddingRight:
+            'calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100% - 138px)) + 8px)',
         userSelect: 'none',
     },
     rootMac: {
@@ -57,32 +62,26 @@ const useStyles = makeStyles({
         height: '38px',
         minHeight: '38px',
         paddingRight: '14px',
-        borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
     },
     left: {
         display: 'flex',
         alignItems: 'center',
-        gap: '6px',
-        flexShrink: 0,
+        gap: '12px',
+        minWidth: 0,
     },
-    brand: {
+    breadcrumb: {
         display: 'inline-flex',
         alignItems: 'center',
-        gap: '6px',
-        '::after': {
-            content: '""',
-            width: '1px',
-            height: '16px',
-            marginLeft: '4px',
-            backgroundColor: tokens.colorNeutralStroke2,
-        },
+        minWidth: 0,
+        gap: '8px',
+        fontSize: '12px',
+        color: tokens.colorNeutralForeground3,
+        '& > svg, & > img': { flexShrink: 0 },
     },
-    appName: {
-        fontSize: tokens.fontSizeBase200,
-        fontWeight: 600,
-        color: tokens.colorNeutralForeground1,
-        letterSpacing: '-0.01em',
-        whiteSpace: 'nowrap',
+    currentPage: {
+        color: tokens.colorNeutralForeground2,
+        textOverflow: 'ellipsis',
+        overflow: 'hidden',
     },
     right: {
         display: 'flex',
@@ -114,7 +113,7 @@ const useStyles = makeStyles({
             outlineOffset: '-1px',
         },
     },
-    navigation: { display: 'flex', alignItems: 'center', gap: '2px' },
+    navigation: { display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 },
     historyButton: {
         ':disabled': {
             color: tokens.colorNeutralForegroundDisabled,
@@ -138,6 +137,7 @@ const useStyles = makeStyles({
         alignItems: 'center',
         gap: '6px',
         fontVariantNumeric: 'tabular-nums',
+        '@media (max-width: 800px)': { display: 'none' },
     },
     dot: {
         width: '7px',
@@ -154,6 +154,7 @@ const useStyles = makeStyles({
 });
 
 const TitleBar: React.FC<TitleBarProps> = ({
+    activeSection,
     themeMode,
     isDark,
     onToggleTheme,
@@ -173,8 +174,18 @@ const TitleBar: React.FC<TitleBarProps> = ({
     const platform = systemApi.getPlatform() || 'win32';
     const isMac = platform === 'darwin';
     const isLinux = platform === 'linux';
+    const page = {
+        environments: t('浏览器环境', 'Browser profiles'),
+        proxies: t('代理', 'Proxies'),
+        vault: t('保险库', 'Vault'),
+        access: t('AI 接入', 'AI access'),
+        settings: t('设置', 'Settings'),
+        trash: t('回收站', 'Trash'),
+    }[activeSection];
 
-    const sidebarLabel = collapsed ? t('展开导航栏', 'Expand sidebar') : t('收起导航栏', 'Collapse sidebar');
+    const sidebarLabel = collapsed
+        ? t('展开导航栏', 'Expand sidebar')
+        : t('收起导航栏', 'Collapse sidebar');
     const themeLabel =
         themeMode === 'system'
             ? isEn
@@ -184,9 +195,7 @@ const TitleBar: React.FC<TitleBarProps> = ({
               ? t('深色模式，点击切换浅色', 'Dark mode, click for light')
               : t('浅色模式，点击切换深色', 'Light mode, click for dark');
 
-    const langLabel = isEn
-        ? 'Switch language to Chinese (简体中文)'
-        : '切换界面语言为英文 (English)';
+    const langLabel = isEn ? 'Switch language to Chinese (简体中文)' : '切换界面语言为英文 (English)';
 
     return (
         <header
@@ -200,10 +209,6 @@ const TitleBar: React.FC<TitleBarProps> = ({
             aria-label={t('应用顶栏', 'Application title bar')}
         >
             <div className={styles.left}>
-                <div className={styles.brand}>
-                    <AppBrandIcon size={20} />
-                    <span className={styles.appName}>Cabin</span>
-                </div>
                 <div
                     className={mergeClasses(styles.navigation, 'win11-no-drag')}
                     role="group"
@@ -241,11 +246,26 @@ const TitleBar: React.FC<TitleBarProps> = ({
                     >
                         <ChevronRightRegular />
                     </button>
-                    <button type="button" className={styles.iconBtn} onClick={onSearch}
-                        title={t('搜索与命令','Search & commands')+(isMac?' (⌘K)':' (Ctrl+K)')}
-                        aria-label={t('搜索与命令','Search & commands')} aria-keyshortcuts={isMac?'Meta+k':'Control+k'}>
-                        <SearchRegular />
-                    </button>
+                    {collapsed && (
+                        <button
+                            type="button"
+                            className={styles.iconBtn}
+                            onClick={onSearch}
+                            title={
+                                t('搜索与命令', 'Search & commands') + (isMac ? ' (⌘K)' : ' (Ctrl+K)')
+                            }
+                            aria-label={t('搜索与命令', 'Search & commands')}
+                            aria-keyshortcuts={isMac ? 'Meta+k' : 'Control+k'}
+                        >
+                            <SearchRegular />
+                        </button>
+                    )}
+                </div>
+                <div className={styles.breadcrumb} data-testid="workspace-location">
+                    {collapsed && <AppBrandIcon size={19} />}
+                    <span>Cabin</span>
+                    <ChevronRight12Regular aria-hidden />
+                    <span className={styles.currentPage}>{page}</span>
                 </div>
             </div>
 
@@ -253,17 +273,10 @@ const TitleBar: React.FC<TitleBarProps> = ({
                 {runningCount > 0 && (
                     <span
                         className={styles.runningStatus}
-                        title={t(
-                            '当前运行中的浏览器环境数量',
-                            'Number of running browser profiles',
-                        )}
+                        title={t('当前运行中的浏览器环境数量', 'Number of running browser profiles')}
                     >
                         <span className={mergeClasses(styles.dot, styles.dotGreen)} />
-                        <span>
-                            {isEn
-                                ? `${runningCount} running`
-                                : `${runningCount} 个运行中`}
-                        </span>
+                        <span>{isEn ? `${runningCount} running` : `${runningCount} 个运行中`}</span>
                     </span>
                 )}
 
@@ -280,9 +293,7 @@ const TitleBar: React.FC<TitleBarProps> = ({
                             className={mergeClasses(styles.iconBtn, styles.compactAction)}
                             onClick={onOpenSettings}
                         >
-                            <span
-                                className={mergeClasses(styles.dot, styles.dotAmber)}
-                            />
+                            <span className={mergeClasses(styles.dot, styles.dotAmber)} />
                             <span>{t('安装 sing-box', 'Install sing-box')}</span>
                         </button>
                     </Tooltip>

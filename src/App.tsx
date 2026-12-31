@@ -21,7 +21,9 @@ import {
 import { environmentApi } from './services';
 import { useSavedTableValue } from './hooks/useTableWorkspace';
 import { useAppShellLifecycle } from './hooks/useAppShellLifecycle';
+import { useWorkspaceActivity } from './hooks/useWorkspaceActivity';
 import { duplicateExitCounts } from './utils/duplicateExits';
+import AiWorkbench from './components/layout/AiWorkbench';
 import ProfileImportDialog from './components/environments/ProfileImportDialog';
 import TitleBar from './components/layout/TitleBar';
 import WorkspaceCommands from './components/layout/WorkspaceCommands';
@@ -49,6 +51,7 @@ import { formatProxyDisplayName } from './utils/proxyEditor';
 
 interface NavigationTarget {
     section: NavSection;
+    sessions?: boolean;
     group?: string;
     favorites?: boolean;
     environmentId?: string;
@@ -64,6 +67,7 @@ interface NavigationRequest {
 function sameDestination(a: NavigationTarget, b: NavigationTarget) {
     return (
         a.section === b.section &&
+        Boolean(a.sessions) === Boolean(b.sessions) &&
         a.group === b.group &&
         Boolean(a.favorites) === Boolean(b.favorites) &&
         a.environmentId === b.environmentId &&
@@ -84,6 +88,7 @@ const useStyles = makeStyles({
         color: tokens.colorNeutralForeground1,
     },
     body: {
+        position: 'relative',
         flex: 1,
         minHeight: 0,
         display: 'flex',
@@ -98,9 +103,7 @@ const useStyles = makeStyles({
         overflow: 'hidden',
         backgroundColor: 'var(--glass-workspace)',
         isolation: 'isolate',
-        borderTop: '1px solid var(--glass-border)',
         borderLeft: '1px solid var(--glass-border)',
-        borderTopLeftRadius: '14px',
     },
     workspaceHost: {
         flex: 1,
@@ -131,6 +134,19 @@ const AppShell: React.FC = () => {
     });
     const currentPage = history.entries[history.index];
     const activeSection = currentPage.section;
+    const activity = useWorkspaceActivity();
+    const [showWorkbench, setShowWorkbench] = useState(false);
+    const [importOpen, setImportOpen] = useState(false);
+    const [intent, setIntent] = useState<{ requestId: string } | null>(null);
+    const [assistanceHost, setAssistanceHost] = useState<HTMLDivElement | null>(null);
+    const workbenchOpen = activeSection === 'environments' && showWorkbench;
+    const toggleWorkbench = () => {
+        setShowWorkbench(!workbenchOpen);
+        // The dock header takes the place of the toolbar button when expanded.
+        requestAnimationFrame(() => {
+            document.getElementById('ai-workbench-toggle')?.focus({ preventScroll: true });
+        });
+    };
     const [settingsDirty, setSettingsDirty] = useState(false);
     const [pendingNavigation, setPendingNavigation] = useState<NavigationRequest | null>(null);
     const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -196,8 +212,16 @@ const AppShell: React.FC = () => {
         setPendingNavigation(null);
         setSettingsDirty(false);
     };
-    const [sidebarOverride, setSidebarOverride] = useState<{ compact: boolean; collapsed: boolean } | null>(null);
-    const [importOpen, setImportOpen] = useState(false);
+    const [sidebarCollapsed, setSidebarCollapsed] = useSavedTableValue(
+        'multichrome.nav.collapsed',
+        false,
+        (value): value is boolean => typeof value === 'boolean',
+    );
+    const [compactCollapsed, setCompactCollapsed] = useSavedTableValue(
+        'multichrome.nav.compactCollapsed',
+        true,
+        (value): value is boolean => typeof value === 'boolean',
+    );
     const [createModalOpen, setCreateModalOpen] = useState(false);
     const [renameGroupTarget, setRenameGroupTarget] = useState<string | null>(
         null,
@@ -228,7 +252,12 @@ const AppShell: React.FC = () => {
         () => duplicateExitCounts(lifecycle.managedProxies),
         [lifecycle.managedProxies],
     );
-    const navCollapsed = sidebarOverride?.compact === compact ? sidebarOverride.collapsed : compact;
+    const reviewRequest = (requestId: string) => {
+        if (lifecycle.windowWidth <= 1120) setShowWorkbench(false);
+        setIntent({ requestId });
+    };
+    const navCollapsed = compact ? compactCollapsed : sidebarCollapsed;
+    const setNavCollapsed = compact ? setCompactCollapsed : setSidebarCollapsed;
     const narrowWindow = lifecycle.contentWidth < 760;
     const overlayDetails = lifecycle.contentWidth < 1120;
     const totalRunningEnvs = useMemo(
@@ -527,11 +556,12 @@ const AppShell: React.FC = () => {
                 />
             )}
             <TitleBar
+                activeSection={activeSection}
                 themeMode={themeMode}
                 isDark={isDark}
                 onToggleTheme={handleQuickToggleTheme}
                 collapsed={navCollapsed}
-                onToggleCollapsed={() => setSidebarOverride({ compact, collapsed: !navCollapsed })}
+                onToggleCollapsed={() => setNavCollapsed(collapsed => !collapsed)}
                 runningCount={totalRunningEnvs}
                 singboxReady={Boolean(lifecycle.coreInfo?.available)}
                 canGoBack={history.index > 0}
@@ -563,6 +593,9 @@ const AppShell: React.FC = () => {
             <div className={styles.body}>
                 <NavigationSidebar
                     activeSection={activeSection}
+                    onSearch={() => setCommandsOpen(true)}
+                    onOpenLogs={() => lifecycle.updateLogDock({ open: !lifecycle.logOpen })}
+                    sessionCount={activity.sessions.length}
                     onSelectSection={(section) => navigate(section)}
                     collapsed={navCollapsed}
                     favorites={favorites}
@@ -591,6 +624,9 @@ const AppShell: React.FC = () => {
                     className={styles.contentColumn}
                 >
                     <ProfileAssistanceBar
+                        host={workbenchOpen ? assistanceHost : null}
+                        requests={activity.requests}
+                        intent={intent}
                         profiles={state.environments}
                         onOpenVault={vaultKind => requestNavigation({ section: 'vault', vaultKind })}
                         inVault={activeSection === 'vault'}
@@ -599,12 +635,20 @@ const AppShell: React.FC = () => {
                         {activeSection === 'environments' && (
                             <EnvironmentsPage
                                 key={shortcutRevision}
+                                workbenchOpen={workbenchOpen}
+                                onToggleWorkbench={toggleWorkbench}
+                                onImportProfiles={() => setImportOpen(true)}
+                                onSelectGroup={group => requestNavigation({ section: 'environments', group })}
+                                sessions={activity.sessions}
+                                requests={activity.requests}
+                                duplicateExits={duplicates}
+                                onReviewRequest={reviewRequest}
                                 favoritesOnly={favoritesOnly}
                                 favoriteIds={favoriteSet}
                                 onToggleFavorite={toggleFavorite}
                                 environments={filteredEnvironments}
                                 allEnvironments={state.environments}
-                                allGroups={groupsForModal}
+                                allGroups={Array.from(new Set([...groups, ...state.emptyGroups]))}
                                 currentGroup={state.currentGroup}
                                 managedProxies={lifecycle.managedProxies}
                                 loading={state.loading}
@@ -620,7 +664,6 @@ const AppShell: React.FC = () => {
                                 }
                                 workspaceWidth={lifecycle.contentWidth}
                                 overlayDetails={overlayDetails}
-                                onImportProfiles={() => setImportOpen(true)}
                                 onCreateClick={() => setCreateModalOpen(true)}
                                 onLaunch={lifecycle.handleLaunchWithGuard}
                                 onBatchLaunch={
@@ -683,7 +726,7 @@ const AppShell: React.FC = () => {
                         )}
 
                         {activeSection === 'vault' && <VaultPage initialKind={currentPage.vaultKind} />}
-                        {activeSection === 'access' && <AccessPage />}
+                        {activeSection === 'access' && <AccessPage initialSessions={currentPage.sessions} />}
                         {activeSection === 'trash' && (
                             <TrashPage
                                 onEnvironmentRestored={
@@ -790,8 +833,22 @@ const AppShell: React.FC = () => {
                         appVersion={lifecycle.appVersion}
                     />
                 </main>
+                {workbenchOpen && (
+                    <AiWorkbench
+                        {...activity}
+                        profiles={state.environments}
+                        onClose={toggleWorkbench}
+                        assistanceHost={setAssistanceHost}
+                        onSessions={() => requestNavigation({ section: 'access', sessions: true })}
+                        onLogs={() => {
+                            if (lifecycle.windowWidth <= 1120) setShowWorkbench(false);
+                            lifecycle.handleInspectAuditLogs('all');
+                        }}
+                    />
+                )}
             </div>
 
+            <CliApprovalHost request={activity.approval} />
             {importOpen && (
                 <ProfileImportDialog
                     proxies={lifecycle.managedProxies}
@@ -856,7 +913,7 @@ const AppShell: React.FC = () => {
 
 const ThemedApp: React.FC = () => {
     const { isDark, settings } = useSettings();
-    const palette = settings.palette ?? 'neutral';
+    const palette = settings.palette ?? 'cabin';
     const theme = useMemo(() => getWindowTheme(palette, isDark), [palette, isDark]);
     return (
         <FluentProvider
@@ -870,7 +927,6 @@ const ThemedApp: React.FC = () => {
             <NotificationProvider>
                 <EnvironmentProvider>
                     <AppShell />
-                    <CliApprovalHost />
                 </EnvironmentProvider>
             </NotificationProvider>
         </FluentProvider>

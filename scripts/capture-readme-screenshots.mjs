@@ -276,7 +276,7 @@ async function main() {
             return true;
         })()`);
 
-        const capturePass = async ({ locale, theme, palette = 'neutral', fileName, expectedText }) => {
+        const capturePass = async ({ locale, theme, palette = 'cabin', fileName, expectedText }) => {
             await cdp.eval(`(async () => {
                 const s = await window.electronAPI.settings.getSettings();
                 await window.electronAPI.settings.saveSettings({ ...s, locale: '${locale}', theme: '${theme}', palette: '${palette}' });
@@ -319,14 +319,13 @@ async function main() {
             locale: 'en-US',
             theme: 'light',
             fileName: 'overview-light.png',
-            expectedText: 'New Environment',
+            expectedText: 'New Profile',
         });
         await capturePass({
             locale: 'en-US',
             theme: 'dark',
-            palette: 'cabin',
             fileName: 'overview-dark.png',
-            expectedText: 'New Environment',
+            expectedText: 'New Profile',
         });
         await capturePass({
             locale: 'zh-CN',

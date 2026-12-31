@@ -23,33 +23,39 @@ import {
     WindowMultipleRegular,
 } from '@fluentui/react-icons';
 import type {
+    AutomationSession,
     ChromeEnvironment,
     ManagedProxy,
     OptionalEnvColumn,
 } from '../../types';
-import {
-    formatMemoryBytes,
-    useEnvironmentsWorkspace,
-} from '../../hooks/useEnvironmentsWorkspace';
+import type { AssistanceRequest } from '../../types/vault';
+import { formatMemoryBytes, useEnvironmentsWorkspace } from '../../hooks/useEnvironmentsWorkspace';
 import { useI18n } from '../../i18n';
 import { formatProxyDisplayName } from '../../utils/proxyEditor';
 import { useSavedTableValue } from '../../hooks/useTableWorkspace';
 import FavoriteCards from './FavoriteCards';
 import ColumnResizeHandle from '../common/ColumnResizeHandle';
 import CookieTransferDialog from './CookieTransferDialog';
-import EnvironmentDetailsPanel, {
-    ENV_DETAILS_WIDTH,
-} from './EnvironmentDetailsPanel';
+import EnvironmentDetailsPanel, { ENV_DETAILS_WIDTH } from './EnvironmentDetailsPanel';
 import EnvironmentTableRow from './EnvironmentTableRow';
 import EnvironmentsActionDialogs from './EnvironmentsActionDialogs';
 import EnvironmentsToolbar from './EnvironmentsToolbar';
 import HumanTypingDialog from './HumanTypingDialog';
 import ZeroStateOnboardingCard from './ZeroStateOnboardingCard';
 import { useEnvironmentsStyles } from './environmentsStyles';
+import { getEnvironmentTableLayout, optionalColWidths } from './environmentTableLayout';
 
 export type { OptionalEnvColumn };
 
 interface EnvironmentsPageProps {
+    workbenchOpen: boolean;
+    onToggleWorkbench: () => void;
+    onImportProfiles: () => void;
+    onSelectGroup: (group: string) => void;
+    onReviewRequest?: (requestId: string) => void;
+    sessions: AutomationSession[];
+    requests: AssistanceRequest[];
+    duplicateExits: ReadonlyMap<string, number>;
     favoritesOnly: boolean;
     favoriteIds: ReadonlySet<string>;
     onToggleFavorite: (id: string) => void;
@@ -65,12 +71,9 @@ interface EnvironmentsPageProps {
     onToggleDetails: (open?: boolean) => void;
     workspaceWidth: number;
     overlayDetails: boolean;
-    onImportProfiles: () => void;
     onCreateClick: () => void;
     onLaunch: (id: string) => Promise<boolean>;
-    onBatchLaunch?: (
-        ids: string[],
-    ) => Promise<{
+    onBatchLaunch?: (ids: string[]) => Promise<{
         launchedCount: number;
         deferredCount: number;
         failedCount: number;
@@ -93,6 +96,14 @@ interface EnvironmentsPageProps {
 }
 
 const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
+    workbenchOpen,
+    onToggleWorkbench,
+    onImportProfiles,
+    onSelectGroup,
+    onReviewRequest,
+    sessions,
+    requests,
+    duplicateExits,
     favoritesOnly,
     favoriteIds,
     onToggleFavorite,
@@ -108,7 +119,6 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
     onToggleDetails,
     workspaceWidth,
     overlayDetails,
-    onImportProfiles,
     onCreateClick,
     onLaunch,
     onBatchLaunch,
@@ -134,6 +144,8 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
         environments,
         allEnvironments,
         managedProxies,
+        sessions,
+        requests,
         selectedEnvId,
         onSelectEnv,
         onToggleDetails,
@@ -148,110 +160,95 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
         .map(item => item.id)), [kernelStatus]);
     const selectedKernels = React.useMemo(() => ws.filtered.filter(env =>
         env.kernelId && ws.selectedIds.has(env.id)), [ws.filtered, ws.selectedIds]);
-    const [showCards, setShowCards] = useSavedTableValue('multichrome.env.showCards', true,
-        (value): value is boolean => typeof value === 'boolean');
-    const favoriteCards = React.useMemo(() => showCards ? ws.filtered.filter(env => favoriteIds.has(env.id)) : [],
-        [showCards, ws.filtered, favoriteIds]);
 
-    const optionalColWidths: Record<OptionalEnvColumn, number> = {
-        timezone: 144,
-        language: 84,
-        notes: 150,
-        createdAt: 116,
-        id: 104,
-    };
-    const STATUS_COL_WIDTH = 84;
-    const LAST_USED_COL_WIDTH = 92;
-    const actionColumnWidth = 220;
+    const [showCards, setShowCards] = useSavedTableValue(
+        'multichrome.env.showCards',
+        false,
+        (value): value is boolean => typeof value === 'boolean',
+    );
+    const favoriteCards = React.useMemo(
+        () => (showCards ? ws.filtered.filter((env) => favoriteIds.has(env.id)) : []),
+        [showCards, ws.filtered, favoriteIds],
+    );
 
     const listWidth =
-        workspaceWidth -
-        (detailsOpen && ws.selectedEnv && !overlayDetails
-            ? ENV_DETAILS_WIDTH
-            : 0);
-    const baseColumnsWidth =
-        44 +
-        ws.nameWidth +
-        STATUS_COL_WIDTH +
-        ws.proxyWidth +
-        LAST_USED_COL_WIDTH +
-        actionColumnWidth +
-        (currentGroup === '用户分组' ? ws.groupWidth : 0);
-    const narrowWindow = listWidth < Math.max(810, baseColumnsWidth + 24);
-    const activeOptionalCols = narrowWindow ? [] : ws.optionalColumns;
-    const showGroupCol = !narrowWindow && currentGroup === '用户分组';
-    const showLastUsedCol = !narrowWindow;
-    const showProxyCol = !narrowWindow;
-    const optionalColsWidth = activeOptionalCols.reduce(
-        (sum, key) => sum + (optionalColWidths[key] || 120),
-        0,
-    );
-    // Keep actions stationary on launch. Give flexible columns room down to their resize minimums.
-    const tableWidth = Math.max(0, listWidth - 64); // workspace insets, border and scrollbar
-    const preferredWidth = baseColumnsWidth + optionalColsWidth;
-    const overflow = Math.max(0, preferredWidth - tableWidth);
-    const nameShrink = Math.min(overflow, ws.nameWidth - 160);
-    const proxyShrink = Math.min(overflow - nameShrink, ws.proxyWidth - 150);
-    const groupShrink = showGroupCol ? Math.min(overflow - nameShrink - proxyShrink, ws.groupWidth - 88) : 0;
-    const nameColumnWidth = ws.nameWidth - nameShrink;
-    const proxyColumnWidth = ws.proxyWidth - proxyShrink;
-    const groupColumnWidth = ws.groupWidth - groupShrink;
-    const minimumTableWidth = preferredWidth - nameShrink - proxyShrink - groupShrink;
+        workspaceWidth - (detailsOpen && ws.selectedEnv && !overlayDetails ? ENV_DETAILS_WIDTH : 0);
+    const {
+        inset,
+        narrowWindow,
+        actionColumnWidth,
+        statusColumnWidth,
+        lastUsedColumnWidth,
+        agentColumnWidth,
+        activeOptionalCols,
+        showGroupCol,
+        showLastUsedCol,
+        showProxyCol,
+        showAgentCol,
+        nameColumnWidth,
+        proxyColumnWidth,
+        groupColumnWidth,
+    } = getEnvironmentTableLayout(listWidth, currentGroup === '用户分组' || favoritesOnly, ws);
     const visibleColumnCount =
         4 +
         (showGroupCol ? 1 : 0) +
         (showProxyCol ? 1 : 0) +
+        (showAgentCol ? 1 : 0) +
         activeOptionalCols.length +
         (showLastUsedCol ? 1 : 0);
 
     const allFilteredChecked =
-        ws.filtered.length > 0 &&
-        ws.filtered.every((item) => ws.selectedIds.has(item.id));
+        ws.filtered.length > 0 && ws.filtered.every((item) => ws.selectedIds.has(item.id));
     const someFilteredChecked =
-        !allFilteredChecked &&
-        ws.filtered.some((item) => ws.selectedIds.has(item.id));
+        !allFilteredChecked && ws.filtered.some((item) => ws.selectedIds.has(item.id));
 
-    const headingTitle =
-        favoritesOnly ? t('常用环境', 'Favorites') :
-        currentGroup === '用户分组' ? t('全部环境', 'All profiles') : currentGroup;
+    const headingTitle = favoritesOnly
+        ? t('常用环境', 'Favorites')
+        : currentGroup === '用户分组'
+          ? t('全部环境', 'All profiles')
+          : currentGroup;
     const totalMemoryText =
-        ws.allRunningCount > 0
-            ? formatMemoryBytes(ws.resourceStats?.totalMemoryBytes)
-            : '';
+        ws.allRunningCount > 0 ? formatMemoryBytes(ws.resourceStats?.totalMemoryBytes) : '';
 
     const hasActiveFilters =
-        Boolean(ws.search.trim()) ||
-        ws.selectedTags.length > 0 ||
-        ws.statusFilter !== 'all';
+        Boolean(ws.search.trim()) || ws.selectedTags.length > 0 || ws.statusFilter !== 'all';
 
-    const selectedEnvs = environments.filter((item) =>
-        ws.selectedIds.has(item.id),
-    );
-    const visibleSelectionCount = ws.filtered.filter(item => ws.selectedIds.has(item.id)).length;
+    const selectedEnvs = environments.filter((item) => ws.selectedIds.has(item.id));
+    const visibleSelectionCount = ws.filtered.filter((item) => ws.selectedIds.has(item.id)).length;
     const hiddenSelectionCount = selectedEnvs.length - visibleSelectionCount;
-    const selectedRunningCount = selectedEnvs.filter(
-        (item) => item.isRunning,
-    ).length;
+    const selectedRunningCount = selectedEnvs.filter((item) => item.isRunning).length;
     const selectedStoppedCount = selectedEnvs.length - selectedRunningCount;
 
     return (
         <div className={styles.workspace}>
             <section
-                className={styles.main}
+                className={mergeClasses('mc-env-stage', styles.main)}
+                style={{ '--mc-workspace-inset': `${inset}px` } as React.CSSProperties}
+                data-workbench={workbenchOpen ? 'open' : 'closed'}
                 aria-label={t('环境列表工作区', 'Profiles workspace')}
             >
                 <EnvironmentsToolbar
                     styles={styles}
                     headingTitle={headingTitle}
+                    workbenchOpen={workbenchOpen}
+                    onToggleWorkbench={onToggleWorkbench}
+                    onImportProfiles={onImportProfiles}
+                    hasRequests={requests.length > 0}
+                    favoritesOnly={favoritesOnly}
+                    allGroups={allGroups}
+                    onSelectGroup={onSelectGroup}
                     showCards={showCards}
                     onShowCardsChange={setShowCards}
-                    totalMemoryText={totalMemoryText}
                     currentGroup={currentGroup}
                     narrowWindow={narrowWindow}
-                    totalCount={environments.length}
-                    runningCount={ws.runningCount}
+                    counts={{
+                        all: environments.length,
+                        running: ws.runningCount,
+                        stopped: environments.length - ws.runningCount,
+                        connected: ws.clientsByProfile.size,
+                        proxyIssue: ws.proxyIssueIds.size,
+                    }}
                     allRunningCount={ws.allRunningCount}
-                    hideCloseAll={selectedRunningCount > 0}
                     closingAll={ws.closingAll}
                     tilingWindows={ws.tilingWindows}
                     consoleDocked={ws.consoleDocked}
@@ -275,10 +272,8 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                     onSortByChange={ws.setSortBy}
                     sortOrder={ws.sortOrder}
                     onSortOrderChange={ws.setSortOrder}
-                    onImportProfiles={onImportProfiles}
                     onCreateClick={onCreateClick}
                     onTileWindows={(mode) => void ws.handleTileWindows(mode)}
-                    onOpenCloseAllConfirm={() => ws.setCloseAllConfirmOpen(true)}
                     onRequestRenameGroup={onRequestRenameGroup}
                     onRequestDeleteGroup={onRequestDeleteGroup}
                 />
@@ -289,14 +284,15 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                         role="region"
                         aria-label={t('批量操作栏', 'Batch actions bar')}
                     >
-                        <Badge
-                            appearance="tint"
-                            color="brand"
-                            className={styles.batchCountLabel}
-                        >
-                            {hiddenSelectionCount > 0 ? t(`可见 ${visibleSelectionCount}，隐藏 ${hiddenSelectionCount}`, `${visibleSelectionCount} visible, ${hiddenSelectionCount} hidden`) : isEn
-                                ? `${ws.activeSelectedIds.length} selected`
-                                : `已选 ${ws.activeSelectedIds.length} 项`}
+                        <Badge appearance="tint" color="brand" className={styles.batchCountLabel}>
+                            {hiddenSelectionCount > 0
+                                ? t(
+                                      `可见 ${visibleSelectionCount}，隐藏 ${hiddenSelectionCount}`,
+                                      `${visibleSelectionCount} visible, ${hiddenSelectionCount} hidden`,
+                                  )
+                                : isEn
+                                  ? `${ws.activeSelectedIds.length} selected`
+                                  : `已选 ${ws.activeSelectedIds.length} 项`}
                         </Badge>
                         {selectedStoppedCount > 0 && (
                             <Button
@@ -304,9 +300,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                 appearance="subtle"
                                 icon={<PlayRegular />}
                                 disabled={ws.batchBusy}
-                                onClick={() =>
-                                    void ws.handleBatchLaunchSelected()
-                                }
+                                onClick={() => void ws.handleBatchLaunchSelected()}
                             >
                                 {t('批量启动', 'Launch')}
                             </Button>
@@ -323,9 +317,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                     />
                                 }
                                 disabled={ws.batchBusy}
-                                onClick={() =>
-                                    void ws.handleBatchStopSelected()
-                                }
+                                onClick={() => void ws.handleBatchStopSelected()}
                             >
                                 {t('批量关闭', 'Stop')}
                             </Button>
@@ -436,9 +428,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                             icon={<DeleteRegular />}
                             style={{ color: tokens.colorPaletteRedForeground1 }}
                             disabled={ws.batchBusy}
-                            onClick={() =>
-                                void ws.handleBatchAction({ action: 'delete' })
-                            }
+                            onClick={() => void ws.handleBatchAction({ action: 'delete' })}
                         >
                             {t('移入回收站', 'Move to Trash')}
                         </Button>
@@ -456,34 +446,34 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                 )}
 
                 {favoriteCards.length > 0 && (
-                    <FavoriteCards environments={favoriteCards} proxies={ws.proxyMap} busyId={ws.busyId}
+                    <FavoriteCards
+                        environments={favoriteCards}
+                        proxies={ws.proxyMap}
+                        busyId={ws.busyId}
                         onToggle={onToggleFavorite}
                         onSelect={onSelectEnv}
                         onRunToggle={ws.handleRunToggle}
-                        onLocate={ws.handleFocusWindow} />
+                        onLocate={ws.handleFocusWindow}
+                    />
                 )}
 
                 {loading && environments.length === 0 ? (
                     <div className={styles.emptyState}>
                         <Spinner
                             size="small"
-                            label={t(
-                                '正在读取 Chrome 环境…',
-                                'Loading Chrome profiles…',
-                            )}
+                            label={t('正在读取 Chrome 环境…', 'Loading Chrome profiles…')}
                         />
                     </div>
                 ) : ws.filtered.length === 0 ? (
-                    !favoritesOnly && !hasActiveFilters &&
+                    !favoritesOnly &&
+                    !hasActiveFilters &&
                     environments.length === 0 &&
                     onNavigateComponents &&
                     onNavigateProxies ? (
                         <ZeroStateOnboardingCard
                             hasAnyBrowserEngine={hasAnyBrowserEngine}
                             hasPrivacyKernel={hasFingerprintKernel}
-                            proxyCount={
-                                managedProxies.filter((p) => !p.isBuiltin).length
-                            }
+                            proxyCount={managedProxies.filter((p) => !p.isBuiltin).length}
                             onOpenComponents={onNavigateComponents}
                             onOpenProxies={onNavigateProxies}
                             onCreateProfile={onCreateClick}
@@ -500,8 +490,9 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                             >
                                 {hasActiveFilters
                                     ? t('未找到匹配的环境', 'No matching profiles')
-                                    : favoritesOnly ? t('还没有常用环境', 'No favorites yet')
-                                    : t('还没有 Chrome 环境', 'No Chrome profiles yet')}
+                                    : favoritesOnly
+                                      ? t('还没有常用环境', 'No favorites yet')
+                                      : t('还没有 Chrome 环境', 'No Chrome profiles yet')}
                             </span>
                             <span style={{ fontSize: 'var(--mc-font-size-meta)' }}>
                                 {hasActiveFilters
@@ -509,11 +500,15 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                           '尝试调整搜索词、运行状态或标签筛选条件。',
                                           'Try adjusting the search keyword, status, or tag filters.',
                                       )
-                                    : favoritesOnly ? t('在全部环境中点击名称旁的星标，即可在这里找到它。', 'Star a profile in the list to see it here.')
-                                    : t(
-                                          '点击右上角“新建环境”创建第一个独立隔离的浏览器环境。',
-                                          'Click "New Profile" in the top right to create your first isolated browser profile.',
-                                      )}
+                                    : favoritesOnly
+                                      ? t(
+                                            '在全部环境中点击名称旁的星标，即可在这里找到它。',
+                                            'Star a profile in the list to see it here.',
+                                        )
+                                      : t(
+                                            '点击右上角“新建环境”创建第一个独立隔离的浏览器环境。',
+                                            'Click "New Profile" in the top right to create your first isolated browser profile.',
+                                        )}
                             </span>
                             {hasActiveFilters && (
                                 <Button
@@ -530,15 +525,13 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                         </div>
                     )
                 ) : (
-                    <div ref={ws.tableWrapRef} className={styles.tableWrap}>
+                    <div
+                        ref={ws.tableWrapRef}
+                        className={mergeClasses('mc-env-list', styles.tableWrap)}
+                    >
                         <table
                             className={styles.table}
                             aria-label={t('环境列表', 'Profiles table')}
-                            style={{
-                                minWidth: narrowWindow
-                                    ? 44 + 130 + STATUS_COL_WIDTH + actionColumnWidth
-                                    : minimumTableWidth,
-                            }}
                         >
                             <thead className={styles.thead}>
                                 <tr>
@@ -561,10 +554,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                                       ? 'mixed'
                                                       : false
                                             }
-                                            aria-label={t(
-                                                '全选当前列表',
-                                                'Select all profiles',
-                                            )}
+                                            aria-label={t('全选当前列表', 'Select all profiles')}
                                             onChange={ws.toggleSelectAllFiltered}
                                         />
                                     </th>
@@ -584,10 +574,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                             />
                                         )}
                                     </th>
-                                    <th
-                                        className={styles.th}
-                                        style={{ width: STATUS_COL_WIDTH }}
-                                    >
+                                    <th className={styles.th} style={{ width: statusColumnWidth }}>
                                         {t('状态', 'Status')}
                                     </th>
                                     {showGroupCol && (
@@ -596,7 +583,12 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                             style={{ width: groupColumnWidth }}
                                         >
                                             {t('分组', 'Group')}
-                                            <ColumnResizeHandle label={t('分组', 'Group')} width={ws.groupWidth} min={88} onChange={ws.setGroupWidth} />
+                                            <ColumnResizeHandle
+                                                label={t('分组', 'Group')}
+                                                width={ws.groupWidth}
+                                                min={88}
+                                                onChange={ws.setGroupWidth}
+                                            />
                                         </th>
                                     )}
                                     {showProxyCol && (
@@ -604,7 +596,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                             className={styles.th}
                                             style={{ width: proxyColumnWidth }}
                                         >
-                                            {t('代理', 'Proxy')}
+                                            {t('代理出口', 'Proxy exit')}
                                             <ColumnResizeHandle
                                                 label={t('代理', 'Proxy')}
                                                 width={ws.proxyWidth}
@@ -613,9 +605,15 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                             />
                                         </th>
                                     )}
-                                    {activeOptionalCols.includes(
-                                        'timezone',
-                                    ) && (
+                                    {showAgentCol && (
+                                        <th
+                                            className={styles.th}
+                                            style={{ width: agentColumnWidth }}
+                                        >
+                                            {t('AI 会话', 'AI session')}
+                                        </th>
+                                    )}
+                                    {activeOptionalCols.includes('timezone') && (
                                         <th
                                             className={styles.th}
                                             style={{
@@ -625,39 +623,23 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                             {t('时区', 'Timezone')}
                                         </th>
                                     )}
-                                    {activeOptionalCols.includes(
-                                        'language',
-                                    ) && (
-                                        <th
-                                            className={styles.th}
-                                            style={{ width: '84px' }}
-                                        >
+                                    {activeOptionalCols.includes('language') && (
+                                        <th className={styles.th} style={{ width: '84px' }}>
                                             {t('语言', 'Language')}
                                         </th>
                                     )}
                                     {activeOptionalCols.includes('notes') && (
-                                        <th
-                                            className={styles.th}
-                                            style={{ width: '150px' }}
-                                        >
+                                        <th className={styles.th} style={{ width: '150px' }}>
                                             {t('备注', 'Notes')}
                                         </th>
                                     )}
-                                    {activeOptionalCols.includes(
-                                        'createdAt',
-                                    ) && (
-                                        <th
-                                            className={styles.th}
-                                            style={{ width: '116px' }}
-                                        >
+                                    {activeOptionalCols.includes('createdAt') && (
+                                        <th className={styles.th} style={{ width: '116px' }}>
                                             {t('创建时间', 'Created At')}
                                         </th>
                                     )}
                                     {activeOptionalCols.includes('id') && (
-                                        <th
-                                            className={styles.th}
-                                            style={{ width: '104px' }}
-                                        >
+                                        <th className={styles.th} style={{ width: '104px' }}>
                                             ID
                                         </th>
                                     )}
@@ -665,17 +647,14 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                         <th
                                             className={styles.th}
                                             style={{
-                                                width: LAST_USED_COL_WIDTH,
+                                                width: lastUsedColumnWidth,
                                             }}
                                         >
                                             {t('最近使用', 'Last Used')}
                                         </th>
                                     )}
                                     <th
-                                        className={mergeClasses(
-                                            styles.th,
-                                            styles.actionsHeader,
-                                        )}
+                                        className={mergeClasses(styles.th, styles.actionsHeader)}
                                         style={{ width: actionColumnWidth }}
                                     >
                                         {t('操作', 'Actions')}
@@ -700,121 +679,126 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                                         />
                                     </tr>
                                 )}
-                                {ws.visibleEnvironments.map(
-                                    (env, localIndex) => {
-                                        const index =
-                                            ws.startIndex + localIndex;
-                                        const selected =
-                                            ws.selectedEnv?.id === env.id;
-                                        const boundProxy = env.proxyId
-                                            ? ws.proxyMap.get(env.proxyId)
-                                            : undefined;
-                                        const sharedProxyEnvs = env.proxyId
-                                            ? ws.proxyUsageMap.get(
-                                                  env.proxyId,
-                                              ) || []
-                                            : [];
+                                {ws.visibleEnvironments.map((env, localIndex) => {
+                                    const index = ws.startIndex + localIndex;
+                                    const selected = ws.selectedEnv?.id === env.id;
+                                    const boundProxy = env.proxyId
+                                        ? ws.proxyMap.get(env.proxyId)
+                                        : undefined;
+                                    const sharedProxyEnvs = env.proxyId
+                                        ? ws.proxyUsageMap.get(env.proxyId) || []
+                                        : [];
 
-                                        return (
-                                            <EnvironmentTableRow
-                                                key={env.id}
-                                                styles={styles}
-                                                env={env}
-                                                updateAvailable={Boolean(env.kernelId && availableUpdates.has(env.kernelId))}
-                                                favorite={favoriteIds.has(env.id)}
-                                                onToggleFavorite={() => onToggleFavorite(env.id)}
-                                                selected={selected}
-                                                checked={ws.selectedIds.has(env.id)}
-                                                narrowWindow={narrowWindow}
-                                                showGroupCol={showGroupCol}
-                                                showProxyCol={showProxyCol}
-                                                showLastUsedCol={
-                                                    showLastUsedCol
-                                                }
-                                                activeOptionalCols={
-                                                    activeOptionalCols
-                                                }
-                                                boundProxy={boundProxy}
-                                                sharedProxyEnvs={
-                                                    sharedProxyEnvs
-                                                }
-                                                memoryBytes={
-                                                    ws.resourceStats
-                                                        ?.environments?.[env.id]
-                                                        ?.memoryBytes
-                                                }
-                                                busy={ws.busyId === env.id}
-                                                selectionRowProps={ws.rowProps(
-                                                    env,
-                                                    index,
-                                                )}
-                                                onToggleChecked={() =>
-                                                    ws.toggleSelectId(env.id)
-                                                }
-                                                onSelect={() => onSelectEnv(env.id)}
-                                                onLocate={() => ws.handleFocusWindow(env.id)}
-                                                onOpenDetails={() =>
-                                                    onToggleDetails(true)
-                                                }
-                                                onOpenContextMenu={(event) =>
-                                                    ws.openContextMenu(
-                                                        event,
-                                                        env,
-                                                    )
-                                                }
-                                                onToggleTagFilter={
-                                                    ws.toggleTagFilter
-                                                }
-                                                onRunToggle={() =>
-                                                    void ws.handleRunToggle(env)
-                                                }
-                                                onInspectHealth={() =>
-                                                    ws.setHealthTargetId(env.id)
-                                                }
-                                                onOpenHumanTyping={() =>
-                                                    ws.setHumanTypingEnv(env)
-                                                }
-                                                onClone={
-                                                    onClone
-                                                        ? () =>
-                                                              void onClone(
-                                                                  env.id,
-                                                              )
-                                                        : undefined
-                                                }
-                                                onOpenDataDir={() =>
-                                                    ws.handleOpenDataDir(env.id)
-                                                }
-                                                onInspectProxyLogs={
-                                                    onInspectProxyLogs
-                                                }
-                                                onDelete={() =>
-                                                    ws.setDeleteTarget(env)
-                                                }
-                                            />
-                                        );
-                                    },
-                                )}
-                                {ws.isVirtualized &&
-                                    ws.bottomSpacerHeight > 0 && (
-                                        <tr
-                                            aria-hidden="true"
+                                    return (
+                                        <EnvironmentTableRow
+                                            key={env.id}
+                                            styles={styles}
+                                            env={env}
+                                            updateAvailable={Boolean(env.kernelId && availableUpdates.has(env.kernelId))}
+                                            favorite={favoriteIds.has(env.id)}
+                                            onToggleFavorite={() => onToggleFavorite(env.id)}
+                                            selected={selected}
+                                            checked={ws.selectedIds.has(env.id)}
+                                            compactActions={actionColumnWidth < 220}
+                                            iconsOnly={actionColumnWidth < 150}
+                                            showAgentCol={showAgentCol}
+                                            client={ws.clientsByProfile.get(env.id)}
+                                            request={ws.requestByProfile.get(env.id)}
+                                            onReviewRequest={onReviewRequest}
+                                            proxyIssue={ws.proxyIssueIds.has(env.id)}
+                                            duplicateExitCount={
+                                                env.proxyId
+                                                    ? duplicateExits.get(env.proxyId)
+                                                    : undefined
+                                            }
+                                            showGroupCol={showGroupCol}
+                                            showProxyCol={showProxyCol}
+                                            showLastUsedCol={showLastUsedCol}
+                                            activeOptionalCols={activeOptionalCols}
+                                            boundProxy={boundProxy}
+                                            sharedProxyEnvs={sharedProxyEnvs}
+                                            memoryBytes={
+                                                ws.resourceStats?.environments?.[env.id]
+                                                    ?.memoryBytes
+                                            }
+                                            busy={ws.busyId === env.id}
+                                            selectionRowProps={ws.rowProps(env, index)}
+                                            onToggleChecked={() => ws.toggleSelectId(env.id)}
+                                            onSelect={() => onSelectEnv(env.id)}
+                                            onLocate={() => ws.handleFocusWindow(env.id)}
+                                            onOpenDetails={() => onToggleDetails(true)}
+                                            onOpenContextMenu={(event) =>
+                                                ws.openContextMenu(event, env)
+                                            }
+                                            onToggleTagFilter={ws.toggleTagFilter}
+                                            onRunToggle={() => void ws.handleRunToggle(env)}
+                                            onInspectHealth={() => ws.setHealthTargetId(env.id)}
+                                            onOpenHumanTyping={() => ws.setHumanTypingEnv(env)}
+                                            onClone={
+                                                onClone ? () => void onClone(env.id) : undefined
+                                            }
+                                            onOpenDataDir={() => ws.handleOpenDataDir(env.id)}
+                                            onInspectProxyLogs={onInspectProxyLogs}
+                                            onDelete={() => ws.setDeleteTarget(env)}
+                                        />
+                                    );
+                                })}
+                                {ws.isVirtualized && ws.bottomSpacerHeight > 0 && (
+                                    <tr
+                                        aria-hidden="true"
+                                        style={{
+                                            height: `${ws.bottomSpacerHeight}px`,
+                                        }}
+                                    >
+                                        <td
+                                            colSpan={visibleColumnCount}
                                             style={{
+                                                padding: 0,
+                                                border: 'none',
                                                 height: `${ws.bottomSpacerHeight}px`,
                                             }}
-                                        >
-                                            <td
-                                                colSpan={visibleColumnCount}
-                                                style={{
-                                                    padding: 0,
-                                                    border: 'none',
-                                                    height: `${ws.bottomSpacerHeight}px`,
-                                                }}
-                                            />
-                                        </tr>
-                                    )}
+                                        />
+                                    </tr>
+                                )}
                             </tbody>
                         </table>
+                    </div>
+                )}
+                {environments.length > 0 && (
+                    <div className={styles.summaryBar}>
+                        <span>
+                            {t(`共 ${ws.filtered.length} 个环境`, `${ws.filtered.length} profiles`)}
+                        </span>
+                        {!narrowWindow && activeOptionalCols.length < ws.optionalColumns.length && (
+                            <span className={styles.toolbarMemory}>
+                                {t('拉宽列表可查看其余列', 'Widen the list to show more columns')}
+                            </span>
+                        )}
+                        {totalMemoryText && (
+                            <span
+                                className={styles.toolbarMemory}
+                                title={t(
+                                    '运行中浏览器环境总内存占用',
+                                    'Memory used by all running profiles',
+                                )}
+                            >
+                                {t('总内存', 'Memory')} {totalMemoryText}
+                            </span>
+                        )}
+                        {ws.allRunningCount > 0 && selectedRunningCount === 0 && (
+                            <Button
+                                appearance="subtle"
+                                size="small"
+                                icon={<DismissRegular style={{ color: tokens.colorPaletteRedForeground1 }} />}
+                                disabled={ws.closingAll}
+                                onClick={() => ws.setCloseAllConfirmOpen(true)}
+                            >
+                                {t(
+                                    `关闭全部 (${ws.allRunningCount})`,
+                                    `Stop All (${ws.allRunningCount})`,
+                                )}
+                            </Button>
+                        )}
                     </div>
                 )}
             </section>
@@ -847,9 +831,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                     onOpenCookieTransfer={(mode) =>
                         ws.setCookieTransfer({ env: ws.selectedEnv!, mode })
                     }
-                    onOpenHumanTyping={() =>
-                        ws.setHumanTypingEnv(ws.selectedEnv!)
-                    }
+                    onOpenHumanTyping={() => ws.setHumanTypingEnv(ws.selectedEnv!)}
                 />
             )}
 
@@ -859,10 +841,7 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                 onClose={() => ws.setCookieTransfer(null)}
             />
 
-            <HumanTypingDialog
-                env={ws.humanTypingEnv}
-                onClose={() => ws.setHumanTypingEnv(null)}
-            />
+            <HumanTypingDialog env={ws.humanTypingEnv} onClose={() => ws.setHumanTypingEnv(null)} />
 
             <EnvironmentsActionDialogs
                 styles={styles}
@@ -881,9 +860,8 @@ const EnvironmentsPage: React.FC<EnvironmentsPageProps> = ({
                 onStartDelete={(env) => ws.setDeleteTarget(env)}
                 healthTargetEnv={
                     ws.healthTargetId
-                        ? ws.effectiveAllEnvironments.find(
-                              (e) => e.id === ws.healthTargetId,
-                          ) || null
+                        ? ws.effectiveAllEnvironments.find((e) => e.id === ws.healthTargetId) ||
+                          null
                         : null
                 }
                 onCloseHealth={() => ws.setHealthTargetId(null)}

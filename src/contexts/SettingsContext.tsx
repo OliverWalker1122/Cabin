@@ -53,7 +53,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({
     const { handleError } = useErrorHandler();
 
     const themeMode: ThemeMode = settings.theme || 'system';
-    const palette = settings.palette ?? 'neutral';
+    const palette = settings.palette ?? 'cabin';
     useEffect(() => {
         document.documentElement.dataset.palette = palette;
     }, [palette]);

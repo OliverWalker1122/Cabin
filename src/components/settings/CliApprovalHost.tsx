@@ -278,39 +278,20 @@ function Approval({ request }: { request: CliApproval }) {
     );
 }
 
-export default function CliApprovalHost() {
-    const [request, setRequest] = useState<CliApproval | null>(null);
+export default function CliApprovalHost({ request }: { request: CliApproval | null }) {
+    const [visibleId, setVisibleId] = useState('');
     useEffect(() => {
-        let generation = 0;
-        let observer: MutationObserver | undefined;
-        const refresh = async () => {
-            const version = ++generation;
-            observer?.disconnect();
-            const next = await automationApi.cliApproval().catch(() => null);
-            if (version !== generation) return;
-            // Never cover a card review or another modal with an approval.
-            setRequest(null);
-            if (!next) return;
-            const show = () => {
-                if (
-                    version !== generation ||
-                    document.querySelector('[role="dialog"],[role="alertdialog"]')
-                )
-                    return;
-                observer?.disconnect();
-                if (Date.now() < next.expiresAt) setRequest(next);
-            };
-            observer = new MutationObserver(show);
-            observer.observe(document.body, { childList: true, subtree: true });
-            show();
+        if (!request) return;
+        // Never cover a card review or another modal with an approval.
+        const show = () => {
+            if (document.querySelector('[role="dialog"],[role="alertdialog"]')) return;
+            observer.disconnect();
+            if (Date.now() < request.expiresAt) setVisibleId(request.id);
         };
-        const unsubscribe = automationApi.onCliApproval(() => void refresh());
-        void refresh();
-        return () => {
-            ++generation;
-            observer?.disconnect();
-            unsubscribe();
-        };
-    }, []);
-    return request && <Approval key={request.id} request={request} />;
+        const observer = new MutationObserver(show);
+        observer.observe(document.body, { childList: true, subtree: true });
+        show();
+        return () => observer.disconnect();
+    }, [request]);
+    return request?.id === visibleId ? <Approval key={request.id} request={request} /> : null;
 }

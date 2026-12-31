@@ -1,0 +1,363 @@
+/* The details pane, dock, and log split all resize the list independently of the window. */
+.mc-env-stage {
+    container: profile-pane / size;
+}
+
+/* Keep the filter tabs, search controls and table aligned in the same frame. */
+.mc-env-stage[data-workbench='open'],
+:root[data-palette='professional'] .mc-env-stage {
+    --mc-list-inset: min(17px, 2cqw);
+    --mc-list-edge: 1px solid var(--glass-border);
+    --mc-list-radius: 12px;
+}
+
+/* Favorite cards, filters and bulk actions can sit between the controls and list. */
+.mc-env-tools:not(:has(+ .mc-env-list)) {
+    border-bottom: var(--mc-list-edge, none);
+    border-radius: 0 0 var(--mc-list-radius, 0) var(--mc-list-radius, 0);
+}
+
+:not(.mc-env-tools) + .mc-env-list {
+    border-radius: var(--mc-list-radius, 0);
+}
+
+.mc-env-mark {
+    display: block;
+    flex: none;
+    width: 31px;
+    height: 31px;
+    padding: 5px;
+    border-radius: 9px;
+}
+
+.mc-env-overview {
+    --space: #0f3335;
+    --orbit: #76d8bc;
+    --planet: #70c4aa;
+    --ring: #c3f8d7;
+    --starlight: #edffe9;
+    --label: #c6dfd7;
+    --running: #a4edc5;
+    --issue: #ffcc84;
+    --stat-size: 34px;
+    --stat-pad: 2.4cqw;
+    --scene-width: 30%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) var(--scene-width);
+    align-items: center;
+    position: relative;
+    flex: none;
+    margin: 0 var(--mc-workspace-inset) 13px;
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--space);
+    color: #f6fcf8;
+    height: clamp(88px, 14cqh, 116px);
+}
+
+.mc-env-stage[data-workbench='open'] .mc-env-overview {
+    --scene-width: 24%;
+    --stat-size: 27px;
+    --stat-pad: 2cqw;
+    height: 88px;
+    margin-bottom: 18px;
+    box-shadow: inset 0 0 0 1px var(--glass-border);
+}
+
+:where(:root[data-theme='light']) .mc-env-stage[data-workbench='open'] .mc-env-overview {
+    --space: #e4f1e7;
+    --orbit: #387e70;
+    --planet: #77c6a7;
+    --ring: #24685e;
+    --starlight: #438879;
+    --label: #415d5b;
+    --running: #006957;
+    --issue: #994b0e;
+    color: #0f3034;
+}
+
+:root[data-palette='neutral'] .mc-env-overview,
+:root[data-palette='neutral'] .mc-env-mark {
+    filter: grayscale(1);
+}
+
+.mc-env-orbit {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: calc(var(--scene-width) + 3%);
+    height: 100%;
+    mask-image: linear-gradient(to right, transparent, black 22%);
+    pointer-events: none;
+}
+
+.mc-env-orbit svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.mc-env-overview button,
+.mc-env-filters button {
+    border: 0;
+    padding: 0;
+    white-space: nowrap;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+}
+
+.mc-env-overview button {
+    position: relative;
+    height: 100%;
+    padding-inline: var(--stat-pad);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 7px;
+}
+
+.mc-env-overview button + button::before {
+    content: '';
+    position: absolute;
+    inset: 17% auto 17% 0;
+    width: 1px;
+    background: currentColor;
+    opacity: 0.13;
+}
+
+.mc-env-overview button:hover {
+    background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.mc-env-overview button:focus-visible,
+.mc-env-filters button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
+}
+
+.mc-env-stat-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--label);
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.mc-env-overview button svg {
+    font-size: 16px;
+}
+
+.mc-env-overview strong {
+    font: 600 var(--stat-size) / 1.1 var(--mc-font-display);
+    letter-spacing: -0.02em;
+}
+
+.mc-env-overview button[data-status='running'] :is(strong, .mc-env-meter) {
+    color: var(--running);
+}
+
+.mc-env-overview button[data-status='proxyIssue'] :is(strong, .mc-env-meter) {
+    color: var(--issue);
+}
+
+:root[data-palette='professional'] .mc-env-overview {
+    --space: var(--glass-card);
+    --scene-width: clamp(180px, 22cqw, 350px);
+    --label: var(--colorNeutralForeground3);
+    --running: var(--colorBrandForeground1);
+    --issue: var(--colorPaletteMarigoldForeground2);
+    --stat-size: clamp(24px, 2.3cqw, 30px);
+    --stat-pad: clamp(10px, 1.7cqw, 24px);
+    color: var(--colorNeutralForeground1);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+}
+
+:root[data-palette='professional'] .mc-env-orbit {
+    --orbit: #5a8cec;
+    --planet: #84b3ff;
+    --planet-shadow: #164cc2;
+    --ring: #386fe5;
+    --starlight: #477cee;
+    --suit: #fff;
+    --suit-outline: #163977;
+    --suit-shadow: #9ec4ff;
+    --suit-panel: #daebff;
+    --visor: #102e65;
+    --visor-light: #90e4ff;
+    --visor-reflection: #326ee4;
+    width: var(--scene-width);
+    background: linear-gradient(115deg, transparent, #e3eeff);
+}
+
+:root[data-palette='professional'][data-theme='dark'] .mc-env-orbit {
+    --orbit: #6d9aff;
+    --ring: #d1e6ff;
+    --starlight: #c8eaff;
+    background: linear-gradient(115deg, transparent, #183c79);
+}
+
+.mc-env-meter {
+    display: block;
+    width: 100%;
+    height: 4px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--colorNeutralBackground4);
+    mask-image: repeating-linear-gradient(
+        to right,
+        transparent 0 1.5px,
+        black 1.5px calc(10% - 1.5px),
+        transparent calc(10% - 1.5px) 10%
+    );
+}
+
+.mc-env-meter i {
+    display: block;
+    height: 100%;
+    background: currentColor;
+}
+
+:root[data-palette='professional']
+    .mc-env-overview
+    [data-status='connected']
+    :is(strong, .mc-env-meter) {
+    color: var(--colorPaletteGreenForeground1);
+}
+
+.mc-env-filters {
+    display: flex;
+    align-items: stretch;
+    gap: clamp(12px, 2cqw, 23px);
+    flex: none;
+    margin: 0 var(--mc-workspace-inset);
+    min-height: clamp(42px, 6cqh, 50px);
+    color: var(--colorNeutralForeground3);
+    background: var(--glass-card);
+    box-shadow: inset 0 -1px var(--glass-border);
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding-inline: var(--mc-list-inset, 0);
+    border: var(--mc-list-edge, none);
+    border-bottom: 0;
+    border-radius: var(--mc-list-radius, 0) var(--mc-list-radius, 0) 0 0;
+}
+
+.mc-env-filters button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border-bottom: 2px solid transparent;
+    font-size: var(--mc-font-size-meta);
+}
+
+.mc-env-filters button span {
+    font-size: 12px;
+}
+
+.mc-env-filters button:hover,
+.mc-env-filters button[aria-pressed='true'] {
+    color: var(--colorBrandForeground1);
+}
+
+.mc-env-filters button[aria-pressed='true'] {
+    border-bottom-color: currentColor;
+    font-weight: 600;
+}
+
+@container profile-pane (max-width: 830px) {
+    .mc-env-overview {
+        --scene-width: 24%;
+        --stat-size: 27px;
+        --stat-pad: 2cqw;
+    }
+    .mc-env-control-label {
+        display: none;
+    }
+}
+
+@container profile-pane (max-width: 760px) {
+    :root[data-palette='professional'] .mc-env-overview {
+        --scene-width: 0%;
+    }
+}
+
+@container profile-pane (max-width: 690px) {
+    .mc-env-arrange-label {
+        display: none;
+    }
+}
+
+@container profile-pane (max-width: 620px) {
+    .mc-env-stage .mc-env-overview,
+    .mc-env-stage[data-workbench='open'] .mc-env-overview {
+        --scene-width: 0%;
+        --stat-pad: 2.5cqw;
+    }
+    .mc-env-orbit {
+        display: none;
+    }
+}
+
+@container profile-pane (max-width: 550px) {
+    .mc-env-stat-label svg {
+        display: none;
+    }
+    .mc-env-workbench-label,
+    .mc-env-mark {
+        display: none;
+    }
+    .mc-env-filters {
+        gap: 10px;
+    }
+    .mc-env-filters button {
+        font-size: 12px;
+        gap: 4px;
+    }
+}
+
+@container profile-pane (max-width: 490px) {
+    .mc-env-stage button.mc-env-sort {
+        display: none;
+    }
+    .mc-env-stat-label {
+        font-size: 11px;
+    }
+}
+
+@container profile-pane (max-height: 570px) {
+    .mc-env-stage .mc-env-overview,
+    .mc-env-stage[data-workbench='open'] .mc-env-overview {
+        --stat-size: 24px;
+        height: 68px;
+        margin-bottom: 8px;
+    }
+    .mc-env-overview button {
+        gap: 2px;
+    }
+}
+
+@container profile-pane (max-height: 450px) {
+    .mc-env-overview {
+        display: none;
+    }
+}
+
+@media (forced-colors: active) {
+    .mc-env-orbit,
+    .mc-env-meter {
+        display: none;
+    }
+    .mc-env-overview {
+        border: 1px solid ButtonBorder;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .mc-env-filters button[aria-pressed='true'] {
+        border-bottom-color: Highlight;
+    }
+}
