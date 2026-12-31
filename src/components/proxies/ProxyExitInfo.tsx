@@ -28,14 +28,16 @@ const useStyles = makeStyles({
         whiteSpace: 'nowrap',
     },
     hint: { fontSize: 'var(--mc-font-size-meta)', color: tokens.colorNeutralForeground3 },
+    shared: { fontWeight: 600, color: tokens.colorPaletteDarkOrangeForeground1 },
     error: { fontSize: 'var(--mc-font-size-meta)', color: tokens.colorPaletteRedForeground1 },
 });
 
 const ProxyExitInfo: React.FC<{
     proxy: ManagedProxy;
+    duplicateCount?: number;
     refreshing: boolean;
     onRefresh: () => void;
-}> = ({ proxy, refreshing, onRefresh }) => {
+}> = ({ proxy, duplicateCount, refreshing, onRefresh }) => {
     const styles = useStyles();
     const { locale, isEn, t } = useI18n();
     const info = proxy.exitInfo;
@@ -61,16 +63,24 @@ const ProxyExitInfo: React.FC<{
                     ? ` · IPv6: ${info.ipv6}`
                     : ` · IPv6：${info.ipv6}`
                 : '';
+        const shared = duplicateCount
+            ? t(` · ${duplicateCount} 个运行中的代理检测到相同出口 IP`,
+                ` · ${duplicateCount} running proxies share an exit IP`) : '';
         const tooltip = isEn
             ? `${info.ip}${ipv6Note} · ${location}${latencyText}${checkedStr} (probed via this proxy)`
             : `${info.ip}${ipv6Note} · ${location}${latencyText}${checkedStr}，通过此代理检测`;
         return (
-            <Tooltip content={tooltip} relationship="description">
+            <Tooltip content={tooltip + shared} relationship="description">
                 <span className={styles.text} tabIndex={0}>
                     <span className={styles.ip} data-selectable="true">
                         {info.ip}
                     </span>
                     <span className={styles.location}>
+                        {duplicateCount && (
+                            <span className={styles.shared}>
+                                {t('同出口', 'Shared IP')} ×{duplicateCount} ·{' '}
+                            </span>
+                        )}
                         {location}
                         {latencyText}
                     </span>

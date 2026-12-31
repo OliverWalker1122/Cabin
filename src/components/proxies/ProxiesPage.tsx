@@ -46,6 +46,7 @@ import { useProxiesStyles } from './proxiesStyles';
 
 interface ProxiesPageProps {
     proxies: ManagedProxy[];
+    duplicateExits: ReadonlyMap<string, number>;
     environments: ChromeEnvironment[];
     coreInfo: ProxyCoreInfo | null;
     loading: boolean;
@@ -63,6 +64,7 @@ interface ProxiesPageProps {
 
 const ProxiesPage: React.FC<ProxiesPageProps> = ({
     proxies,
+    duplicateExits,
     environments,
     coreInfo,
     loading,
@@ -461,6 +463,7 @@ const ProxiesPage: React.FC<ProxiesPageProps> = ({
                                         return (
                                             <ProxyTableRow
                                                 key={proxy.id}
+                                                duplicateCount={duplicateExits.get(proxy.id)}
                                                 styles={styles}
                                                 proxy={proxy}
                                                 assigned={assigned}

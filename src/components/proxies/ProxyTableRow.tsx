@@ -59,6 +59,7 @@ export function formatProtocolLabel(protocol: string, isEn = true): string {
 }
 
 export interface ProxyTableRowProps {
+    duplicateCount?: number;
     styles: ProxiesStyles;
     proxy: ManagedProxy;
     assigned: ChromeEnvironment[];
@@ -82,6 +83,7 @@ export interface ProxyTableRowProps {
 }
 
 const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
+    duplicateCount,
     styles,
     proxy,
     assigned,
@@ -353,6 +355,7 @@ const ProxyTableRow: React.FC<ProxyTableRowProps> = ({
             <td className={styles.td}>
                 <ProxyExitInfo
                     proxy={proxy}
+                    duplicateCount={duplicateCount}
                     refreshing={refreshingExit}
                     onRefresh={onRefreshExit}
                 />

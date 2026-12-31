@@ -21,6 +21,7 @@ import {
 import { environmentApi } from './services';
 import { useSavedTableValue } from './hooks/useTableWorkspace';
 import { useAppShellLifecycle } from './hooks/useAppShellLifecycle';
+import { duplicateExitCounts } from './utils/duplicateExits';
 import ProfileImportDialog from './components/environments/ProfileImportDialog';
 import TitleBar from './components/layout/TitleBar';
 import WorkspaceCommands from './components/layout/WorkspaceCommands';
@@ -223,6 +224,10 @@ const AppShell: React.FC = () => {
     });
 
     const compact = lifecycle.windowWidth < 880;
+    const duplicates = useMemo(
+        () => duplicateExitCounts(lifecycle.managedProxies),
+        [lifecycle.managedProxies],
+    );
     const navCollapsed = sidebarOverride?.compact === compact ? sidebarOverride.collapsed : compact;
     const narrowWindow = lifecycle.contentWidth < 760;
     const overlayDetails = lifecycle.contentWidth < 1120;
@@ -653,6 +658,7 @@ const AppShell: React.FC = () => {
 
                         {activeSection === 'proxies' && (
                             <ProxiesPage
+                                duplicateExits={duplicates}
                                 proxies={lifecycle.managedProxies}
                                 environments={state.environments}
                                 coreInfo={lifecycle.coreInfo}
